@@ -543,9 +543,9 @@ func (m Model) rule(w int) line {
 	return line{text: strings.Repeat("─", w), style: &m.styles.columnRule}
 }
 
-// conversationBlock draws the conversation pane: which chat is open, the
-// transcript, the composer and the status line. Exactly h lines, so the frame
-// never overflows its row budget.
+// conversationBlock draws the conversation pane: the pinned agent header, the
+// live status, the transcript, the composer and its control line. Exactly h
+// lines, so the frame never overflows its row budget.
 func (m Model) conversationBlock(w, h int) string {
 	vh := max(h-7, 1)
 	vp := m.viewport
@@ -553,40 +553,12 @@ func (m Model) conversationBlock(w, h int) string {
 	vp.SetContent(m.transcript(w))
 	vp.GotoBottom()
 
-	ls := []string{m.agentHeader()}
+	ls := m.agentHeaderLines(w) // two lines: agent + chat, then live status
 	ls = append(ls, "")
 	ls = append(ls, strings.Split(vp.View(), "\n")...)
-	ls = append(ls, "")
 	ls = append(ls, strings.Split(inputStyle.Render(m.input.View()), "\n")...)
-	ls = append(ls, m.statusLine())
+	ls = append(ls, m.controlLine(w))
 	return styledBlock(ls, w, h, m.styles.pane)
-}
-
-// agentHeader names the chat that is open and how to reach the shell controls.
-func (m Model) agentHeader() string {
-	title := "New chat"
-	if e, ok := m.chats.Find(m.sessionID); ok {
-		title = e.DisplayTitle()
-	}
-	line := assistantStyle.Render("Muse") + "  " + title
-	if m.sessionID != "" {
-		line += m.styles.paneMuted.Render(" · session " + shortID(m.sessionID) + "…")
-	}
-	return line
-}
-
-// statusLine is the one line under the composer: what the agent is doing, or
-// what the keys do.
-func (m Model) statusLine() string {
-	switch {
-	case m.working:
-		return m.spinner.View() + m.styles.paneMuted.Render(" Muse is thinking…")
-	case m.err != "":
-		return errStyle.Render("error: " + m.err)
-	default:
-		return m.styles.paneMuted.Render(
-			"enter send · esc cancel · ctrl+n new · ctrl+b column · ctrl+o chat menu · ctrl+r archived · ctrl+f search · ctrl+g theme · ctrl+c quit")
-	}
 }
 
 // menuKind is which menu is open, if any.
@@ -610,8 +582,37 @@ var chatMenuItems = []string{"Make main chat", "Pin", "Rename", "Archive", "Clos
 
 // handleShellKey handles the shell's own keys. It reports whether the key was
 // consumed; when it returns false the key belongs to the composer or the rest of
-// the app.
-func (m *Model) handleShellKey(k teaKey) bool {
+// the app. A consumed key may carry a command (answering a card, for example).
+func (m *Model) handleShellKey(k teaKey) (bool, tea.Cmd) {
+	// An approval owns the keyboard: it is the one thing the agent is waiting
+	// for, and its options are the question being asked.
+	if m.permission != nil {
+		switch k.kind {
+		case keyUp:
+			m.movePermissionCursor(-1)
+		case keyDown:
+			m.movePermissionCursor(1)
+		case keyEnter:
+			return true, m.answerSelected()
+		case keyEsc:
+			return true, tea.Batch(
+				m.answerPermission("", "stopped — the agent was told cancelled"), m.cancelCmd())
+		}
+		return true, nil
+	}
+	if m.question != nil {
+		switch k.kind {
+		case keyUp:
+			m.moveQuestionCursor(-1)
+		case keyDown:
+			m.moveQuestionCursor(1)
+		case keyEnter:
+			return true, m.answerQuestion()
+		case keyEsc:
+			return true, m.dismissQuestion()
+		}
+		return true, nil
+	}
 	if m.renaming {
 		switch k.kind {
 		case keyEsc:
@@ -620,12 +621,12 @@ func (m *Model) handleShellKey(k teaKey) bool {
 			m.input.SetValue("")
 			m.input.Placeholder = inputHint
 			m.render()
-			return true
+			return true, nil
 		case keyEnter:
 			m.commitRename()
-			return true
+			return true, nil
 		}
-		return false // typing goes to the rename field
+		return false, nil // typing goes to the rename field
 	}
 	if m.searching {
 		switch k.kind {
@@ -635,16 +636,16 @@ func (m *Model) handleShellKey(k teaKey) bool {
 			m.input.SetValue("")
 			m.input.Placeholder = inputHint
 			m.render()
-			return true
+			return true, nil
 		case keyEnter:
 			m.search = strings.TrimSpace(m.input.Value())
 			m.searching = false
 			m.input.SetValue("")
 			m.input.Placeholder = inputHint
 			m.render()
-			return true
+			return true, nil
 		}
-		return false // typing goes to the search field
+		return false, nil // typing goes to the search field
 	}
 	if m.menu.kind != menuNone {
 		switch k.kind {
@@ -658,17 +659,17 @@ func (m *Model) handleShellKey(k teaKey) bool {
 			m.menu = menuState{}
 		}
 		m.render()
-		return true // a menu owns every key while it is open
+		return true, nil // a menu owns every key while it is open
 	}
 
 	switch k.kind {
 	case keyCtrlB:
 		m.collapsed = !m.collapsed
 		m.resize()
-		return true
+		return true, nil
 	case keyCtrlO:
 		m.openChatMenu()
-		return true
+		return true, nil
 	case keyCtrlR:
 		if m.menu.kind == menuArchived {
 			m.menu = menuState{}
@@ -676,19 +677,22 @@ func (m *Model) handleShellKey(k teaKey) bool {
 			m.menu = menuState{kind: menuArchived}
 		}
 		m.render()
-		return true
+		return true, nil
 	case keyCtrlF:
 		m.searching = true
 		m.input.SetValue(m.search)
 		m.input.CursorEnd()
 		m.input.Placeholder = "search chats — enter applies · esc clears"
 		m.render()
-		return true
+		return true, nil
 	case keyCtrlG:
 		m.cycleTheme()
-		return true
+		return true, nil
+	case keyCtrlT:
+		m.toggleLastChip()
+		return true, nil
 	}
-	return false
+	return false, nil
 }
 
 // teaKey is the small slice of a key press the shell cares about, so shell key
@@ -708,6 +712,7 @@ const (
 	keyCtrlR
 	keyCtrlF
 	keyCtrlG
+	keyCtrlT
 )
 
 // shellKeyOf classifies a Bubble Tea key message.
@@ -731,6 +736,8 @@ func shellKeyOf(msg tea.KeyMsg) teaKey {
 		return teaKey{keyCtrlF}
 	case tea.KeyCtrlG:
 		return teaKey{keyCtrlG}
+	case tea.KeyCtrlT:
+		return teaKey{keyCtrlT}
 	}
 	return teaKey{keyOther}
 }

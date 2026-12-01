@@ -80,11 +80,41 @@ type Model struct {
 	// later bead feeding more than one chat will publish its state.
 	chatStates map[string]chatState
 
-	menu     menuState
-	renaming bool
-	renameID string
+	menu      menuState
+	renaming  bool
+	renameID  string
 	searching bool
 	search    string
+
+	// Turn state: what the agent is doing, for how long, and the cards the
+	// conversation carries. Only one turn runs at a time (one ACP session per
+	// process), so this is turn state, not per-chat state.
+	turnStart      time.Time
+	turnStopReason string
+	step           string
+	stepIndex      int
+	stepTotal      int
+	toolCalls      []*toolCard
+	expanded       map[string]bool
+	// artifactSeen keys the file diffs already shown as artifact cards, so a
+	// repeated tool_call_update does not draw the same card twice.
+	artifactSeen map[string]bool
+	queued       []string
+	permission   *permissionCard
+	question     *questionCard
+	commands     []acp.Command
+
+	// permissionTimeout is how long an approval card waits for an answer before
+	// it cancels the request itself. now is the clock, injectable so a test can
+	// prove the countdown changes without sleeping.
+	permissionTimeout time.Duration
+	now               func() time.Time
+
+	// answerRequest writes a permission decision back to the agent; cancelTurn
+	// asks it to stop the in-flight prompt. Both are seams over the ACP client
+	// so the card paths are testable without a process.
+	answerRequest func(id int, optionID string) error
+	cancelTurn    func() error
 }
 
 type errMsg struct{ err error }
@@ -93,6 +123,22 @@ type updateMsg struct{ u acp.Update }
 type promptDoneMsg struct{ stopReason string }
 type newSessionMsg struct{ sessionID string }
 type writeConfirmMsg struct{ plan writePlan }
+
+// permissionMsg is an agent request that needs the user's decision.
+type permissionMsg struct{ req acp.Request }
+
+// turnTickMsg advances the waiting-state clock: elapsed time, the approval
+// countdown. It is scheduled only while something is waiting.
+type turnTickMsg struct{}
+
+// questionMsg is the typed seam for a question card. ACP has no question
+// primitive and muse-core does not send one, so nothing in the live path
+// produces this today; the renderer and the answer path are exercised by tests
+// and a future core method plugs in here. It is not faked from a chat message.
+type questionMsg struct {
+	prompt  string
+	options []string
+}
 type extResultMsg struct {
 	title  string
 	body   string
@@ -165,6 +211,12 @@ func New(client *acp.Client, start Start) Model {
 		chats: start.Chats, saveIndex: start.SaveChats,
 		theme: theme, palette: p, styles: stylesFor(p), layout: lay,
 		panel: "chats", chatStates: map[string]chatState{},
+		expanded: map[string]bool{}, artifactSeen: map[string]bool{},
+		permissionTimeout: defaultPermissionTimeout, now: time.Now,
+	}
+	if client != nil {
+		m.answerRequest = client.RespondPermission
+		m.cancelTurn = func() error { return client.Cancel(start.SessionID) }
 	}
 	m.messages = startLines(start)
 	return m
@@ -228,17 +280,34 @@ func restoredLines(history []acp.Update) []string {
 	return lines
 }
 
-// Init starts the spinner and the ACP update pump.
+// Init starts the spinner, the ACP update pump, and the agent-request pump.
 func (m Model) Init() tea.Cmd {
-	return tea.Batch(m.spinner.Tick, m.waitUpdate)
+	return tea.Batch(m.spinner.Tick, m.waitUpdate, m.waitRequest)
 }
 
 func (m Model) waitUpdate() tea.Msg {
+	if m.client == nil {
+		return nil
+	}
 	u, ok := <-m.client.Updates()
 	if !ok {
 		return nil
 	}
 	return updateMsg{u: u}
+}
+
+// waitRequest delivers an agent-to-client request (a permission decision, for
+// now). It keeps pumping so a second request is never left waiting behind the
+// first.
+func (m Model) waitRequest() tea.Msg {
+	if m.client == nil {
+		return nil
+	}
+	req, ok := <-m.client.Requests()
+	if !ok {
+		return nil
+	}
+	return permissionMsg{req: req}
 }
 
 // Update handles keys, ACP updates, and command results.
@@ -249,8 +318,8 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.width, m.height = msg.Width, msg.Height
 		m.resize()
 	case tea.KeyMsg:
-		if m.handleShellKey(shellKeyOf(msg)) {
-			return m, nil
+		if handled, cmd := m.handleShellKey(shellKeyOf(msg)); handled {
+			return m, cmd
 		}
 		switch msg.Type {
 		case tea.KeyCtrlC:
@@ -288,13 +357,26 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				return m, nil
 			}
 			m.input.SetValue("")
+			// A message typed while the agent works is queued, not dropped and
+			// not sent as a second turn: one ACP prompt is in flight at a time.
+			// Slash commands still run immediately — they are client-side reads
+			// or session control, not another prompt.
+			if m.working && !strings.HasPrefix(text, "/") {
+				m.queueMessage(text)
+				return m, nil
+			}
 			if strings.HasPrefix(text, "/") {
 				return m, m.runSlash(text)
 			}
 			m.messages = append(m.messages, userStyle.Render("you")+"  "+text)
 			m.working = true
+			m.turnStart = m.nowFunc()
+			m.turnStopReason = ""
+			m.step = ""
+			m.stepIndex, m.stepTotal = 0, 0
+			m.input.Placeholder = workingHint
 			m.render()
-			return m, m.sendPromptCmd(text)
+			return m, tea.Batch(m.sendPromptCmd(text), m.tickCmd())
 		}
 	case updateMsg:
 		u := msg.u
@@ -309,6 +391,12 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if u.Text != "" {
 				m.pending += muted.Render(u.Text)
 			}
+		case "tool_call", "tool_call_update":
+			m.applyToolUpdate(u.Tool)
+		case "plan":
+			m.applyPlan(u.Plan)
+		case "available_commands_update":
+			m.applyCommands(u.Commands)
 		default:
 			if u.Text != "" {
 				m.pending += u.Text
@@ -316,16 +404,63 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.render()
 		return m, m.waitUpdate
+	case permissionMsg:
+		req := msg.req
+		if req.Session != "" && req.Session != m.sessionID {
+			// Not this chat's decision to make, but it still must be answered or
+			// the agent hangs.
+			if m.answerRequest != nil {
+				_ = m.answerRequest(req.ID, "")
+			}
+			return m, m.waitRequest
+		}
+		m.showPermission(req)
+		return m, tea.Batch(m.waitRequest, m.tickCmd())
+	case turnTickMsg:
+		if !m.busy() {
+			return m, nil
+		}
+		if m.permission != nil && !m.nowFunc().Before(m.permission.deadline) {
+			return m, m.expirePermission()
+		}
+		m.render()
+		return m, m.tickCmd()
+	case questionMsg:
+		m.showQuestion(msg)
+		return m, nil
 	case promptDoneMsg:
+		m.turnStopReason = msg.stopReason
 		if m.pending != "" {
 			m.messages = append(m.messages, assistantStyle.Render("Muse")+"  "+m.pending)
 			m.pending = ""
 		}
 		m.working = false
+		m.step = ""
+		m.stepIndex, m.stepTotal = 0, 0
 		if msg.stopReason == "cancelled" {
-			m.messages = append(m.messages, muted.Render("reply cancelled (stopReason: cancelled)"))
+			m.messages = append(m.messages, muted.Render("■ stopped — stopReason: cancelled"))
 		}
 		m.noteDropped()
+		m.input.Placeholder = inputHint
+
+		// A queued message is sent when this turn ended normally. After a stop
+		// it is held, because the user just asked for silence; the notice says
+		// how to release it.
+		if len(m.queued) > 0 && msg.stopReason != "cancelled" {
+			next := m.queued[0]
+			m.queued = m.queued[1:]
+			m.messages = append(m.messages, muted.Render("sending queued message — next turn"))
+			m.messages = append(m.messages, userStyle.Render("you")+"  "+next)
+			m.working = true
+			m.turnStart = m.nowFunc()
+			m.turnStopReason = ""
+			m.input.Placeholder = workingHint
+			m.render()
+			return m, tea.Batch(m.sendPromptCmd(next), m.tickCmd())
+		} else if len(m.queued) > 0 {
+			m.messages = append(m.messages, muted.Render(fmt.Sprintf(
+				"queued message held after stop (%d) — press enter on an empty box to send it", len(m.queued))))
+		}
 		m.render()
 		return m, nil
 	case newSessionMsg:
@@ -383,6 +518,11 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.render()
 		return m, nil
 	case spinner.TickMsg:
+		// The spinner ticks only while something is waiting: an idle app must
+		// not wake the CPU ten times a second for a glyph nobody can see.
+		if !m.busy() {
+			return m, nil
+		}
 		var cmd tea.Cmd
 		m.spinner, cmd = m.spinner.Update(msg)
 		cmds = append(cmds, cmd)
@@ -1018,7 +1158,14 @@ func escAction(working bool) keyAction {
 // cancelCmd asks muse-core to stop the prompt that is currently in flight.
 func (m Model) cancelCmd() tea.Cmd {
 	return func() tea.Msg {
-		if err := m.client.Cancel(m.sessionID); err != nil {
+		cancel := m.cancelTurn
+		if cancel == nil && m.client != nil {
+			cancel = func() error { return m.client.Cancel(m.sessionID) }
+		}
+		if cancel == nil {
+			return statusMsg{text: "stop: no agent connection to cancel"}
+		}
+		if err := cancel(); err != nil {
 			return errMsg{err}
 		}
 		return statusMsg{text: "interrupting — session/cancel sent for this chat"}

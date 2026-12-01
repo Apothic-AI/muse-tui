@@ -14,8 +14,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/charmbracelet/x/ansi"
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/x/ansi"
 
 	"github.com/Apothic-AI/muse-tui/internal/chats"
 )
@@ -371,13 +371,13 @@ func goldenEntries() []chats.Entry {
 // The wide layout: rail, chats column and conversation side by side, with the
 // main chat pinned above the side chats.
 const goldenWide = `✦ muse · session chat-mai… · link: mock · paired: no · theme: dark
->Chats   │⌕ Search chats…               │Muse  Fix the build · session chat-mai…
- Search  │  menu: archived (1)          │
- Feed    │──────────────────────────────│Connected to muse-core over ACP. Sessio
- Ideas   │ MAIN CHAT                    │n chat-mai… — a fresh Muse side chat.
- Goals   │>   Fix the build             │Type a message, or /help for Muse comma
- Library │──────────────────────────────│nds.
- Devices │ SIDE CHATS              + new│
+>Chats   │⌕ Search chats…               │Muse  Fix the build
+ Search  │  menu: archived (1)          │● connected · ready
+ Feed    │──────────────────────────────│
+ Ideas   │ MAIN CHAT                    │Connected to muse-core over ACP. Sessio
+ Goals   │>   Fix the build             │n chat-mai… — a fresh Muse side chat.
+ Library │──────────────────────────────│Type a message, or /help for Muse comma
+ Devices │ SIDE CHATS              + new│nds.
          │    Read the plan             │
          │                              │
          │                              │╭─────────────────────────────────────╮
@@ -395,12 +395,12 @@ func TestGoldenWideLayout(t *testing.T) {
 // The collapsed layout below the full threshold: the chats column is gone, the
 // rail stays, and the conversation takes the rest.
 const goldenCollapsed = `✦ muse · session chat-mai… · link: mock…
->Chats   │Muse  Fix the build · session…
- Search  │
- Feed    │ Muse side chat.
- Ideas   │Type a message, or /help for M
- Goals   │use commands.
- Library │
+>Chats   │Muse  Fix the build
+ Search  │● connected · ready
+ Feed    │
+ Ideas   │ Muse side chat.
+ Goals   │Type a message, or /help for M
+ Library │use commands.
  Devices │
          │╭────────────────────────────╮
          ││ > Message Muse…  ( /help … │
@@ -554,7 +554,7 @@ func TestChatIndexSaveFailureIsReported(t *testing.T) {
 func TestThemesResolveToARealPalette(t *testing.T) {
 	cases := []struct {
 		name, colorfgbg string
-		want           Palette
+		want            Palette
 	}{
 		{"dark", "", Dark},
 		{"light", "", Light},
@@ -577,4 +577,3 @@ func TestThemesResolveToARealPalette(t *testing.T) {
 		t.Fatalf("ctrl+g did not switch to the light theme (theme %q)", m.theme)
 	}
 }
-

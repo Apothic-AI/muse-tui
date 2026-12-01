@@ -115,12 +115,12 @@ type shellStyles struct {
 func stylesFor(p Palette) shellStyles {
 	base := lipgloss.NewStyle().Background(p.PaneBG).Foreground(p.PaneFG)
 	return shellStyles{
-		rail:       lipgloss.NewStyle().Background(p.RailBG).Foreground(p.RailFG),
-		railActive: lipgloss.NewStyle().Background(p.RailActiveBG).Foreground(p.RailActiveFG).Bold(true),
-		column:     lipgloss.NewStyle().Background(p.ColumnBG).Foreground(p.ColumnFG),
-		columnTitle: lipgloss.NewStyle().Background(p.ColumnBG).Foreground(p.ColumnMuted).Bold(true),
-		columnMuted: lipgloss.NewStyle().Background(p.ColumnBG).Foreground(p.ColumnMuted),
-		columnRule:  lipgloss.NewStyle().Background(p.ColumnBG).Foreground(p.Rule),
+		rail:         lipgloss.NewStyle().Background(p.RailBG).Foreground(p.RailFG),
+		railActive:   lipgloss.NewStyle().Background(p.RailActiveBG).Foreground(p.RailActiveFG).Bold(true),
+		column:       lipgloss.NewStyle().Background(p.ColumnBG).Foreground(p.ColumnFG),
+		columnTitle:  lipgloss.NewStyle().Background(p.ColumnBG).Foreground(p.ColumnMuted).Bold(true),
+		columnMuted:  lipgloss.NewStyle().Background(p.ColumnBG).Foreground(p.ColumnMuted),
+		columnRule:   lipgloss.NewStyle().Background(p.ColumnBG).Foreground(p.Rule),
 		columnActive: lipgloss.NewStyle().Background(p.ColumnActiveBG).Foreground(p.ColumnActiveFG).Bold(true),
 		menuCursor:   lipgloss.NewStyle().Background(p.ColumnActiveBG).Foreground(p.Accent).Bold(true),
 		pane:         base,

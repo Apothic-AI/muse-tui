@@ -1,10 +1,16 @@
 // Package acp is a minimal Agent Client Protocol client.
 //
-// It speaks NDJSON JSON-RPC 2.0 over a child process's stdio: requests carry
-// an incrementing id and await their response; notifications (notably
+// It speaks NDJSON JSON-RPC 2.0 over a child process's stdio: requests carry an
+// incrementing id and await their response; notifications (notably
 // session/update, which streams agent message chunks) are delivered on the
-// Updates channel. Extension methods — any method starting with "_" — are
-// sent verbatim, e.g. "_ai.apothic/muse/device/health".
+// Updates channel. Extension methods — any method starting with "_" — are sent
+// verbatim, e.g. "_ai.apothic/muse/device/health".
+//
+// It also serves the agent, which is the half ACP clients usually forget: an
+// agent may send the client a request (session/request_permission, fs/*) and is
+// entitled to exactly one response. Those arrive on Requests, and a request the
+// client cannot serve is answered with a JSON-RPC error rather than left
+// unanswered — an unanswered request is a hung turn.
 package acp
 
 import (
@@ -15,20 +21,109 @@ import (
 	"os/exec"
 	"sync"
 	"sync/atomic"
+	"time"
 )
 
 // Update is one streamed session/update notification from the agent.
+//
+// Kind is the sessionUpdate discriminator. Text carries message content; the
+// typed fields (Tool, Plan, Commands) carry the structured updates an agent
+// sends for tool calls, plans and command lists. A caller that only knows Text
+// still works, so older render paths keep streaming.
 type Update struct {
 	SessionID string
 	Kind      string // e.g. agent_message_chunk, agent_thought_chunk
 	Text      string
 	Raw       map[string]any
+	Tool      *ToolCall
+	Plan      []PlanEntry
+	Commands  []Command
+}
+
+// ToolContent is one content block of a tool call.
+type ToolContent struct {
+	// Type is "content" for text, "diff" for a file change, "terminal" for a
+	// terminal reference, or the raw type when it is something this client does
+	// not render yet.
+	Type    string
+	Text    string
+	Path    string
+	OldText string
+	NewText string
+}
+
+// ToolCall is a typed tool_call / tool_call_update event.
+//
+// A tool_call_update carries only the fields the agent changed, so the UI merges
+// it into the call with the same ID rather than replacing it wholesale.
+type ToolCall struct {
+	ID        string
+	Title     string
+	Kind      string // read, edit, execute, think, fetch, other
+	Status    string // pending, in_progress, completed, failed
+	Content   []ToolContent
+	Locations []string
+	RawInput  string // the call's arguments, rendered as text
+	RawOutput string // the call's output, rendered as text
+}
+
+// PlanEntry is one step of a plan update.
+type PlanEntry struct {
+	Content  string
+	Priority string
+	Status   string // pending, in_progress, completed
+}
+
+// Command is one entry of an available_commands_update.
+type Command struct {
+	Name        string
+	Description string
+}
+
+// PermissionOption is one choice in a session/request_permission request.
+type PermissionOption struct {
+	OptionID string
+	Name     string
+	Kind     string // allow_once, allow_always, reject_once, reject_always
+}
+
+// Allow reports whether the option permits the action. An option with an
+// unrecognised kind is treated as a rejection: never answer "allow" to a choice
+// whose meaning is unknown.
+func (o PermissionOption) Allow() bool {
+	switch o.Kind {
+	case "allow_once", "allow_always":
+		return true
+	}
+	return false
+}
+
+// Request is an agent-to-client JSON-RPC request. The client must answer it
+// exactly once, through RespondPermission for session/request_permission.
+type Request struct {
+	ID      int
+	Method  string
+	Params  map[string]any
+	Session string
+
+	// Permission requests only.
+	ToolCall ToolCall
+	Options  []PermissionOption
 }
 
 // updateBuffer is how many delivered-but-unread updates the queue holds before
 // pushes start blocking. Blocking is the point: it applies backpressure up the
 // pipe instead of discarding chunks.
 const updateBuffer = 64
+
+// requestBuffer is how many agent requests may wait for the consumer. Requests
+// are rare (one per approval), and the same backpressure rule applies.
+const requestBuffer = 4
+
+// DefaultPermissionTimeout is the client-side backstop for a permission request
+// nobody answers. The UI answers well before this; this is what keeps a turn
+// from hanging forever when nothing is reading.
+const DefaultPermissionTimeout = 120 * time.Second
 
 // updateQueue delivers session updates to the consumer without silent loss.
 //
@@ -67,11 +162,25 @@ type Client struct {
 	cmd     *exec.Cmd
 	stdin   io.WriteCloser
 	updates *updateQueue
+	done    chan struct{}
+
+	// requests carries agent-to-client requests the UI must answer.
+	requests chan Request
+
+	// writeMu serialises writes: a permission answer from the UI and a prompt
+	// from the composer can be in flight at once, and interleaved NDJSON lines
+	// would corrupt the channel.
+	writeMu sync.Mutex
 
 	mu      sync.Mutex
 	nextID  int
 	pending map[int]chan rpcMessage
-	done    chan struct{}
+	// answered records request ids already answered, so a race between the UI
+	// and the timeout backstop cannot send two responses to one request.
+	answered map[int]bool
+
+	permissionTimeout time.Duration
+	unsupported       atomic.Uint64
 }
 
 type rpcMessage struct {
@@ -111,15 +220,27 @@ func Spawn(argv []string, env []string) (*Client, error) {
 	if err := cmd.Start(); err != nil {
 		return nil, fmt.Errorf("starting ACP agent %v: %w", argv, err)
 	}
+	c := newClient(stdout, stdin)
+	c.cmd = cmd
+	return c, nil
+}
+
+// newClient wires a client to a stream pair and starts its read loop. Spawn
+// uses it with the child's stdio; tests use it with a pipe, so the request and
+// update paths can be exercised without a process.
+func newClient(r io.Reader, w io.WriteCloser) *Client {
 	done := make(chan struct{})
 	c := &Client{
-		cmd: cmd, stdin: stdin,
-		updates: newUpdateQueue(updateBuffer, done),
-		pending: make(map[int]chan rpcMessage),
-		done:    done,
+		stdin:             w,
+		updates:           newUpdateQueue(updateBuffer, done),
+		requests:          make(chan Request, requestBuffer),
+		done:              done,
+		pending:           make(map[int]chan rpcMessage),
+		answered:          make(map[int]bool),
+		permissionTimeout: DefaultPermissionTimeout,
 	}
-	go c.readLoop(bufio.NewReader(stdout))
-	return c, nil
+	go c.readLoop(bufio.NewReader(r))
+	return c
 }
 
 // Updates returns the channel streamed session/update notifications arrive on.
@@ -127,10 +248,23 @@ func Spawn(argv []string, env []string) (*Client, error) {
 // agent instead of dropping chunks.
 func (c *Client) Updates() <-chan Update { return c.updates.ch }
 
+// Requests returns the channel agent-to-client requests arrive on. Every
+// request must be answered; an unanswered permission request is a hung turn.
+func (c *Client) Requests() <-chan Request { return c.requests }
+
 // Dropped reports how many updates were abandoned because the client closed
 // before the consumer took them. A non-zero value means a transcript may be
 // incomplete and should say so.
 func (c *Client) Dropped() uint64 { return c.updates.droppedCount() }
+
+// UnsupportedRequests is how many agent requests this client answered with an
+// error because it does not implement the method (fs/*, for example — the
+// client advertises no filesystem capabilities).
+func (c *Client) UnsupportedRequests() uint64 { return c.unsupported.Load() }
+
+// SetPermissionTimeout sets the client-side backstop for unanswered permission
+// requests. Zero disables it; the UI still answers on its own timer.
+func (c *Client) SetPermissionTimeout(d time.Duration) { c.permissionTimeout = d }
 
 // Close kills the agent process.
 func (c *Client) Close() error {
@@ -138,9 +272,10 @@ func (c *Client) Close() error {
 	if c.stdin != nil {
 		_ = c.stdin.Close()
 	}
-	if c.cmd.Process != nil {
-		_ = c.cmd.Process.Kill()
+	if c.cmd == nil || c.cmd.Process == nil {
+		return nil
 	}
+	_ = c.cmd.Process.Kill()
 	return c.cmd.Wait()
 }
 
@@ -154,11 +289,17 @@ func (c *Client) readLoop(r *bufio.Reader) {
 		if err := json.Unmarshal(line, &msg); err != nil {
 			continue
 		}
-		if msg.Method == "session/update" {
+		switch {
+		case msg.Method == "session/update":
 			c.dispatchUpdate(msg.Params)
-			continue
-		}
-		if msg.ID != nil {
+		case msg.Method != "" && msg.ID != nil:
+			// An agent-to-client request. It is not a response to anything of
+			// ours, and dropping it would hang the agent's turn.
+			c.dispatchRequest(*msg.ID, msg.Method, msg.Params)
+		case msg.Method != "":
+			// An agent notification this client does not handle. There is no
+			// response to send, and no turn waits on it.
+		case msg.ID != nil:
 			c.mu.Lock()
 			ch, ok := c.pending[*msg.ID]
 			if ok {
@@ -172,28 +313,309 @@ func (c *Client) readLoop(r *bufio.Reader) {
 	}
 }
 
-func (c *Client) dispatchUpdate(params json.RawMessage) {
+// write sends one JSON-RPC message, serialised against other writers.
+func (c *Client) write(v any) error {
+	payload, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+	c.writeMu.Lock()
+	defer c.writeMu.Unlock()
+	_, err = c.stdin.Write(append(payload, '\n'))
+	return err
+}
+
+// answerRequest sends the one response a request is entitled to. A second answer
+// for the same id is refused, so the UI and the timeout backstop cannot both
+// reply.
+func (c *Client) answerRequest(id int, result any) error {
+	return c.answer(id, map[string]any{"jsonrpc": "2.0", "id": id, "result": result})
+}
+
+// answerError sends the one error response a request is entitled to.
+func (c *Client) answerError(id, code int, message string) error {
+	return c.answer(id, map[string]any{
+		"jsonrpc": "2.0", "id": id,
+		"error": rpcError{Code: code, Message: message},
+	})
+}
+
+// answer marks a request answered and writes its single response.
+func (c *Client) answer(id int, msg map[string]any) error {
+	c.mu.Lock()
+	if c.answered[id] {
+		c.mu.Unlock()
+		return fmt.Errorf("acp: request %d was already answered", id)
+	}
+	c.answered[id] = true
+	c.mu.Unlock()
+	return c.write(msg)
+}
+
+// dispatchRequest routes an agent-to-client request.
+func (c *Client) dispatchRequest(id int, method string, params json.RawMessage) {
+	if method != "session/request_permission" {
+		// The client advertises no fs capabilities, so an fs/* request is a
+		// contract violation — but the agent is still waiting, and a dropped
+		// request is a hung turn. Answer it exactly once, with an error, rather
+		// than swallowing it.
+		c.unsupported.Add(1)
+		_ = c.answerError(id, -32601, "muse-tui does not implement "+method)
+		return
+	}
+
+	req := parsePermissionRequest(id, params)
+	select {
+	case c.requests <- req:
+	case <-c.done:
+		return
+	}
+	if d := c.permissionTimeout; d > 0 {
+		go c.permissionBackstop(id, d)
+	}
+}
+
+// permissionBackstop answers cancelled when nobody else answers in time. It is
+// the last line of defence against a hung turn; the UI normally answers first.
+func (c *Client) permissionBackstop(id int, d time.Duration) {
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-timer.C:
+		_ = c.RespondPermission(id, "")
+	case <-c.done:
+	}
+}
+
+// RespondPermission answers a session/request_permission request. An empty
+// optionID means cancelled. It returns an error when the request was already
+// answered.
+func (c *Client) RespondPermission(id int, optionID string) error {
+	if optionID == "" {
+		return c.answerRequest(id, map[string]any{
+			"outcome": map[string]any{"outcome": "cancelled"},
+		})
+	}
+	return c.answerRequest(id, map[string]any{
+		"outcome": map[string]any{"outcome": "selected", "optionId": optionID},
+	})
+}
+
+// parsePermissionRequest decodes a session/request_permission payload.
+func parsePermissionRequest(id int, params json.RawMessage) Request {
 	var p struct {
 		SessionID string `json:"sessionId"`
-		Update    struct {
-			SessionUpdate string `json:"sessionUpdate"`
-			Content       struct {
-				Type string `json:"type"`
-				Text string `json:"text"`
-			} `json:"content"`
-			Title string `json:"title"`
-		} `json:"update"`
+		ToolCall  struct {
+			ToolCallID string            `json:"toolCallId"`
+			Title      string            `json:"title"`
+			Kind       string            `json:"kind"`
+			Status     string            `json:"status"`
+			RawInput   json.RawMessage   `json:"rawInput"`
+			Locations  []json.RawMessage `json:"locations"`
+		} `json:"toolCall"`
+		Options []struct {
+			OptionID string `json:"optionId"`
+			Name     string `json:"name"`
+			Kind     string `json:"kind"`
+		} `json:"options"`
+	}
+	_ = json.Unmarshal(params, &p)
+	req := Request{ID: id, Method: "session/request_permission", Session: p.SessionID}
+	req.ToolCall = ToolCall{
+		ID: p.ToolCall.ToolCallID, Title: p.ToolCall.Title,
+		Kind: p.ToolCall.Kind, Status: p.ToolCall.Status,
+		RawInput: compactJSON(p.ToolCall.RawInput),
+	}
+	for _, loc := range p.ToolCall.Locations {
+		if path := locationPath(loc); path != "" {
+			req.ToolCall.Locations = append(req.ToolCall.Locations, path)
+		}
+	}
+	for _, o := range p.Options {
+		req.Options = append(req.Options, PermissionOption{OptionID: o.OptionID, Name: o.Name, Kind: o.Kind})
+	}
+	return req
+}
+
+// dispatchUpdate decodes one session/update notification into a typed Update.
+// The typed fields are additive: a caller that only reads Text keeps working.
+func (c *Client) dispatchUpdate(params json.RawMessage) {
+	var p struct {
+		SessionID string                     `json:"sessionId"`
+		Update    map[string]json.RawMessage `json:"update"`
 	}
 	if err := json.Unmarshal(params, &p); err != nil {
 		return
 	}
+	u := Update{SessionID: p.SessionID, Kind: rawString(p.Update["sessionUpdate"])}
+	switch u.Kind {
+	case "agent_message_chunk", "agent_thought_chunk", "user_message_chunk":
+		u.Text = contentText(p.Update["content"])
+	case "tool_call", "tool_call_update":
+		u.Tool = parseToolCall(p.Update)
+		u.Text = u.Tool.Title
+	case "plan":
+		u.Plan = parsePlan(p.Update["entries"])
+	case "available_commands_update":
+		u.Commands = parseCommands(p.Update["availableCommands"])
+	default:
+		u.Text = rawString(p.Update["title"])
+	}
 	var raw map[string]any
 	_ = json.Unmarshal(params, &raw)
-	text := p.Update.Content.Text
-	if text == "" {
-		text = p.Update.Title
+	u.Raw = raw
+	c.updates.push(u)
+}
+
+// contentText decodes a message content block to its text.
+func contentText(raw json.RawMessage) string {
+	var content struct {
+		Type string `json:"type"`
+		Text string `json:"text"`
 	}
-	c.updates.push(Update{SessionID: p.SessionID, Kind: p.Update.SessionUpdate, Text: text, Raw: raw})
+	if err := json.Unmarshal(raw, &content); err != nil {
+		return ""
+	}
+	return content.Text
+}
+
+// parseToolCall decodes a tool_call or tool_call_update payload. Update fields
+// are absent when the agent only reports a status change; the UI merges.
+func parseToolCall(update map[string]json.RawMessage) *ToolCall {
+	tc := &ToolCall{
+		ID:       rawString(update["toolCallId"]),
+		Title:    rawString(update["title"]),
+		Kind:     rawString(update["kind"]),
+		Status:   rawString(update["status"]),
+		RawInput: compactJSON(update["rawInput"]),
+	}
+	tc.RawOutput = compactJSON(update["rawOutput"])
+	for _, loc := range rawArray(update["locations"]) {
+		if path := locationPath(loc); path != "" {
+			tc.Locations = append(tc.Locations, path)
+		}
+	}
+	for _, block := range rawArray(update["content"]) {
+		tc.Content = append(tc.Content, parseToolContent(block))
+	}
+	return tc
+}
+
+// parseToolContent decodes one tool call content block.
+func parseToolContent(raw json.RawMessage) ToolContent {
+	var outer struct {
+		Type    string          `json:"type"`
+		Content json.RawMessage `json:"content"`
+		Path    string          `json:"path"`
+		OldText *string         `json:"oldText"`
+		NewText *string         `json:"newText"`
+	}
+	if err := json.Unmarshal(raw, &outer); err != nil {
+		return ToolContent{Type: "unknown"}
+	}
+	c := ToolContent{Type: outer.Type, Path: outer.Path}
+	switch outer.Type {
+	case "content":
+		var inner struct {
+			Type string `json:"type"`
+			Text string `json:"text"`
+		}
+		_ = json.Unmarshal(outer.Content, &inner)
+		c.Type = "content"
+		c.Text = inner.Text
+	case "diff":
+		if outer.OldText != nil {
+			c.OldText = *outer.OldText
+		}
+		if outer.NewText != nil {
+			c.NewText = *outer.NewText
+		}
+	case "terminal":
+		c.Text = rawString(outer.Content)
+	}
+	if c.Type == "" {
+		c.Type = "unknown"
+	}
+	return c
+}
+
+// parsePlan decodes a plan's entries.
+func parsePlan(raw json.RawMessage) []PlanEntry {
+	var entries []struct {
+		Content  string `json:"content"`
+		Priority string `json:"priority"`
+		Status   string `json:"status"`
+	}
+	_ = json.Unmarshal(raw, &entries)
+	out := make([]PlanEntry, 0, len(entries))
+	for _, e := range entries {
+		out = append(out, PlanEntry{Content: e.Content, Priority: e.Priority, Status: e.Status})
+	}
+	return out
+}
+
+// parseCommands decodes available_commands_update.
+func parseCommands(raw json.RawMessage) []Command {
+	var cmds []struct {
+		Name        string `json:"name"`
+		Description string `json:"description"`
+	}
+	_ = json.Unmarshal(raw, &cmds)
+	out := make([]Command, 0, len(cmds))
+	for _, c := range cmds {
+		out = append(out, Command{Name: c.Name, Description: c.Description})
+	}
+	return out
+}
+
+// rawString decodes a JSON string, empty when absent.
+func rawString(raw json.RawMessage) string {
+	var s string
+	if len(raw) == 0 {
+		return ""
+	}
+	_ = json.Unmarshal(raw, &s)
+	return s
+}
+
+// rawArray decodes a JSON array of raw values.
+func rawArray(raw json.RawMessage) []json.RawMessage {
+	var out []json.RawMessage
+	if len(raw) == 0 {
+		return nil
+	}
+	_ = json.Unmarshal(raw, &out)
+	return out
+}
+
+// compactJSON renders a raw JSON value as one line of text, empty when absent.
+// A string value is unquoted so arguments read like text rather than JSON.
+func compactJSON(raw json.RawMessage) string {
+	if len(raw) == 0 {
+		return ""
+	}
+	var s string
+	if err := json.Unmarshal(raw, &s); err == nil {
+		return s
+	}
+	var v any
+	if err := json.Unmarshal(raw, &v); err != nil {
+		return string(raw)
+	}
+	out, err := json.Marshal(v)
+	if err != nil {
+		return string(raw)
+	}
+	return string(out)
+}
+
+// locationPath pulls the path out of a tool call location.
+func locationPath(raw json.RawMessage) string {
+	var loc struct {
+		Path string `json:"path"`
+	}
+	_ = json.Unmarshal(raw, &loc)
+	return loc.Path
 }
 
 // Call sends a request and awaits its result.
@@ -205,13 +627,12 @@ func (c *Client) Call(method string, params any) (json.RawMessage, error) {
 	c.pending[id] = ch
 	c.mu.Unlock()
 
-	payload, err := json.Marshal(map[string]any{
+	if err := c.write(map[string]any{
 		"jsonrpc": "2.0", "id": id, "method": method, "params": params,
-	})
-	if err != nil {
-		return nil, err
-	}
-	if _, err := c.stdin.Write(append(payload, '\n')); err != nil {
+	}); err != nil {
+		c.mu.Lock()
+		delete(c.pending, id)
+		c.mu.Unlock()
 		return nil, err
 	}
 	msg := <-ch
@@ -223,14 +644,7 @@ func (c *Client) Call(method string, params any) (json.RawMessage, error) {
 
 // Notify sends a one-way JSON-RPC notification (no id, no response).
 func (c *Client) Notify(method string, params any) error {
-	payload, err := json.Marshal(map[string]any{
-		"jsonrpc": "2.0", "method": method, "params": params,
-	})
-	if err != nil {
-		return err
-	}
-	_, err = c.stdin.Write(append(payload, '\n'))
-	return err
+	return c.write(map[string]any{"jsonrpc": "2.0", "method": method, "params": params})
 }
 
 // -- ACP core methods -------------------------------------------------------

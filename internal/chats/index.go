@@ -52,8 +52,8 @@ const (
 
 // Entry is one chat the app has recorded.
 type Entry struct {
-	ID      string `json:"id"`
-	Title   string `json:"title"`
+	ID      string    `json:"id"`
+	Title   string    `json:"title"`
 	Created time.Time `json:"created"`
 	Updated time.Time `json:"updated"`
 	// Source is how the entry was recorded. An empty source is treated as
