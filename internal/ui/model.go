@@ -561,7 +561,7 @@ func planWrite(args []string) (writePlan, error) {
 // overwriteQuestion is the single confirmation /write shows for an existing
 // target: the file, the bytes that would be replaced, and the payload size.
 func overwriteQuestion(plan writePlan) string {
-	return fmt.Sprintf("%s exists (%s) — writing %s would replace it.\ntype yes to overwrite · anything else cancels; the file is untouched until then",
+	return fmt.Sprintf("%s exists (%s)\nwriting %s would replace it\ntype yes to overwrite · anything else cancels; the file is untouched until then",
 		plan.path, humanBytes(plan.size), humanBytes(len(plan.text)))
 }
 
@@ -637,7 +637,9 @@ func writeBody(out map[string]any, plan writePlan) (string, error) {
 		return "", fmt.Errorf("file.write: %s reports sha256 %s but %s was sent — the file on disk is not what was asked for",
 			path, sha, want)
 	}
-	return line + " · sha256 " + sha, nil
+	// The digest gets its own line: 64 hex characters on the end of a long
+	// path would be clipped by the viewport width.
+	return line + "\nsha256 " + sha, nil
 }
 
 // isText reports whether a chunk is safe to print as UTF-8 text.
