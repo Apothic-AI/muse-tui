@@ -233,10 +233,10 @@ func (m Model) transcript(w int) string {
 		lines = append(lines, assistantStyle.Render("Muse")+"  "+m.pending)
 	}
 	content := strings.Join(lines, "\n")
-	if w > 0 {
-		content = ansi.Hardwrap(content, w, true)
-	}
-	return content
+	// The width contract (width.go): word wrap, hard-break tokens that cannot
+	// break, author line breaks and blank lines preserved. A long reply re-wraps
+	// on resize rather than being clipped by the viewport.
+	return WrapBody(content, ContentWidth(w))
 }
 
 // shellView composes the frame: top bar, then rail | column | conversation.
@@ -566,7 +566,9 @@ func (m Model) chatRow(e chats.Entry, w int) line {
 	head := marker + " " + dot + " "
 	const wordW = 5
 	titleW := max(w-ansi.StringWidth(head)-wordW, 1)
-	title := padRight(e.DisplayTitle(), titleW)
+	// A title is a label, so it may be clipped — but with a middle ellipsis, so
+	// a narrow chats column still shows both the start and the end of it.
+	title := padRight(TruncateLabel(e.DisplayTitle(), titleW), titleW)
 
 	var st *lipgloss.Style
 	if active {

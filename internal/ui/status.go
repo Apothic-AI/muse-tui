@@ -375,7 +375,9 @@ func (w Wait) Line(t Tokens, g Glyphs, mo Motion, width int) string {
 		}
 		return ansi.Truncate(build(segs[:1], ""), width, g.Text(GlyphEllipsis))
 	}
-	first := t.Style(segs[0].role).Render(ansi.Truncate(segs[0].text, room, g.Text(GlyphEllipsis)))
+	// A head that has to be clipped is a label, so it clips through the width
+	// contract (middle ellipsis, start and end kept) with the tier's mark.
+	first := t.Style(segs[0].role).Render(truncateLabel(segs[0].text, room, g.Text(GlyphEllipsis)))
 	line = marker + first
 	if tag != "" {
 		line += sep + tag

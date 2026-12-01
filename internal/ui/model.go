@@ -615,8 +615,13 @@ func (m Model) View() string {
 }
 
 func (m *Model) render() {
+	// A repaint must not yank a reader who scrolled up back to the bottom; when
+	// they are at the bottom, stay pinned there across the reflow.
+	atBottom := m.viewport.AtBottom()
 	m.viewport.SetContent(m.transcript(m.viewport.Width))
-	m.viewport.GotoBottom()
+	if atBottom {
+		m.viewport.GotoBottom()
+	}
 }
 
 func (m Model) sendPromptCmd(text string) tea.Cmd {

@@ -64,7 +64,7 @@ func (m Model) statusStyled() string {
 // statusStyledAt renders the status line fitted to width. The shell passes its
 // frame width so a long failure sentence cannot push the frame out of shape.
 func (m Model) statusStyledAt(width int) string {
-	return m.waitNow().Line(m.tokens(), m.glyphsFor(), m.motion, width)
+	return m.waitNow().Line(m.tokens(), m.glyphsFor(), m.motion, ContentWidth(width))
 }
 
 // tokens resolves the palette for the terminal this app is drawing on.
@@ -171,11 +171,16 @@ func (m Model) agentHeaderLines(w int) []string {
 	if e, ok := m.chats.Find(m.sessionID); ok {
 		title = e.DisplayTitle()
 	}
-	left := assistantStyle.Render("Muse") + "  " + title
 	right := ""
 	if m.busy() {
 		right = warnStyle.Render("■ stop (esc)")
 	}
+	// The chat title is a label, so it clips through the width contract: in the
+	// middle, keeping both ends, because the end is usually what distinguishes
+	// two chats that start the same way.
+	room := w - ansi.StringWidth("Muse  ") - ansi.StringWidth(right) - 1
+	title = TruncateLabel(title, max(room, 4))
+	left := assistantStyle.Render("Muse") + "  " + title
 	return []string{styledRow(left, right, w), m.statusStyledAt(w)}
 }
 
