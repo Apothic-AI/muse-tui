@@ -219,6 +219,9 @@ func (m *Model) resize() {
 	m.viewport.Width = m.layout.Conversation
 	m.viewport.Height = max(paneH-7, 1)
 	m.input.Width = max(m.layout.Conversation-4, 4)
+	if m.surfaces != nil {
+		m.surfaces.SetSize(m.layout.Conversation, max(paneH-1, 1))
+	}
 	m.render()
 }
 
@@ -255,10 +258,61 @@ func (m Model) shellView() string {
 	if len(blocks) > 0 {
 		blocks = append(blocks, m.dividerBlock(paneH))
 	}
-	blocks = append(blocks, m.conversationBlock(lay.Conversation, paneH))
+	// An open surface takes the conversation pane's place. The conversation is
+	// not rendered while it is closed away, and nothing about it is reset, so
+	// closing the surface returns to the same session and the same transcript.
+	if m.surfacesOpen() {
+		blocks = append(blocks, m.surfaceBlock(lay.Conversation, paneH))
+	} else {
+		blocks = append(blocks, m.conversationBlock(lay.Conversation, paneH))
+	}
 
 	body := lipgloss.JoinHorizontal(lipgloss.Top, blocks...)
 	return clipToHeight(m.topBar(w)+"\n"+body, h)
+}
+
+// surfaceFacts is what this launch knows about its connection, in the form the
+// surfaces state it: the same truth the top bar shows, not a second guess.
+func (m Model) surfaceFacts() SessionFacts {
+	return SessionFacts{
+		SessionID: m.sessionID,
+		Transport: m.transport,
+		Paired:    m.paired,
+		MuseName:  m.museName,
+		Connected: m.client != nil,
+	}
+}
+
+// surfacesOpen reports whether a surface is holding the conversation pane.
+func (m Model) surfacesOpen() bool {
+	return m.surfaces != nil && m.surfaces.Current() != SurfaceChats
+}
+
+// handleSurfaceKey routes rail keys and Esc to the surface host. It reports
+// whether the key belonged to the surfaces; when it did, the rail's active
+// marker is brought back in step with the panel that is actually open, so the
+// shell's copy and the surface host can never disagree.
+func (m *Model) handleSurfaceKey(msg tea.KeyMsg) (bool, tea.Cmd) {
+	if m.surfaces == nil {
+		return false, nil
+	}
+	handled, cmd := m.surfaces.HandleKey(msg)
+	if !handled {
+		return false, nil
+	}
+	m.panel = string(m.surfaces.Current())
+	return true, cmd
+}
+
+// surfaceBlock draws the open surface where the conversation would be drawn.
+// The panel is fitted to the pane; a surface that somehow renders nothing is
+// reported as the bug it is rather than left as a blank pane.
+func (m Model) surfaceBlock(w, h int) string {
+	body := m.surfaces.View()
+	if strings.TrimSpace(ansi.Strip(body)) == "" {
+		body = "⚠ this surface rendered nothing — that is a bug, not an empty panel"
+	}
+	return styledBlock(strings.Split(body, "\n"), w, h, m.styles.pane)
 }
 
 // topBar is the one global line above the panes: who the client is talking to
@@ -343,10 +397,16 @@ func (m Model) railBlock(w, h int) string {
 	}
 
 	// The hamburger sits at the foot of the rail, opening Settings and the
-	// other panels. Its label is a word, not only the glyph.
+	// other panels. Its label is a word, not only the glyph, and it carries the
+	// active marker when one of the panels behind it is open.
 	const menu = "≡ Menu"
+	menuLine := line{text: menu}
+	if m.panel == string(SurfaceSettings) || m.panel == string(SurfaceSpaces) {
+		active := m.styles.railActive
+		menuLine = line{text: menu, style: &active}
+	}
 	if h <= 1 {
-		return renderBlock([]line{{text: menu}}, w, h, m.styles.rail)
+		return renderBlock([]line{menuLine}, w, h, m.styles.rail)
 	}
 	for len(ls) < h-1 {
 		ls = append(ls, line{})
@@ -354,7 +414,7 @@ func (m Model) railBlock(w, h int) string {
 	if len(ls) > h-1 {
 		ls = ls[:h-1]
 	}
-	ls = append(ls, line{text: menu})
+	ls = append(ls, menuLine)
 	return renderBlock(ls, w, h, m.styles.rail)
 }
 

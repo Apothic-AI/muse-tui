@@ -71,6 +71,12 @@ type Model struct {
 	collapsed bool
 	panel     string
 
+	// surfaces is the replica's other panels (Feed, Ideas, Goals, Library,
+	// Devices, Spaces, Settings). It owns which one is open and what it can read;
+	// the shell owns the frame around it. It is a pointer because Model is copied
+	// by value on every update and a surface's read state must survive the copy.
+	surfaces *Surfaces
+
 	// unseenFeed is the Feed rail dot. The Feed surface belongs to another
 	// bead; until it publishes a seen/unseen count this stays false rather
 	// than claiming unseen posts the app has not received.
@@ -220,6 +226,7 @@ func New(client *acp.Client, start Start) Model {
 		m.cancelTurn = func() error { return client.Cancel(start.SessionID) }
 	}
 	m.messages = startLines(start)
+	m.surfaces = NewSurfaces(lay.Conversation, 20, m.surfaceFacts(), m.sender())
 	return m
 }
 
@@ -321,6 +328,22 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.width, m.height = msg.Width, msg.Height
 		m.resize()
 	case tea.KeyMsg:
+		// The surfaces own the rail keys and Esc while one is open. They are
+		// tried before the shell so a surface can close itself without the
+		// composer or a menu swallowing the key.
+		if handled, cmd := m.handleSurfaceKey(msg); handled {
+			return m, cmd
+		}
+		if m.surfacesOpen() {
+			// A surface holds the pane the composer is drawn in, so typed text has
+			// no visible place to go: keys are not fed to a hidden input. Ctrl+C
+			// still quits and the rail keys above still navigate.
+			if msg.Type == tea.KeyCtrlC {
+				m.quitting = true
+				return m, tea.Quit
+			}
+			return m, nil
+		}
 		if handled, cmd := m.handleShellKey(shellKeyOf(msg)); handled {
 			return m, cmd
 		}
@@ -479,6 +502,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 	case newSessionMsg:
 		m.sessionID = msg.sessionID
+		if m.surfaces != nil {
+			m.surfaces.SetFacts(m.surfaceFacts())
+		}
 		// Record the mint immediately: a chat the index does not know cannot
 		// be listed later, and a fresh chat is the first one most runs ever
 		// record. The blank title reads "New chat" until it is renamed.
@@ -521,6 +547,13 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.input.Placeholder = "type yes to overwrite · anything else cancels"
 		m.messages = append(m.messages, warnStyle.Render("! file.write needs confirmation")+"  "+overwriteQuestion(plan))
 		m.render()
+		return m, nil
+	case devicesMsg:
+		// The Devices panel asked for a live read; the panel keeps the last good
+		// values if this one failed and states why.
+		if m.surfaces != nil {
+			m.surfaces.Apply(msg)
+		}
 		return m, nil
 	case statusMsg:
 		m.messages = append(m.messages, muted.Render(msg.text))

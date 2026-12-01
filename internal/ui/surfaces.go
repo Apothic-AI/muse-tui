@@ -235,6 +235,11 @@ type DeviceStatus struct {
 	read      bool
 	statusErr error
 	healthErr error
+	// stale is set when this status is the last good read rather than the latest
+	// one: a refresh failed and the values kept are the ones that were read
+	// successfully. The panel says so, because an old number presented as current
+	// is the same lie as a fabricated one.
+	stale bool
 
 	transport  string
 	paired     bool
@@ -305,6 +310,10 @@ func (s *Surfaces) SetSize(width, height int) {
 // it once it can actually switch themes; until then the honest default stands.
 func (s *Surfaces) SetThemeNote(note string) { s.themeNote = note }
 
+// SetFacts records the session's current connection facts, so Settings and
+// Devices state this launch rather than the one the host was built with.
+func (s *Surfaces) SetFacts(f SessionFacts) { s.facts = f }
+
 // Current is the open surface. SurfaceChats means the shell draws the
 // conversation and Surfaces.View returns nothing.
 func (s *Surfaces) Current() SurfaceID { return s.current }
@@ -372,11 +381,14 @@ func (s *Surfaces) State(id SurfaceID) PanelState {
 	case SurfaceChats:
 		return PanelReady
 	case SurfaceDevices:
-		if s.devices.statusErr != nil || s.devices.healthErr != nil {
-			return PanelUnavailable
-		}
 		if !s.devices.read {
 			return PanelEmpty
+		}
+		// A failed first read is unavailable: nothing was read, so there are no
+		// rows to draw. Once a read has succeeded the panel keeps its values and
+		// states the failed refresh, so it is still a panel with content.
+		if s.devices.health == nil && s.devices.statusErr != nil {
+			return PanelUnavailable
 		}
 		return PanelReady
 	case SurfaceSettings:
@@ -396,10 +408,44 @@ func (s *Surfaces) State(id SurfaceID) PanelState {
 func (s *Surfaces) Apply(msg tea.Msg) bool {
 	switch m := msg.(type) {
 	case devicesMsg:
-		s.devices = m.status
+		s.devices = keepLastGood(s.devices, m.status)
 		return true
 	}
 	return false
+}
+
+// keepLastGood folds one read into what the panel already had.
+//
+// A failed refresh never erases a value that was read successfully: the panel
+// shows the last good numbers and states why they may be stale, which is the
+// difference between "the device cannot be read" and "the device has nothing".
+// A first read that fails has nothing to keep, so it stays a plain failure with
+// no rows.
+func keepLastGood(prev, next DeviceStatus) DeviceStatus {
+	if !prev.read {
+		return next
+	}
+	if next.statusErr == nil && next.healthErr == nil {
+		return next
+	}
+
+	merged := prev
+	merged.read = true
+	merged.stale = true
+	if next.statusErr != nil {
+		merged.statusErr = next.statusErr
+	} else {
+		merged.statusErr = nil
+		merged.transport, merged.paired, merged.registered = next.transport, next.paired, next.registered
+		merged.museName, merged.nodeID, merged.detail = next.museName, next.nodeID, next.detail
+	}
+	if next.healthErr != nil {
+		merged.healthErr = next.healthErr
+	} else {
+		merged.healthErr = nil
+		merged.health = next.health
+	}
+	return merged
 }
 
 // devicesMsg carries one live read of Link status and device health.
@@ -671,28 +717,46 @@ func (s *Surfaces) devicesLines(sf surface) []panelLine {
 
 	if s.devices.statusErr != nil {
 		lines = append(lines, panelLine{text: "", style: muted})
-		lines = append(lines, boxLines(
-			"link/status did not answer: "+s.devices.statusErr.Error()+
-				". Transport and pairing above are from the launch handshake; anything only a "+
-				"fresh read supplies is marked not read.",
-			width)...)
+		if s.devices.stale {
+			lines = append(lines, boxLines(
+				"refreshing link/status failed: "+s.devices.statusErr.Error()+
+					". The Link values above are from the last successful read, not from this one.",
+				width)...)
+		} else {
+			lines = append(lines, boxLines(
+				"link/status did not answer: "+s.devices.statusErr.Error()+
+					". Transport and pairing above are from the launch handshake; anything only a "+
+					"fresh read supplies is marked not read.",
+				width)...)
+		}
 	}
 
 	lines = append(lines, panelLine{text: "", style: muted})
 	lines = append(lines, panelLine{text: "Device health · device.health", style: sectionStyle})
 	switch {
-	case s.devices.healthErr != nil:
-		lines = append(lines, boxLines(
-			"device.health did not answer: "+s.devices.healthErr.Error()+
-				". No health numbers are shown, because none were read.",
-			width)...)
 	case !s.devices.read:
 		lines = append(lines, panelLine{
 			text:  "not read yet — no device.health reply has arrived in this session",
 			style: muted,
 		})
+	case s.devices.healthErr != nil && s.devices.health == nil:
+		// A first read that failed has no values to keep: the reason is the whole
+		// answer, and no health row may stand in for a device that was not read.
+		lines = append(lines, boxLines(
+			"device.health did not answer: "+s.devices.healthErr.Error()+
+				". No health numbers are shown, because none were read.",
+			width)...)
 	default:
+		// The values are drawn first and the failed refresh is stated after them:
+		// a stale number with its reason beats a blank panel.
 		lines = append(lines, healthLines(s.devices.health)...)
+		if s.devices.healthErr != nil {
+			lines = append(lines, panelLine{text: "", style: muted})
+			lines = append(lines, boxLines(
+				"refreshing device.health failed: "+s.devices.healthErr.Error()+
+					". The health numbers above are from the last successful read, not from this one.",
+				width)...)
+		}
 	}
 	return lines
 }
