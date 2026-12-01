@@ -1,0 +1,1040 @@
+package ui
+
+// The replica's other surfaces: Feed, Ideas, Goals, Library, Devices, Spaces and
+// the hamburger's Settings panel.
+//
+// The rule these panels exist to keep: where the Link/ACP channel cannot supply
+// a surface, the TUI draws that surface's Muse-app *layout* and says plainly
+// what it cannot do yet. No panel invents a row, no panel draws a plausible
+// placeholder that could be mistaken for content, and no panel renders blank: a
+// fake feed is worse than an empty one with a sentence — the same rule as the
+// mock qualifier.
+//
+// Devices is the exception in the other direction. muse-core really does know
+// the Link transport, pairing, registration, node id and device health, so that
+// panel shows the live truth and says which transport it came from. In mock Link
+// it says so on the panel, because a mock run may never read as a device result.
+//
+// The shell owns the rail, the chats column and the conversation renderer; this
+// file owns the panels and the panel-navigation data they share. Surfaces.View
+// returns "" for SurfaceChats, which is how the shell knows to draw the
+// conversation instead.
+
+import (
+	"errors"
+	"fmt"
+	"strings"
+	"unicode"
+
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
+)
+
+// SurfaceID names one surface of the replica. SurfaceChats is the conversation
+// itself: every other surface backs out to it.
+type SurfaceID string
+
+const (
+	SurfaceChats    SurfaceID = "chats"
+	SurfaceFeed     SurfaceID = "feed"
+	SurfaceIdeas    SurfaceID = "ideas"
+	SurfaceGoals    SurfaceID = "goals"
+	SurfaceLibrary  SurfaceID = "library"
+	SurfaceDevices  SurfaceID = "devices"
+	SurfaceSpaces   SurfaceID = "spaces"
+	SurfaceSettings SurfaceID = "settings"
+)
+
+// PanelState is how much of a surface the channel can actually supply.
+//
+// PanelUnavailable and PanelEmpty are kept apart on purpose. Unavailable means
+// no source exists — the panel draws the layout and the gap sentence and no
+// rows, because there is nothing to show and a placeholder would be a lie.
+// Empty means a source answered and had nothing — the panel says so in one line,
+// so that an empty feed reads as empty instead of as a fabricated one.
+type PanelState int
+
+const (
+	PanelUnavailable PanelState = iota
+	PanelEmpty
+	PanelReady
+)
+
+// surface is one entry in the replica's rail. gap is empty for a surface the
+// core can supply; for the rest it is the one sentence naming what Link cannot
+// do yet, and bead is the work that would close it.
+type surface struct {
+	id    SurfaceID
+	title string
+	icon  string
+	key   rune // rail key, pressed with alt so the composer keeps every letter
+	blurb string
+	units string
+
+	gap   string
+	bead  string
+	empty string
+}
+
+// surfaceList is the rail's order and the single source of the panel metadata.
+// Settings sits behind the hamburger: it is listed here so its panel has a
+// definition, and RailEntries marks it as the foot of the rail.
+var surfaceList = []surface{
+	{
+		id:    SurfaceFeed,
+		title: "Feed",
+		icon:  "◈",
+		key:   'f',
+		blurb: "Muse's daily briefing: what it read, noticed and posted since yesterday.",
+		units: "posts",
+		empty: "No posts yet — Muse has posted nothing to this Feed.",
+		gap: "Link has no feed method, so muse-core cannot read Muse's daily briefing and this " +
+			"panel shows the Feed's layout with no posts in it: unavailable, not empty.",
+		bead: "swarm-72k",
+	},
+	{
+		id:    SurfaceIdeas,
+		title: "Ideas",
+		icon:  "✧",
+		key:   'i',
+		blurb: "Ideas captured from your chats with Muse, kept in one list.",
+		units: "ideas",
+		empty: "No ideas yet — nothing has been captured from these chats.",
+		gap: "Link has no ideas method, so nothing captured as an idea can reach this client " +
+			"and no ideas are listed here: unavailable, not empty.",
+		bead: "swarm-72k",
+	},
+	{
+		id:    SurfaceGoals,
+		title: "Goals",
+		icon:  "◎",
+		key:   'g',
+		blurb: "Goals Muse is working towards, with how far along each one is.",
+		units: "goals",
+		empty: "No goals yet — none has been set with Muse.",
+		gap: "Link has no goals method, so neither the goals Muse holds nor their progress can be " +
+			"read here and none are listed: unavailable, not empty.",
+		bead: "swarm-72k",
+	},
+	{
+		id:    SurfaceLibrary,
+		title: "Library",
+		icon:  "▤",
+		key:   'l',
+		blurb: "The files and artifacts Muse has produced or filed away for you.",
+		units: "items",
+		empty: "No items yet — Muse has filed nothing into the Library.",
+		gap: "Link has no library method, so the files and artifacts Muse keeps cannot be listed " +
+			"here and none are shown: unavailable, not empty.",
+		bead: "swarm-72k",
+	},
+	{
+		id:    SurfaceDevices,
+		title: "Devices",
+		icon:  "▣",
+		key:   'd',
+		blurb: "This machine, the Link it holds, and the device health muse-core reports.",
+		units: "devices",
+	},
+	{
+		id:    SurfaceSpaces,
+		title: "Spaces",
+		icon:  "⌗",
+		key:   's',
+		blurb: "Muse spaces, with the ones you pinned kept at the top of the sidebar.",
+		units: "spaces",
+		empty: "No spaces yet — none has been created with Muse.",
+		gap: "Link has no spaces method, so neither Muse's spaces nor which of them are pinned can " +
+			"be read and the pinned spaces in the sidebar stay empty: unavailable, not empty.",
+		bead: "swarm-72k",
+	},
+	{
+		id:    SurfaceSettings,
+		title: "Settings",
+		icon:  "☰",
+		key:   ',',
+		blurb: "Connection, appearance and keys for this client.",
+		units: "",
+	},
+}
+
+// RailEntry is one icon in the replica's rail. The rail's order, glyphs and keys
+// live here as data rather than as its own list, so every entry in this table is
+// one that opens a panel — the navigation test holds that to be true.
+type RailEntry struct {
+	ID    SurfaceID
+	Title string
+	Icon  string
+	Key   rune
+	// Hamburger marks the entry that sits at the foot of the rail (Settings and
+	// the panels behind it) rather than in the run of surfaces at the top.
+	Hamburger bool
+}
+
+// RailEntries is the rail, top to bottom, with the hamburger last.
+func RailEntries() []RailEntry {
+	entries := []RailEntry{{ID: SurfaceChats, Title: "Chats", Icon: "◧", Key: 'c'}}
+	for _, sf := range surfaceList {
+		if sf.id == SurfaceSettings {
+			continue
+		}
+		entries = append(entries, RailEntry{ID: sf.id, Title: sf.title, Icon: sf.icon, Key: sf.key})
+	}
+	for _, sf := range surfaceList {
+		if sf.id != SurfaceSettings {
+			continue
+		}
+		entries = append(entries, RailEntry{
+			ID: sf.id, Title: sf.title, Icon: sf.icon, Key: sf.key, Hamburger: true,
+		})
+	}
+	return entries
+}
+
+// surfaceByID looks up a surface's metadata. An id this build does not define
+// still gets a panel — one that says so — because a blank panel is the one
+// outcome the panels may never produce.
+func surfaceByID(id SurfaceID) surface {
+	for _, sf := range surfaceList {
+		if sf.id == id {
+			return sf
+		}
+	}
+	return surface{
+		id:    id,
+		title: string(id),
+		icon:  "?",
+		blurb: "This surface is not defined in this build.",
+		gap:   fmt.Sprintf("No panel is defined for surface %q, so there is nothing to draw here.", string(id)),
+	}
+}
+
+// SurfaceItem is one row a surface's own source supplied. Only a surface with a
+// source ever renders rows: the surfaces Link cannot supply have none, which is
+// exactly why their panels carry a gap sentence instead.
+type SurfaceItem struct {
+	Title string
+	Body  string
+	Meta  string
+}
+
+// SessionFacts is what this launch already knows about its connection. It is the
+// truth the header states, passed in rather than guessed at.
+type SessionFacts struct {
+	SessionID string
+	Transport string
+	Paired    bool
+	MuseName  string
+	Connected bool
+}
+
+// DeviceStatus is what muse-core actually answered. Every field is either read
+// from the core or left at its zero value and reported as "not read" — nothing
+// here is filled in for looks.
+type DeviceStatus struct {
+	read      bool
+	statusErr error
+	healthErr error
+
+	transport  string
+	paired     bool
+	registered bool
+	museName   string
+	nodeID     string
+	detail     string
+
+	health map[string]any
+}
+
+// Surfaces is the surface host the shell embeds: which panel is open, what each
+// panel can read, and how it renders. It holds no conversation state.
+type Surfaces struct {
+	width, height int
+	current       SurfaceID
+	facts         SessionFacts
+	devices       DeviceStatus
+	send          sendFunc
+
+	// items and supplied record what a surface's own source answered. Neither is
+	// populated for a surface Link cannot supply: there is no source to answer.
+	items    map[SurfaceID][]SurfaceItem
+	supplied map[SurfaceID]bool
+
+	// themeNote is the honest line Settings shows about theme selection. The
+	// shell sets it when it owns themes; this package never claims a control it
+	// does not have.
+	themeNote string
+}
+
+const (
+	linkStatusMethod   = "_ai.apothic/muse/link/status"
+	deviceHealthMethod = "_ai.apothic/muse/device/health"
+
+	// defaultSurfaceWidth is the panel's width before the shell reports one.
+	defaultSurfaceWidth = 72
+	// maxSurfaceWidth keeps a gap sentence readable on a very wide terminal: one
+	// long line is harder to read than two, and the panel is content, not a
+	// full-bleed background.
+	maxSurfaceWidth = 96
+	minSurfaceWidth = 12
+)
+
+// NewSurfaces builds the surface host. send is the ACP extension seam; nil means
+// the Devices panel reports that there is no core to ask rather than inventing a
+// status.
+func NewSurfaces(width, height int, facts SessionFacts, send sendFunc) *Surfaces {
+	return &Surfaces{
+		width:    width,
+		height:   height,
+		facts:    facts,
+		send:     send,
+		current:  SurfaceChats,
+		items:    make(map[SurfaceID][]SurfaceItem),
+		supplied: make(map[SurfaceID]bool),
+		themeNote: "not switchable in this build — light, dark and system themes are the " +
+			"shell's work (swarm-erj.30)",
+	}
+}
+
+// SetSize records the terminal size the panels wrap to.
+func (s *Surfaces) SetSize(width, height int) {
+	s.width, s.height = width, height
+}
+
+// SetThemeNote replaces the line Settings shows about appearance. The shell calls
+// it once it can actually switch themes; until then the honest default stands.
+func (s *Surfaces) SetThemeNote(note string) { s.themeNote = note }
+
+// Current is the open surface. SurfaceChats means the shell draws the
+// conversation and Surfaces.View returns nothing.
+func (s *Surfaces) Current() SurfaceID { return s.current }
+
+// Open makes id the current surface and returns the command that reads it, for
+// the surfaces that are read. The conversation needs no command.
+func (s *Surfaces) Open(id SurfaceID) tea.Cmd {
+	s.current = id
+	if id == SurfaceDevices {
+		return devicesCmd(s.send)
+	}
+	return nil
+}
+
+// Back returns to the conversation, which is the state "and back" in the rail's
+// navigation contract.
+func (s *Surfaces) Back() { s.current = SurfaceChats }
+
+// HandleKey consumes the keys the surfaces own: alt+<rail key> opens a surface,
+// Esc leaves one for the conversation. It reports whether the key was consumed
+// and the command the opened surface needs, so the shell can let everything else
+// through to the composer.
+func (s *Surfaces) HandleKey(msg tea.KeyMsg) (bool, tea.Cmd) {
+	if msg.Type == tea.KeyEsc && s.current != SurfaceChats {
+		s.Back()
+		return true, nil
+	}
+	// Alt+key, never a bare letter: the composer owns the keyboard and every bare
+	// letter belongs to the message being typed.
+	if msg.Alt && msg.Type == tea.KeyRunes && len(msg.Runes) == 1 {
+		want := unicode.ToLower(msg.Runes[0])
+		for _, entry := range RailEntries() {
+			if entry.Key != want {
+				continue
+			}
+			if entry.ID == SurfaceChats {
+				s.Back()
+				return true, nil
+			}
+			return true, s.Open(entry.ID)
+		}
+	}
+	return false, nil
+}
+
+// Supply records rows from a surface's own source, which is the one thing that
+// moves a panel out of PanelUnavailable. Nothing in this build calls it for the
+// surfaces Link cannot supply: that is what the gap sentence is for.
+func (s *Surfaces) Supply(id SurfaceID, items []SurfaceItem) {
+	s.supplied[id] = true
+	s.items[id] = items
+}
+
+// SupplyWithoutSource clears a surface's rows and forgets that a source ever
+// answered, returning it to PanelUnavailable for the shells and tests that need
+// to say so again.
+func (s *Surfaces) DropSource(id SurfaceID) {
+	delete(s.supplied, id)
+	delete(s.items, id)
+}
+
+// State reports how much of a surface can be shown.
+func (s *Surfaces) State(id SurfaceID) PanelState {
+	switch id {
+	case SurfaceChats:
+		return PanelReady
+	case SurfaceDevices:
+		if s.devices.statusErr != nil || s.devices.healthErr != nil {
+			return PanelUnavailable
+		}
+		if !s.devices.read {
+			return PanelEmpty
+		}
+		return PanelReady
+	case SurfaceSettings:
+		return PanelReady
+	}
+	if !s.supplied[id] {
+		return PanelUnavailable
+	}
+	if len(s.items[id]) == 0 {
+		return PanelEmpty
+	}
+	return PanelReady
+}
+
+// Apply takes the surface messages the shell routes. It reports whether the
+// message belonged to the surfaces at all.
+func (s *Surfaces) Apply(msg tea.Msg) bool {
+	switch m := msg.(type) {
+	case devicesMsg:
+		s.devices = m.status
+		return true
+	}
+	return false
+}
+
+// devicesMsg carries one live read of Link status and device health.
+type devicesMsg struct{ status DeviceStatus }
+
+// devicesCmd reads the live truth the Devices panel shows: link/status and
+// device.health, each best effort, each failure stated rather than papered over.
+func devicesCmd(send sendFunc) tea.Cmd {
+	return func() tea.Msg {
+		st := DeviceStatus{read: true}
+		if send == nil {
+			st.statusErr = errors.New("no ACP client: this client is not connected to muse-core")
+			st.healthErr = st.statusErr
+			return devicesMsg{status: st}
+		}
+		if out, err := send(linkStatusMethod, nil); err != nil {
+			st.statusErr = err
+		} else if failed, reason := failureOf(out); failed {
+			st.statusErr = errors.New(reason)
+		} else {
+			st.transport = deviceString(out, "transport")
+			st.paired, _ = deviceBool(out, "paired")
+			st.registered, _ = deviceBool(out, "registered")
+			st.museName = deviceString(out, "muse_name")
+			st.nodeID = deviceString(out, "node_id")
+			st.detail = deviceString(out, "detail")
+		}
+		if out, err := send(deviceHealthMethod, nil); err != nil {
+			st.healthErr = err
+		} else if failed, reason := failureOf(out); failed {
+			st.healthErr = errors.New(reason)
+		} else {
+			st.health = out
+		}
+		return devicesMsg{status: st}
+	}
+}
+
+// -- styles -----------------------------------------------------------------
+
+// The panel styles live here rather than in styles.go so this file and the
+// shell work do not have to edit the same small file.
+var (
+	panelTitleStyle = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("13"))
+	sectionStyle    = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("14"))
+	rowStyle        = lipgloss.NewStyle()
+	gapBoxStyle     = lipgloss.NewStyle().
+			Border(lipgloss.RoundedBorder()).
+			BorderForeground(lipgloss.Color("11")).
+			Padding(0, 1)
+)
+
+// -- rendering --------------------------------------------------------------
+
+// contentWidth is the panel's wrap width: the terminal's, capped so a sentence
+// does not become an unreadable line on a wide screen.
+func (s *Surfaces) contentWidth() int {
+	w := s.width
+	if w <= 0 {
+		w = defaultSurfaceWidth
+	}
+	if w > maxSurfaceWidth {
+		w = maxSurfaceWidth
+	}
+	if w < minSurfaceWidth {
+		w = minSurfaceWidth
+	}
+	return w
+}
+
+// panelLine is one plain-text line plus the style it carries. Wrapping happens
+// on the plain text, before styling, so no escape sequence is ever split and no
+// rendered line can exceed the panel's width.
+//
+// prefix is emitted before the text and is not wrapped, so a field's label stays
+// in its column; hanging is the indent later lines of a wrapped value keep, so
+// the value lines up under itself rather than under the label. raw lines are
+// already fitted (a bordered block) and are emitted untouched.
+type panelLine struct {
+	prefix  string
+	text    string
+	style   lipgloss.Style
+	hanging int
+	raw     bool
+}
+
+// View renders the open surface. It returns "" for SurfaceChats: the shell draws
+// the conversation, and a surface panel must never stand in for it.
+func (s *Surfaces) View() string {
+	if s.current == SurfaceChats {
+		return ""
+	}
+	sf := surfaceByID(s.current)
+	width := s.contentWidth()
+
+	var b strings.Builder
+	b.WriteString(renderLines(headerLines(sf, width), width))
+
+	body := s.bodyLines(sf)
+	if len(body) > 0 {
+		b.WriteString("\n")
+		b.WriteString(renderLines(body, width))
+	}
+
+	footer := footerLines(sf)
+	if len(footer) > 0 {
+		b.WriteString("\n")
+		b.WriteString(renderLines(footer, width))
+	}
+	return b.String()
+}
+
+// bodyLines is the part of a panel that depends on what can be read.
+func (s *Surfaces) bodyLines(sf surface) []panelLine {
+	switch sf.id {
+	case SurfaceDevices:
+		return s.devicesLines(sf)
+	case SurfaceSettings:
+		return s.settingsLines(sf)
+	}
+
+	var lines []panelLine
+	switch s.State(sf.id) {
+	case PanelUnavailable:
+		lines = append(lines, gapLines(sf)...)
+	case PanelEmpty:
+		lines = append(lines, panelLine{text: "", style: muted})
+		lines = append(lines, panelLine{text: sf.empty, style: muted})
+	case PanelReady:
+		lines = append(lines, panelLine{text: "", style: muted})
+		lines = append(lines, itemLines(s.items[sf.id])...)
+	}
+	return lines
+}
+
+// headerLines is the panel's title block: the surface's name, a rule, and the one
+// line saying what the surface is in the Muse app.
+func headerLines(sf surface, width int) []panelLine {
+	return []panelLine{
+		{text: sf.icon + "  " + sf.title, style: panelTitleStyle},
+		{text: strings.Repeat("─", width), style: muted},
+		{text: sf.blurb, style: muted},
+	}
+}
+
+// gapLines is the whole answer for a surface the channel cannot supply: the
+// sentence naming the gap, the bead that would close it, and a statement that no
+// rows are drawn. Nothing here stands in for content.
+func gapLines(sf surface) []panelLine {
+	lines := []panelLine{
+		{text: "", style: muted},
+		{text: "⚠  unavailable over Link", style: warnStyle},
+		{text: sf.gap, style: warnStyle},
+	}
+	if sf.bead != "" {
+		lines = append(lines, panelLine{
+			text:  "closing it: " + sf.bead + " — Link read methods for these surfaces",
+			style: muted,
+		})
+	}
+	lines = append(lines,
+		panelLine{text: "", style: muted},
+		panelLine{text: "No rows are drawn here: a placeholder would read as real content.", style: muted},
+	)
+	return lines
+}
+
+// itemLines renders rows a real source supplied.
+func itemLines(items []SurfaceItem) []panelLine {
+	var lines []panelLine
+	for _, it := range items {
+		if it.Meta != "" {
+			lines = append(lines, panelLine{text: it.Meta, style: muted})
+		}
+		lines = append(lines, panelLine{text: "• " + it.Title, style: rowStyle})
+		if it.Body != "" {
+			lines = append(lines, panelLine{text: "  " + it.Body, style: muted})
+		}
+	}
+	return lines
+}
+
+// footerLines says how to leave the panel and how to reach the others.
+func footerLines(sf surface) []panelLine {
+	lines := []panelLine{{text: "", style: muted}}
+	if sf.id == SurfaceDevices {
+		lines = append(lines, panelLine{
+			text:  "alt+d reads link/status and device.health again",
+			style: muted,
+		})
+	}
+	return append(lines, panelLine{
+		text:  "esc  back to the conversation  ·  alt+<key> opens another surface",
+		style: muted,
+	})
+}
+
+// devicesLines renders the Devices panel: the connection as muse-core reports it,
+// then the health it answers, each labelled with where the numbers came from.
+func (s *Surfaces) devicesLines(sf surface) []panelLine {
+	width := s.contentWidth()
+	lines := []panelLine{{text: "", style: muted}}
+	lines = append(lines, panelLine{text: "Link", style: sectionStyle})
+
+	transport := s.facts.Transport
+	if s.devices.read && s.devices.transport != "" {
+		transport = s.devices.transport
+	}
+	if transport == "" {
+		transport = "unknown"
+	}
+	paired := s.facts.Paired
+	if s.devices.read {
+		paired = s.devices.paired
+	}
+
+	lines = append(lines, fieldLine("transport", transport))
+	lines = append(lines, fieldLine("paired", yesNo(paired)))
+	if s.devices.read {
+		lines = append(lines, fieldLine("registered", yesNo(s.devices.registered)))
+	} else {
+		lines = append(lines, fieldLine("registered", "not read yet"))
+	}
+
+	muse := s.facts.MuseName
+	if s.devices.read && s.devices.museName != "" {
+		muse = s.devices.museName
+	}
+	if muse == "" {
+		muse = "— none: no Muse is paired"
+	}
+	lines = append(lines, fieldLine("muse", muse))
+
+	switch {
+	case !s.devices.read:
+		lines = append(lines, fieldLine("node id", "not read yet"))
+	case s.devices.nodeID != "":
+		lines = append(lines, fieldLine("node id", s.devices.nodeID))
+	case transport == "mock":
+		lines = append(lines, fieldLine("node id", "— none: mock Link has no pairing identity"))
+	default:
+		lines = append(lines, fieldLine("node id", "not reported by muse-core"))
+	}
+	if s.devices.read && s.devices.detail != "" {
+		lines = append(lines, fieldLine("detail", s.devices.detail))
+	}
+
+	// The transport qualifier. This is the same rule as the mock qualifier: a
+	// number answered by the mock transport may never read as a device result.
+	switch {
+	case transport == "mock":
+		lines = append(lines, panelLine{
+			style: warnStyle,
+			text: "mock Link — no gadget and no live Muse are involved: the health below is this " +
+				"host's, answered by muse-core's mock transport, not read from a device.",
+		})
+	case s.devices.read && s.devices.registered:
+		lines = append(lines, panelLine{
+			style: muted,
+			text:  "registered — these values are served through the Link SDK for the paired Muse.",
+		})
+	case s.devices.read:
+		lines = append(lines, panelLine{
+			style: warnStyle,
+			text: "real transport, not registered — the health below comes from this host's " +
+				"muse-core, not from a gadget.",
+		})
+	}
+
+	if s.devices.statusErr != nil {
+		lines = append(lines, panelLine{text: "", style: muted})
+		lines = append(lines, boxLines(
+			"link/status did not answer: "+s.devices.statusErr.Error()+
+				". Transport and pairing above are from the launch handshake; anything only a "+
+				"fresh read supplies is marked not read.",
+			width)...)
+	}
+
+	lines = append(lines, panelLine{text: "", style: muted})
+	lines = append(lines, panelLine{text: "Device health · device.health", style: sectionStyle})
+	switch {
+	case s.devices.healthErr != nil:
+		lines = append(lines, boxLines(
+			"device.health did not answer: "+s.devices.healthErr.Error()+
+				". No health numbers are shown, because none were read.",
+			width)...)
+	case !s.devices.read:
+		lines = append(lines, panelLine{
+			text:  "not read yet — no device.health reply has arrived in this session",
+			style: muted,
+		})
+	default:
+		lines = append(lines, healthLines(s.devices.health)...)
+	}
+	return lines
+}
+
+// healthLines renders the device.health payload field by field. A field the core
+// did not report says so; nothing is substituted for it.
+func healthLines(h map[string]any) []panelLine {
+	lines := []panelLine{fieldLine("hostname", orNotReported(deviceString(h, "hostname")))}
+	lines = append(lines, fieldLine("version", orNotReported(deviceString(h, "version"))))
+	if secs, ok := deviceNumber(h, "uptime_s"); ok {
+		lines = append(lines, fieldLine("uptime", humanUptime(secs)))
+	} else {
+		lines = append(lines, fieldLine("uptime", "not reported"))
+	}
+	if load, ok := DeviceField(h, "load"); ok {
+		lines = append(lines, fieldLine("load 1/5/15", floatList(load)))
+	} else {
+		lines = append(lines, fieldLine("load 1/5/15", "not reported"))
+	}
+	lines = append(lines, fieldLine("memory", memoryPair(h)))
+	lines = append(lines, fieldLine("disk", sizePair(h, "disk_gb", "GB")))
+	if c, ok := numberFloat(mustField(h, "temperature_c")); ok {
+		lines = append(lines, fieldLine("temperature", fmt.Sprintf("%.1f °C", c)))
+	} else {
+		lines = append(lines, fieldLine("temperature", "not reported"))
+	}
+	return lines
+}
+
+// settingsLines renders the hamburger's Settings panel. Everything on it is a
+// fact this client holds or a control it really has; a control it does not have
+// is named as missing rather than drawn as if it worked.
+func (s *Surfaces) settingsLines(sf surface) []panelLine {
+	lines := []panelLine{{text: "", style: muted}, {text: "Connection", style: sectionStyle}}
+	core := "connected over ACP stdio"
+	if !s.facts.Connected {
+		core = "not connected — no core has answered initialize in this session"
+	}
+	lines = append(lines, fieldLine("core", core))
+	transport := s.facts.Transport
+	if transport == "" {
+		transport = "unknown"
+	}
+	lines = append(lines, fieldLine("transport", transport))
+	lines = append(lines, fieldLine("paired", yesNo(s.facts.Paired)))
+	if s.facts.MuseName != "" {
+		lines = append(lines, fieldLine("muse", s.facts.MuseName))
+	} else {
+		lines = append(lines, fieldLine("muse", "— none: no Muse is paired"))
+	}
+	if s.facts.SessionID != "" {
+		lines = append(lines, fieldLine("session", shortID(s.facts.SessionID)+"…"))
+	}
+
+	lines = append(lines, panelLine{text: "", style: muted})
+	lines = append(lines, panelLine{text: "Appearance", style: sectionStyle})
+	lines = append(lines, fieldLine("theme", s.themeNote))
+
+	lines = append(lines, panelLine{text: "", style: muted})
+	lines = append(lines, panelLine{text: "Keys", style: sectionStyle})
+	for _, entry := range RailEntries() {
+		lines = append(lines, fieldLine("alt+"+string(entry.Key), entry.Title))
+	}
+	return lines
+}
+
+// PinnedSpaces is what the sidebar's spaces block can honestly say: the spaces
+// this client knows about, which is none until Link can list them. It returns
+// lines rather than data so a shell cannot render an empty block by accident.
+func (s *Surfaces) PinnedSpaces(width int) []string {
+	if width <= 0 {
+		width = 24
+	}
+	sf := surfaceByID(SurfaceSpaces)
+	lines := []string{"spaces"}
+	if s.State(SurfaceSpaces) == PanelReady {
+		for _, it := range s.items[SurfaceSpaces] {
+			lines = append(lines, "• "+it.Title)
+		}
+		return wrapAll(lines, width)
+	}
+	lines = append(lines, "— none pinned: Link cannot list Muse spaces yet ("+sf.bead+")")
+	return wrapAll(lines, width)
+}
+
+// wrapAll wraps plain strings to width, for callers outside the panel renderer.
+func wrapAll(lines []string, width int) []string {
+	var out []string
+	for _, line := range lines {
+		out = append(out, wrapText(line, width, width)...)
+	}
+	return out
+}
+
+// -- line fitting -----------------------------------------------------------
+
+// renderLines wraps and styles each line. Wrapping happens on plain text so no
+// line can exceed width and no style escape is ever cut in half.
+func renderLines(lines []panelLine, width int) string {
+	var out []string
+	for _, ln := range lines {
+		if ln.raw {
+			out = append(out, ln.text)
+			continue
+		}
+		hanging := ln.hanging
+		if hanging >= width {
+			hanging = 0
+		}
+		prefix := ln.prefix
+		if lipgloss.Width(prefix) >= width {
+			prefix, hanging = "", 0
+		}
+		first := width - lipgloss.Width(prefix)
+		wrapped := wrapText(ln.text, first, width-hanging)
+		for i, piece := range wrapped {
+			switch {
+			case i == 0:
+				piece = prefix + piece
+			case hanging > 0:
+				piece = strings.Repeat(" ", hanging) + piece
+			}
+			out = append(out, ln.style.Render(piece))
+		}
+	}
+	return strings.Join(out, "\n")
+}
+
+// boxLines renders text as a bordered block exactly width columns wide — the
+// panel's way of saying "this is a statement, not content".
+func boxLines(text string, width int) []panelLine {
+	inner := width - 4 // two border columns and one padding column a side
+	if inner < 4 {
+		inner = 4
+	}
+	box := gapBoxStyle.Render(strings.Join(wrapText(text, inner, inner), "\n"))
+	lines := make([]panelLine, 0, len(strings.Split(box, "\n")))
+	for _, line := range strings.Split(box, "\n") {
+		// Already fitted and already styled: wrapping it again would count the
+		// border and the escape sequences as content and break the box.
+		lines = append(lines, panelLine{text: line, raw: true})
+	}
+	return lines
+}
+
+// wrapText breaks plain text so the first line is at most first columns and the
+// rest at most rest columns. A word wider than the limit is hard-split: an id, a
+// path or a hash must never run past the edge of the panel.
+func wrapText(text string, first, rest int) []string {
+	if first < 1 {
+		first = 1
+	}
+	if rest < 1 {
+		rest = 1
+	}
+	words := strings.Fields(text)
+	if len(words) == 0 {
+		return []string{""}
+	}
+	hardLimit := first
+	if rest < hardLimit {
+		hardLimit = rest
+	}
+	var out []string
+	cur, curWidth, limit := "", 0, first
+	for _, word := range words {
+		for _, piece := range splitWord(word, hardLimit) {
+			w := lipgloss.Width(piece)
+			switch {
+			case curWidth == 0:
+				cur, curWidth = piece, w
+			case curWidth+1+w > limit:
+				out = append(out, cur)
+				cur, curWidth, limit = piece, w, rest
+			default:
+				cur += " " + piece
+				curWidth += 1 + w
+			}
+		}
+	}
+	if cur != "" {
+		out = append(out, cur)
+	}
+	return out
+}
+
+// splitWord breaks a word that cannot fit one line into pieces of at most limit
+// columns. It splits on runes and measures with lipgloss.Width so a wide rune is
+// never split across lines.
+func splitWord(word string, limit int) []string {
+	if lipgloss.Width(word) <= limit {
+		return []string{word}
+	}
+	var out []string
+	var cur strings.Builder
+	curWidth := 0
+	for _, r := range word {
+		w := lipgloss.Width(string(r))
+		if curWidth+w > limit && curWidth > 0 {
+			out = append(out, cur.String())
+			cur.Reset()
+			curWidth = 0
+		}
+		cur.WriteRune(r)
+		curWidth += w
+	}
+	if cur.Len() > 0 {
+		out = append(out, cur.String())
+	}
+	return out
+}
+
+// fieldLine renders one label/value row of a panel: the label in a fixed column,
+// the value beside it, and later lines of a long value indented under the value
+// column rather than under the label.
+func fieldLine(label, value string) panelLine {
+	const labelWidth = 13
+	prefix := "  " + label + strings.Repeat(" ", max(labelWidth-len(label), 1))
+	return panelLine{
+		prefix:  prefix,
+		text:    value,
+		hanging: lipgloss.Width(prefix),
+	}
+}
+
+// -- small value helpers ----------------------------------------------------
+
+func yesNo(b bool) string {
+	if b {
+		return "yes"
+	}
+	return "no"
+}
+
+func orNotReported(v string) string {
+	if v == "" {
+		return "not reported"
+	}
+	return v
+}
+
+// DeviceField resolves one field from a reply. It is the same resolver the
+// transcript uses: muse-core answers every device.* call in one normalised
+// envelope, {ok, method, payload, error}, and the payload is where a command's
+// own fields live.
+func mustField(out map[string]any, key string) any {
+	v, _ := DeviceField(out, key)
+	return v
+}
+
+func numberFloat(v any) (float64, bool) {
+	switch n := v.(type) {
+	case float64:
+		return n, true
+	case int:
+		return float64(n), true
+	case int64:
+		return float64(n), true
+	}
+	return 0, false
+}
+
+// floatList renders a JSON array of numbers as a compact list.
+func floatList(v any) string {
+	list, ok := v.([]any)
+	if !ok || len(list) == 0 {
+		return "not reported"
+	}
+	parts := make([]string, 0, len(list))
+	for _, item := range list {
+		n, ok := numberFloat(item)
+		if !ok {
+			parts = append(parts, "?")
+			continue
+		}
+		parts = append(parts, fmt.Sprintf("%.2f", n))
+	}
+	return strings.Join(parts, " ")
+}
+
+// sizePair renders a {total, available|free} pair the way the payload reports it,
+// with the unit the payload's key names.
+func sizePair(h map[string]any, key, unit string) string {
+	m, ok := mustField(h, key).(map[string]any)
+	if !ok {
+		return "not reported"
+	}
+	total, okTotal := numberFloat(m["total"])
+	used, okUsed := numberFloat(m[firstPresent(m, "available", "free")])
+	if !okTotal {
+		return "not reported"
+	}
+	if okUsed {
+		return fmt.Sprintf("%.1f %s free of %.1f %s", used, unit, total, unit)
+	}
+	return fmt.Sprintf("%.1f %s total, split not reported", total, unit)
+}
+
+// memoryPair renders the {total, available} megabyte pair the health payload
+// reports, in the units a person reads it in. It does its own GiB arithmetic
+// rather than going through humanBytes, which stops at MiB.
+func memoryPair(h map[string]any) string {
+	m, ok := mustField(h, "memory_mb").(map[string]any)
+	if !ok {
+		return "not reported"
+	}
+	total, okTotal := numberFloat(m["total"])
+	free, okFree := numberFloat(m["available"])
+	if !okTotal {
+		return "not reported"
+	}
+	gib := func(mb float64) string { return fmt.Sprintf("%.1f GiB", mb/1024) }
+	if okFree {
+		return gib(free) + " free of " + gib(total)
+	}
+	return gib(total) + " total, free memory not reported"
+}
+
+func firstPresent(m map[string]any, keys ...string) string {
+	for _, k := range keys {
+		if _, ok := m[k]; ok {
+			return k
+		}
+	}
+	return keys[0]
+}
+
+// humanUptime renders a second count as a two-part duration, so a large number of
+// seconds never has to fit on its own.
+func humanUptime(seconds int) string {
+	if seconds < 0 {
+		seconds = 0
+	}
+	days := seconds / 86400
+	hours := (seconds % 86400) / 3600
+	minutes := (seconds % 3600) / 60
+	switch {
+	case days > 0:
+		return fmt.Sprintf("%dd %dh", days, hours)
+	case hours > 0:
+		return fmt.Sprintf("%dh %dm", hours, minutes)
+	default:
+		return fmt.Sprintf("%dm", minutes)
+	}
+}
