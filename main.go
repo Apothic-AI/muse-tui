@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -27,13 +28,27 @@ func main() {
 	core := flag.String("core", "", "path to muse-core (default: ../muse-core/run.sh if present, else muse-core on PATH)")
 	headless := flag.Bool("headless", false, "run one prompt and print the transcript, no TUI")
 	prompt := flag.String("prompt", "hello Muse", "prompt for --headless")
+	mock := flag.Bool("mock", false, "use the mock Link transport (no gadget, no pairing, no Muse)")
+	stateDir := flag.String("state-dir", "", "app state root (default: the resolved muse-for-linux XDG state root)")
 	flag.Parse()
+
+	// The app resolves its own roots and creates them 0700 before anything else,
+	// so no part of the launch guesses where state lives and the core is told
+	// instead of being left to re-derive XDG from a different environment. This
+	// is what makes an `env -i` run possible: HOME may be unset.
+	roots, err := session.ResolveRoots(*stateDir)
+	if err != nil {
+		fatal(err)
+	}
+	if err := roots.Ensure(); err != nil {
+		fatal(err)
+	}
 
 	argv, err := coreArgv(*core)
 	if err != nil {
 		fatal(err)
 	}
-	client, err := acp.Spawn(argv, os.Environ())
+	client, err := acp.Spawn(argv, coreEnv(os.Environ(), roots, *mock))
 	if err != nil {
 		fatal(err)
 	}
@@ -63,7 +78,7 @@ func main() {
 	// Interactive: resume the chat an earlier run minted when it can be loaded,
 	// otherwise mint a new one. Resolve reports every fallback in Notes so the
 	// transcript says what happened instead of presenting a clean start.
-	store := session.Store{}
+	store := session.Store{Path: roots.StateFile(session.LastSessionFile)}
 	opened, err := session.Resolve(client, store)
 	if err != nil {
 		fatal(fmt.Errorf("session/new failed: %w", err))
@@ -75,7 +90,7 @@ func main() {
 	// session/load accepted it — so it is written before the first keystroke,
 	// and a failure to write says so in the transcript instead of leaving the
 	// list looking complete.
-	chatStore := chats.Store{}
+	chatStore := chats.Store{Path: roots.StateFile(chats.IndexFile)}
 	index, err := chatStore.Load()
 	if err != nil {
 		index = chats.Index{}
@@ -114,6 +129,52 @@ func main() {
 	if _, err := p.Run(); err != nil {
 		fatal(err)
 	}
+}
+
+// coreEnv composes the environment the core child is spawned with.
+//
+// The child is never handed an environment it cannot start in: HOME is passed
+// even when this process has none, because muse-core's launcher uses it to find
+// its venv; PATH falls back to the OS default when empty, because the launcher
+// calls python3; and the state root this process resolved is passed explicitly,
+// so the child's mock chat store lands under it rather than being re-derived
+// from an environment that may disagree.
+//
+// Keys in the map override an inherited variable of the same name; everything
+// else is preserved for now. The strict allowlist (nothing but HOME, PATH,
+// TMPDIR, LANG/LC_* and HERDR_*) is swarm-erj.25's work, not this bead's.
+func coreEnv(base []string, roots session.Roots, mock bool) []string {
+	set := map[string]string{"HOME": roots.Home}
+	if os.Getenv("PATH") == "" {
+		set["PATH"] = "/usr/bin:/bin"
+	}
+	if mock {
+		// The transport is chosen by the flag, so a mock run is mock because it
+		// was asked for, not because a variable happened to be unset.
+		set["MUSE_LINK_TRANSPORT"] = "mock"
+		set["MUSE_MOCK_STATE_DIR"] = roots.MockState()
+	}
+
+	out := make([]string, 0, len(base)+len(set))
+	for _, kv := range base {
+		key, _, ok := strings.Cut(kv, "=")
+		if !ok {
+			continue
+		}
+		if _, overridden := set[key]; overridden {
+			continue
+		}
+		out = append(out, kv)
+	}
+	keys := make([]string, 0, len(set))
+	for k := range set {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		out = append(out, k+"="+set[k])
+	}
+	return out
 }
 
 // hasMainChat reports whether the index already has a chat pinned as main.

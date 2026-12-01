@@ -259,7 +259,9 @@ func TestStatePathDefaultsOutsideTheRepo(t *testing.T) {
 	if err != nil {
 		t.Fatalf("StatePath: %v", err)
 	}
-	if want := "/tmp/xdg-state-test/muse-tui/last-session"; got != want {
+	// One app name under each XDG base: the session file lives in the app's state
+	// root, which is also where the chat list and the mock chat store live.
+	if want := "/tmp/xdg-state-test/muse-for-linux/last-session"; got != want {
 		t.Fatalf("StatePath = %q, want %q", got, want)
 	}
 }

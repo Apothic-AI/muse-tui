@@ -29,8 +29,8 @@ import (
 // instead of the user's real one.
 const envStateDir = "MUSE_TUI_STATE_DIR"
 
-// stateFile is the file inside the state directory that holds the id.
-const stateFile = "last-session"
+// LastSessionFile is the file inside the state directory that holds the id.
+const LastSessionFile = "last-session"
 
 // Agent is the slice of the ACP client this package needs. *acp.Client
 // satisfies it; tests use a fake.
@@ -50,26 +50,25 @@ type Store struct {
 // StatePath is where the last session id is kept:
 //
 //	$MUSE_TUI_STATE_DIR/last-session, else
-//	$XDG_STATE_HOME/muse-tui/last-session, else
-//	$HOME/.local/state/muse-tui/last-session
+//	<state root>/last-session
+//
+// where <state root> is $XDG_STATE_HOME/muse-for-linux, or
+// ~/.local/state/muse-for-linux when XDG_STATE_HOME is unset (see Roots).
 //
 // A user state directory, not the repo: the id belongs to this machine's
 // user, it must not become a committable file, and losing it costs nothing
-// worse than a fresh chat. (muse-core's mock store lives under
-// $XDG_STATE_HOME/muse-core/mock for the same reason.)
+// worse than a fresh chat. muse-core's mock store lives under the same state
+// root for the same reason, and the launch passes it there explicitly instead
+// of letting the child re-derive XDG from a different environment.
 func StatePath() (string, error) {
 	if dir := os.Getenv(envStateDir); dir != "" {
-		return filepath.Join(dir, stateFile), nil
+		return filepath.Join(dir, LastSessionFile), nil
 	}
-	root := os.Getenv("XDG_STATE_HOME")
-	if root == "" {
-		home, err := os.UserHomeDir()
-		if err != nil {
-			return "", fmt.Errorf("session: cannot find a state directory: %w", err)
-		}
-		root = filepath.Join(home, ".local", "state")
+	roots, err := ResolveRoots("")
+	if err != nil {
+		return "", fmt.Errorf("session: cannot find a state directory: %w", err)
 	}
-	return filepath.Join(root, "muse-tui", stateFile), nil
+	return roots.StateFile(LastSessionFile), nil
 }
 
 // path is the store's resolved file.

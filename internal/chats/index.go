@@ -30,14 +30,16 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/Apothic-AI/muse-tui/internal/session"
 )
 
 // envStateDir overrides the state directory, matching the session store's
 // variable so a scripted run or test uses one throwaway directory for both.
 const envStateDir = "MUSE_TUI_STATE_DIR"
 
-// stateFile is the index inside the state directory.
-const stateFile = "chats.json"
+// IndexFile is the index inside the state directory.
+const IndexFile = "chats.json"
 
 // Source says how an entry came to be recorded. It is not decoration: it is
 // the record of why the app believes the chat exists.
@@ -230,25 +232,22 @@ type Store struct {
 // StatePath is where the index is kept:
 //
 //	$MUSE_TUI_STATE_DIR/chats.json, else
-//	$XDG_STATE_HOME/muse-tui/chats.json, else
-//	$HOME/.local/state/muse-tui/chats.json
+//	<state root>/chats.json
 //
-// The same directory as the last-session file: both are this user's record of
-// their chats, neither belongs in the repository, and losing them costs no more
-// than a chat list that has to be rebuilt.
+// where <state root> is $XDG_STATE_HOME/muse-for-linux, or
+// ~/.local/state/muse-for-linux when XDG_STATE_HOME is unset (see
+// session.Roots). The same directory as the last-session file: both are this
+// user's record of their chats, neither belongs in the repository, and losing
+// them costs no more than a chat list that has to be rebuilt.
 func StatePath() (string, error) {
 	if dir := os.Getenv(envStateDir); dir != "" {
-		return filepath.Join(dir, stateFile), nil
+		return filepath.Join(dir, IndexFile), nil
 	}
-	root := os.Getenv("XDG_STATE_HOME")
-	if root == "" {
-		home, err := os.UserHomeDir()
-		if err != nil {
-			return "", fmt.Errorf("chats: cannot find a state directory: %w", err)
-		}
-		root = filepath.Join(home, ".local", "state")
+	roots, err := session.ResolveRoots("")
+	if err != nil {
+		return "", fmt.Errorf("chats: cannot find a state directory: %w", err)
 	}
-	return filepath.Join(root, "muse-tui", stateFile), nil
+	return roots.StateFile(IndexFile), nil
 }
 
 func (s Store) path() (string, error) {
