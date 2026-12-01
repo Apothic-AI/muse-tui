@@ -1,47 +1,82 @@
 package ui
 
+// The single-column chrome's style set, built from roles.
+//
+// Nothing here names a colour: every style asks tokens.go for a role, and the
+// tier decides what that role becomes. In mono every style is weightless and
+// colourless, and the input's box is drawn with ASCII, so a monochrome terminal
+// gets a plain but complete chrome rather than escape-code soup.
+//
+// The package-level names below are what model.go already paints with, so this
+// file stays a vocabulary change, not a rewrite of the view.
+
 import "github.com/charmbracelet/lipgloss"
 
+// uiStyles is one tier's resolved style set.
+type uiStyles struct {
+	muted, header, user, assistant, tool, failure, warn, input, err lipgloss.Style
+}
+
+// stylesForTokens resolves the chrome for a tier. It never reads the
+// environment: the caller passes the tier in.
+func stylesForTokens(t Tokens) uiStyles {
+	muted := t.Style(RoleInkDim)
+	header := t.EmphasisStyle(RoleAccent).Background(t.Colour(RoleAccentSoft)).Padding(0, 1)
+	if !t.Tier().HasColour() {
+		// Mono: padding is layout and stays; weight and colour go.
+		header = lipgloss.NewStyle().Padding(0, 1)
+	}
+	// The box's shape is chrome, not a state marker: it stays a rounded box at
+	// every tier, because box-drawing characters are not colour and are not one
+	// of the design system's state glyphs. Only the border's colour follows the
+	// tier, and mono leaves it at the terminal default.
+	input := lipgloss.NewStyle().
+		Border(lipgloss.RoundedBorder()).
+		Padding(0, 1)
+	if t.Tier().HasColour() {
+		input = input.BorderForeground(t.Colour(RoleAccent))
+	}
+	failure := t.EmphasisStyle(RoleError)
+	if t.Bolds() {
+		failure = failure.Underline(true)
+	}
+	return uiStyles{
+		muted:     muted,
+		header:    header,
+		user:      t.EmphasisStyle(RoleInk),
+		assistant: t.EmphasisStyle(RoleAccent),
+		tool:      t.EmphasisStyle(RoleOK),
+		failure:   failure,
+		warn:      t.EmphasisStyle(RoleWarn),
+		input:     input,
+		err:       t.EmphasisStyle(RoleError),
+	}
+}
+
+// defaultStyles is what the chrome paints with in this process.
+var defaultStyles = stylesForTokens(defaultTokens)
+
 var (
-	muted = lipgloss.NewStyle().Foreground(lipgloss.Color("8"))
+	muted = defaultStyles.muted
 
-	headerStyle = lipgloss.NewStyle().
-			Bold(true).
-			Foreground(lipgloss.Color("13")).
-			Background(lipgloss.Color("53")).
-			Padding(0, 1)
+	headerStyle = defaultStyles.header
 
-	userStyle = lipgloss.NewStyle().
-			Bold(true).
-			Foreground(lipgloss.Color("12"))
+	userStyle = defaultStyles.user
 
-	assistantStyle = lipgloss.NewStyle().
-			Bold(true).
-			Foreground(lipgloss.Color("13"))
+	assistantStyle = defaultStyles.assistant
 
-	toolStyle = lipgloss.NewStyle().
-			Bold(true).
-			Foreground(lipgloss.Color("10"))
+	toolStyle = defaultStyles.tool
 
 	// failureStyle marks an extension reply that came back ok:false. It must
-	// never be mistakable for the green success style.
-	failureStyle = lipgloss.NewStyle().
-			Bold(true).
-			Foreground(lipgloss.Color("9")).
-			Underline(true)
+	// never be mistakable for the green success style: in a colour tier it is
+	// red and underlined, in mono it is the word "failed".
+	failureStyle = defaultStyles.failure
 
 	// warnStyle marks a deliberate non-error outcome, such as a cancelled
 	// write or a pending confirmation: attention, not failure.
-	warnStyle = lipgloss.NewStyle().
-			Bold(true).
-			Foreground(lipgloss.Color("11"))
+	warnStyle = defaultStyles.warn
 
-	inputStyle = lipgloss.NewStyle().
-			Border(lipgloss.RoundedBorder()).
-			BorderForeground(lipgloss.Color("13")).
-			Padding(0, 1)
+	inputStyle = defaultStyles.input
 
-	errStyle = lipgloss.NewStyle().
-			Foreground(lipgloss.Color("9")).
-			Bold(true)
+	errStyle = defaultStyles.err
 )
