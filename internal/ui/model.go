@@ -145,16 +145,17 @@ func startLines(start Start) []string {
 // restoredMarker is the single line that says this block is history from an
 // earlier run, which chat it belongs to, and why that is a mock-mode
 // capability: the mock Link keeps a chat's backlog on disk, while a live Muse
-// side chat has none for a relaunched client to read.
+// side chat has none for a relaunched client to read. It is two short lines
+// rather than one long one so nothing that matters is clipped on a normal
+// terminal.
 func restoredMarker(sessionID string, restored int) string {
 	if restored == 0 {
-		return muted.Render("↺ resumed session " + shortID(sessionID) +
-			"… · no earlier events were replayed — the chat exists but nothing was said in it yet" +
-			" (mock Link only: a live Muse chat has no backlog)")
+		return muted.Render("↺ resumed session "+shortID(sessionID)+"… · no earlier events were replayed") + "\n" +
+			muted.Render("  nothing was said in it yet · mock Link only — a live Muse has no backlog")
 	}
 	return muted.Render(fmt.Sprintf("↺ restored history · session %s… · %d event(s) from an earlier run",
-		shortID(sessionID), restored) +
-		" — replayed by session/load, not received now (mock Link only: a live Muse chat has no backlog)")
+		shortID(sessionID), restored)) + "\n" +
+		muted.Render("  replayed, not received now · mock Link only — a live Muse has no backlog")
 }
 
 // restoredLines renders replayed history in arrival order. These updates are
