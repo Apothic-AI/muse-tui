@@ -100,8 +100,16 @@ func runHeadless(client *acp.Client, sessionID, prompt string) error {
 	if err != nil {
 		return fmt.Errorf("device/health extension failed: %w", err)
 	}
-	fmt.Println("device.health hostname:", health["hostname"])
+	fmt.Println(healthLine(health))
 	return nil
+}
+
+// healthLine renders the headless health probe's line. The hostname comes from
+// the payload-first resolver so a reply that carries only the normalised
+// envelope still prints the host, not "<nil>".
+func healthLine(health map[string]any) string {
+	host, _ := ui.DeviceField(health, "hostname")
+	return fmt.Sprintf("device.health hostname: %v", host)
 }
 
 // coreArgv resolves how to launch muse-core.

@@ -150,7 +150,7 @@ func TestRunRendersPayloadOnlyReply(t *testing.T) {
 	}
 }
 
-// deviceField reads the payload first and consults the flat layer only when the
+// DeviceField reads the payload first and consults the flat layer only when the
 // reply has no payload at all. A payload that omits a field is authoritative: it
 // must not be filled in from the deprecated flat copy.
 func TestDeviceFieldPrefersPayloadThenFlatFallback(t *testing.T) {

@@ -510,7 +510,7 @@ func readRender(out map[string]any) (string, error) {
 		header = append(header, "sha256 "+sha)
 	}
 
-	raw, present := deviceField(out, "data_b64")
+	raw, present := DeviceField(out, "data_b64")
 	encoded, isString := raw.(string)
 	if !present || !isString {
 		return "", fmt.Errorf("read: reply carried no data_b64")
@@ -674,14 +674,14 @@ func runRender(out map[string]any) (string, error) {
 	return strings.Join(lines, "\n"), nil
 }
 
-// deviceField resolves one field from a device.* reply. muse-core answers every
+// DeviceField resolves one field from a device.* reply. muse-core answers every
 // device.* call in one normalised envelope — {"ok", "method", "payload",
 // "error"} — and the payload is where a command's own fields live. The flat
 // top-level copies are the compatibility layer muse-core still emits for older
 // clients (bead swarm-q9v removes them): they are read only when the reply
 // carries no payload at all, so a payload that deliberately omits a field is
 // never silently filled from the deprecated layer.
-func deviceField(out map[string]any, key string) (any, bool) {
+func DeviceField(out map[string]any, key string) (any, bool) {
 	if payload, ok := out["payload"].(map[string]any); ok {
 		v, present := payload[key]
 		return v, present
@@ -692,14 +692,14 @@ func deviceField(out map[string]any, key string) (any, bool) {
 
 // deviceString reads a field as a string: "" when it is absent or not a string.
 func deviceString(out map[string]any, key string) string {
-	v, _ := deviceField(out, key)
+	v, _ := DeviceField(out, key)
 	s, _ := v.(string)
 	return s
 }
 
 // deviceNumber reads a field as an int, for JSON numbers and Go ints.
 func deviceNumber(out map[string]any, key string) (int, bool) {
-	v, ok := deviceField(out, key)
+	v, ok := DeviceField(out, key)
 	if !ok {
 		return 0, false
 	}
@@ -708,7 +708,7 @@ func deviceNumber(out map[string]any, key string) (int, bool) {
 
 // deviceBool reads a field as a bool.
 func deviceBool(out map[string]any, key string) (bool, bool) {
-	v, ok := deviceField(out, key)
+	v, ok := DeviceField(out, key)
 	if !ok {
 		return false, false
 	}
