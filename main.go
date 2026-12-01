@@ -18,6 +18,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 
 	"github.com/Apothic-AI/muse-tui/internal/acp"
+	"github.com/Apothic-AI/muse-tui/internal/chats"
 	"github.com/Apothic-AI/muse-tui/internal/session"
 	"github.com/Apothic-AI/muse-tui/internal/ui"
 )
@@ -68,6 +69,35 @@ func main() {
 		fatal(fmt.Errorf("session/new failed: %w", err))
 	}
 
+	// The chat list is the app's own record: the Link/ACP channel cannot list
+	// historical chats, so the shell can only show what this client recorded.
+	// This launch is one of those records — session/new minted it or
+	// session/load accepted it — so it is written before the first keystroke,
+	// and a failure to write says so in the transcript instead of leaving the
+	// list looking complete.
+	chatStore := chats.Store{}
+	index, err := chatStore.Load()
+	if err != nil {
+		index = chats.Index{}
+		opened.Notes = append(opened.Notes, fmt.Sprintf(
+			"the chat list could not be read (%v) — showing only this chat", err))
+	}
+	now := time.Now()
+	if err := index.Record(chats.Entry{
+		ID: opened.SessionID, Source: chats.SourceMinted, Created: now, Updated: now,
+	}); err != nil {
+		opened.Notes = append(opened.Notes, fmt.Sprintf(
+			"this chat could not be added to the chat list (%v) — the list will not show it", err))
+	} else {
+		if !hasMainChat(index) {
+			index.SetMain(opened.SessionID)
+		}
+		if err := chatStore.Save(index); err != nil {
+			opened.Notes = append(opened.Notes, fmt.Sprintf(
+				"the chat list could not be saved (%v) — this list is for this run only", err))
+		}
+	}
+
 	p := tea.NewProgram(ui.New(client, ui.Start{
 		SessionID: opened.SessionID,
 		Transport: transport,
@@ -77,10 +107,23 @@ func main() {
 		History:   opened.History,
 		Notes:     opened.Notes,
 		Save:      store.Write,
+		Chats:     index,
+		SaveChats: chatStore.Save,
+		Theme:     os.Getenv("MUSE_TUI_THEME"),
 	}), tea.WithAltScreen())
 	if _, err := p.Run(); err != nil {
 		fatal(err)
 	}
+}
+
+// hasMainChat reports whether the index already has a chat pinned as main.
+func hasMainChat(index chats.Index) bool {
+	for _, e := range index.Entries {
+		if e.Main {
+			return true
+		}
+	}
+	return false
 }
 
 func runHeadless(client *acp.Client, sessionID, prompt string) error {

@@ -13,15 +13,16 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/charmbracelet/bubbles/spinner"
 	"github.com/charmbracelet/bubbles/textinput"
 	"github.com/charmbracelet/bubbles/viewport"
 	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/lipgloss"
 
 	"github.com/Apothic-AI/muse-tui/internal/acp"
+	"github.com/Apothic-AI/muse-tui/internal/chats"
 )
 
 // Model is the TUI state.
@@ -57,6 +58,33 @@ type Model struct {
 	height   int
 	err      string
 	quitting bool
+
+	// The shell: the app-owned chat index, the theme it is drawn in, which rail
+	// surface is open, and the menus the chats column can show.
+	chats     chats.Index
+	saveIndex func(chats.Index) error
+	theme     ThemeName
+	palette   Palette
+	styles    shellStyles
+	layout    Layout
+	collapsed bool
+	panel     string
+
+	// unseenFeed is the Feed rail dot. The Feed surface belongs to another
+	// bead; until it publishes a seen/unseen count this stays false rather
+	// than claiming unseen posts the app has not received.
+	unseenFeed bool
+
+	// chatStates is per-chat live state. Only the active chat can be running or
+	// waiting in this build (one ACP session per process); the map is where a
+	// later bead feeding more than one chat will publish its state.
+	chatStates map[string]chatState
+
+	menu     menuState
+	renaming bool
+	renameID string
+	searching bool
+	search    string
 }
 
 type errMsg struct{ err error }
@@ -96,6 +124,16 @@ type Start struct {
 	// chat. It runs when /new (or Ctrl+N) mints a new session; nil means the
 	// launch keeps no record.
 	Save func(string) error
+
+	// Chats is the app-owned chat index the shell lists. It contains only chats
+	// this app minted or the agent listed; an empty index shows an empty list,
+	// never a placeholder chat.
+	Chats chats.Index
+	// SaveChats persists the index after an edit. nil means edits last for this
+	// run only, and the shell says so when it saves.
+	SaveChats func(chats.Index) error
+	// Theme is "dark", "light" or "system"; empty means dark.
+	Theme string
 }
 
 // New builds a model around a connected ACP client.
@@ -109,13 +147,24 @@ func New(client *acp.Client, start Start) Model {
 	sp := spinner.New()
 	sp.Spinner = spinner.Dot
 
-	vp := viewport.New(80, 20)
+	lay := ComputeLayout(FullFrom)
+	vp := viewport.New(lay.Conversation, 17)
+	theme := ThemeName(strings.ToLower(strings.TrimSpace(start.Theme)))
+	switch theme {
+	case ThemeDark, ThemeLight, ThemeSystem:
+	default:
+		theme = ThemeDark
+	}
+	p := resolveTheme(string(theme), os.Getenv("COLORFGBG"))
 	m := Model{
 		client: client, sessionID: start.SessionID, transport: start.Transport,
 		paired: start.Paired, museName: start.MuseName,
 		send:  client.Extension,
 		save:  start.Save,
 		input: ti, spinner: sp, viewport: vp,
+		chats: start.Chats, saveIndex: start.SaveChats,
+		theme: theme, palette: p, styles: stylesFor(p), layout: lay,
+		panel: "chats", chatStates: map[string]chatState{},
 	}
 	m.messages = startLines(start)
 	return m
@@ -198,11 +247,11 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
 		m.width, m.height = msg.Width, msg.Height
-		m.viewport.Width = msg.Width - 4
-		m.viewport.Height = max(msg.Height-8, 5)
-		m.input.Width = msg.Width - 8
-		m.render()
+		m.resize()
 	case tea.KeyMsg:
+		if m.handleShellKey(shellKeyOf(msg)) {
+			return m, nil
+		}
 		switch msg.Type {
 		case tea.KeyCtrlC:
 			m.quitting = true
@@ -281,6 +330,19 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 	case newSessionMsg:
 		m.sessionID = msg.sessionID
+		// Record the mint immediately: a chat the index does not know cannot
+		// be listed later, and a fresh chat is the first one most runs ever
+		// record. The blank title reads "New chat" until it is renamed.
+		now := time.Now()
+		entry := chats.Entry{ID: msg.sessionID, Source: chats.SourceMinted, Created: now, Updated: now}
+		if len(m.chats.Visible()) == 0 {
+			entry.Main = true
+		}
+		if err := m.chats.Record(entry); err != nil {
+			m.messages = append(m.messages, warnStyle.Render("! the new chat could not be added to the chat list: "+err.Error()))
+		} else {
+			m.persistChats()
+		}
 		m.messages = append(m.messages, muted.Render("New session "+shortID(msg.sessionID)+"… — a fresh Muse side chat."))
 		if m.save != nil {
 			if err := m.save(msg.sessionID); err != nil {
@@ -333,38 +395,17 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	return m, tea.Batch(cmds...)
 }
 
-// View renders the whole screen.
+// View renders the whole screen: the replica shell's frame around the
+// conversation.
 func (m Model) View() string {
 	if m.quitting {
 		return "Goodbye.\n"
 	}
-	header := headerStyle.Render(" ✦ muse ") +
-		"  " + muted.Render("session "+shortID(m.sessionID)) +
-		"  " + muted.Render("link: "+m.transport) +
-		"  " + muted.Render("paired: "+boolStr(m.paired))
-	if m.museName != "" {
-		header += "  " + muted.Render("muse: "+m.museName)
-	}
-	status := ""
-	if m.working {
-		status = m.spinner.View() + " Muse is thinking…"
-	} else if m.err != "" {
-		status = errStyle.Render("error: " + m.err)
-	} else {
-		status = muted.Render("enter to send · esc cancel · ctrl+n new session · ctrl+c quit")
-	}
-	body := m.viewport.View()
-	input := inputStyle.Render(m.input.View())
-	return lipgloss.JoinVertical(lipgloss.Left,
-		header, "", body, "", input, status)
+	return m.shellView()
 }
 
 func (m *Model) render() {
-	lines := append(append([]string{}, m.messages...), "")
-	if m.pending != "" {
-		lines = append(lines, assistantStyle.Render("Muse")+"  "+m.pending)
-	}
-	m.viewport.SetContent(strings.Join(lines, "\n"))
+	m.viewport.SetContent(m.transcript(m.viewport.Width))
 	m.viewport.GotoBottom()
 }
 
