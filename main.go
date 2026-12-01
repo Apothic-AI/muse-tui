@@ -20,6 +20,7 @@ import (
 
 	"github.com/Apothic-AI/muse-tui/internal/acp"
 	"github.com/Apothic-AI/muse-tui/internal/chats"
+	"github.com/Apothic-AI/muse-tui/internal/diagnostics"
 	"github.com/Apothic-AI/muse-tui/internal/session"
 	"github.com/Apothic-AI/muse-tui/internal/ui"
 )
@@ -48,7 +49,25 @@ func main() {
 	if err != nil {
 		fatal(err)
 	}
-	client, err := acp.Spawn(argv, coreEnv(os.Environ(), roots, *mock))
+
+	// The core's stderr is kept on disk as well as in memory: the failure that
+	// matters most is the one where the core is gone before anyone can look. A log
+	// that cannot be written is reported, never fatal — diagnostics must not be
+	// the reason a session fails.
+	diagLog, diagInfo, diagErr := diagnostics.OpenApp(roots, time.Now(), os.Getpid())
+	diagWhere := ""
+	if diagErr != nil {
+		diagWhere = "diagnostics unavailable: " + diagErr.Error()
+	} else {
+		defer diagLog.Close()
+		diagWhere = fmt.Sprintf("on disk: %s · keeping the last %d runs · %s retained",
+			diagInfo.Path, diagInfo.Keep, diagnostics.HumanBytes(diagInfo.Retained))
+	}
+	var spawnOpts []acp.SpawnOption
+	if diagLog != nil {
+		spawnOpts = append(spawnOpts, acp.WithDiagnostics(diagLog))
+	}
+	client, err := acp.Spawn(argv, coreEnv(os.Environ(), roots, *mock), spawnOpts...)
 	if err != nil {
 		fatal(err)
 	}
@@ -65,6 +84,9 @@ func main() {
 	// never reads or writes the stored session id, so a --headless run cannot
 	// hijack (or be hijacked by) what the TUI will resume.
 	if *headless {
+		// Headless is the mode a failure gets reported from, so it says where the
+		// core's own words were kept before anything else happens.
+		fmt.Println("core log:", diagWhere)
 		sessionID, err := client.NewSession("")
 		if err != nil {
 			fatal(fmt.Errorf("session/new failed: %w", err))
@@ -125,6 +147,7 @@ func main() {
 		Chats:     index,
 		SaveChats: chatStore.Save,
 		Theme:     os.Getenv("MUSE_TUI_THEME"),
+		DiagWhere: diagWhere,
 	}), tea.WithAltScreen())
 	if _, err := p.Run(); err != nil {
 		fatal(err)

@@ -197,6 +197,16 @@ func (c *Client) StderrEmpty() bool {
 	return c == nil || c.stderr == nil || c.stderr.empty()
 }
 
+// DiagnosticsErr is the first failure writing the on-disk log, if any. The
+// session continues either way: the in-memory ring is unaffected, and the UI says
+// the file stopped being written rather than pretending it is current.
+func (c *Client) DiagnosticsErr() error {
+	if c == nil || c.diagSink == nil {
+		return nil
+	}
+	return c.diagSink.Err()
+}
+
 // StderrLimit is the buffer's size in bytes, so the UI can state it.
 func (c *Client) StderrLimit() int {
 	if c == nil || c.stderr == nil {

@@ -274,6 +274,9 @@ type Surfaces struct {
 	// a function so the panel shows the buffer as it is now; nil means no core is
 	// attached, which the panel states.
 	diagnostics func() ([]string, string)
+
+	// diagnosticsWhere says where the log is on disk, or why it is not.
+	diagnosticsWhere func() string
 }
 
 const (
@@ -323,6 +326,11 @@ func (s *Surfaces) SetFacts(f SessionFacts) { s.facts = f }
 // stderr. The lines are shown under an explicit diagnostics heading, never as
 // part of the conversation.
 func (s *Surfaces) SetDiagnostics(read func() ([]string, string)) { s.diagnostics = read }
+
+// SetDiagnosticsWhere gives the panel the sentence naming where the log is kept
+// on disk, or why it is not. It is a function so a write that starts failing mid
+// session is reported without a restart.
+func (s *Surfaces) SetDiagnosticsWhere(where func() string) { s.diagnosticsWhere = where }
 
 // Current is the open surface. SurfaceChats means the shell draws the
 // conversation and Surfaces.View returns nothing.
@@ -825,7 +833,7 @@ func (s *Surfaces) settingsLines(sf surface) []panelLine {
 	lines = append(lines, panelLine{text: "Appearance", style: sectionStyle})
 	lines = append(lines, fieldLine("theme", s.themeNote))
 
-	lines = append(lines, diagnosticsLines(s.diagnostics)...)
+	lines = append(lines, diagnosticsLines(s.diagnostics, s.diagnosticsWhere)...)
 
 	lines = append(lines, panelLine{text: "", style: muted})
 	lines = append(lines, panelLine{text: "Keys", style: sectionStyle})

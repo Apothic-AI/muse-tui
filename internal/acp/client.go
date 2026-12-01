@@ -184,6 +184,9 @@ type Client struct {
 	// never merged into stdout: stdout is the protocol, stderr is the reason a
 	// request failed.
 	stderr *stderrRing
+	// diagSink mirrors stderr onto disk. It swallows its own errors so the copy
+	// goroutine never stops; DiagnosticsErr reports them to the UI.
+	diagSink *safeWriter
 
 	// readDone is closed when the agent's stdout reaches EOF. The protocol
 	// channel is gone at that point, so a request in flight fails with the
@@ -234,8 +237,58 @@ type rpcError struct {
 
 func (e *rpcError) Error() string { return fmt.Sprintf("ACP error %d: %s", e.Code, e.Message) }
 
+// SpawnOption configures a spawned client.
+type SpawnOption func(*spawnConfig)
+
+type spawnConfig struct {
+	diagnostics io.Writer
+}
+
+// WithDiagnostics mirrors the core's stderr into w as it arrives — normally the
+// on-disk log ring. A write failure is swallowed and reported through
+// DiagnosticsErr: a full disk must never stop the stderr copy, and diagnostics
+// must never be the reason a session fails.
+func WithDiagnostics(w io.Writer) SpawnOption {
+	return func(c *spawnConfig) {
+		if w != nil {
+			c.diagnostics = w
+		}
+	}
+}
+
+// safeWriter mirrors writes to a diagnostics destination and never reports an
+// error. io.Copy stops on a write error, so a failing log would otherwise end the
+// stderr capture for the rest of the session.
+type safeWriter struct {
+	mu  sync.Mutex
+	w   io.Writer
+	err error
+}
+
+func (s *safeWriter) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.w == nil || s.err != nil {
+		return len(p), nil
+	}
+	if _, err := s.w.Write(p); err != nil {
+		s.err = err
+	}
+	return len(p), nil
+}
+
+func (s *safeWriter) Err() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.err
+}
+
 // Spawn starts the ACP agent at argv[0] (plus args) and returns a client.
-func Spawn(argv []string, env []string) (*Client, error) {
+func Spawn(argv []string, env []string, opts ...SpawnOption) (*Client, error) {
+	cfg := spawnConfig{}
+	for _, opt := range opts {
+		opt(&cfg)
+	}
 	if len(argv) == 0 {
 		return nil, fmt.Errorf("no agent command given")
 	}
@@ -262,6 +315,7 @@ func Spawn(argv []string, env []string) (*Client, error) {
 	}
 	c := newClient(stdout, stdin)
 	c.cmd = cmd
+	c.diagSink.w = cfg.diagnostics
 	c.waited = make(chan struct{})
 	go func() {
 		err := cmd.Wait()
@@ -271,9 +325,10 @@ func Spawn(argv []string, env []string) (*Client, error) {
 		close(c.waited)
 	}()
 	go func() {
-		// io.Copy into the bounded ring: the pipe is always drained, so a chatty
-		// core can never block on a full stderr pipe.
-		_, _ = io.Copy(c.stderr, stderrPipe)
+		// io.Copy into the bounded ring, mirrored to the on-disk log: the pipe is
+		// always drained, so a chatty core can never block on a full stderr pipe,
+		// and a failing log cannot stop the copy (safeWriter never errors).
+		_, _ = io.Copy(io.MultiWriter(c.stderr, c.diagSink), stderrPipe)
 	}()
 	return c, nil
 }
@@ -289,6 +344,7 @@ func newClient(r io.Reader, w io.WriteCloser) *Client {
 		requests:          make(chan Request, requestBuffer),
 		done:              done,
 		stderr:            newStderrRing(DefaultStderrBytes),
+		diagSink:          &safeWriter{},
 		readDone:          make(chan struct{}),
 		pending:           make(map[int]chan rpcMessage),
 		answered:          make(map[int]bool),

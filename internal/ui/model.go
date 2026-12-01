@@ -71,6 +71,9 @@ type Model struct {
 	collapsed bool
 	panel     string
 
+	// diagWhere is the diagnostics-location sentence for this launch.
+	diagWhere string
+
 	// surfaces is the replica's other panels (Feed, Ideas, Goals, Library,
 	// Devices, Spaces, Settings). It owns which one is open and what it can read;
 	// the shell owns the frame around it. It is a pointer because Model is copied
@@ -189,6 +192,9 @@ type Start struct {
 	SaveChats func(chats.Index) error
 	// Theme is "dark", "light" or "system"; empty means dark.
 	Theme string
+	// DiagWhere says where the core's stderr is kept on disk, or why it is not —
+	// one honest sentence the diagnostics views show.
+	DiagWhere string
 }
 
 // New builds a model around a connected ACP client.
@@ -216,7 +222,7 @@ func New(client *acp.Client, start Start) Model {
 		input: ti, viewport: vp,
 		motion: NewMotion(DetectTierFromEnv(), ReducedMotionFromEnv()),
 		chats:  start.Chats, saveIndex: start.SaveChats,
-		theme: theme, palette: p, styles: stylesFor(p), layout: lay,
+		theme: theme, palette: p, styles: stylesFor(p), layout: lay, diagWhere: start.DiagWhere,
 		panel: "chats", chatStates: map[string]chatState{},
 		expanded: map[string]bool{}, artifactSeen: map[string]bool{},
 		permissionTimeout: defaultPermissionTimeout, now: time.Now,
@@ -234,6 +240,7 @@ func New(client *acp.Client, start Start) Model {
 		m.surfaces.SetDiagnostics(func() ([]string, string) {
 			return client.StderrTail(6), client.StderrNote()
 		})
+		m.surfaces.SetDiagnosticsWhere(m.diagnosticsWhere)
 	}
 	return m
 }
