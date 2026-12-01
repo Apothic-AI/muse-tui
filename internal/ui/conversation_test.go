@@ -76,7 +76,7 @@ func plainLines(ls []string) string {
 // The three status lines the design names, as goldens.
 func TestGoldenStatusLines(t *testing.T) {
 	connected := convModel(t, false)
-	if got := trimmed(plain(connected.statusStyled())); got != "● connected · ready" {
+	if got := trimmed(plain(connected.statusStyled())); got != "- ready - enter to send - m mock link" {
 		t.Fatalf("connected status = %q", got)
 	}
 
@@ -84,20 +84,21 @@ func TestGoldenStatusLines(t *testing.T) {
 	thinking.step = "read_file"
 	thinking.stepIndex, thinking.stepTotal = 2, 3
 	thinking.queued = []string{"next"}
-	// The marker is the motion engine's pulse at frame 0, not a stock spinner:
-	// ASCII dots where the tier is mono (as it is under `go test`, whose stdout
-	// is not a terminal), and the design system's dots on a colour tier.
-	if got := trimmed(plain(thinking.statusStyled())); got != "o . . thinking… 12s · read_file · step 2/3 · 1 queued" {
+	// The line is the wait grammar (status.go), not a sentence assembled here:
+	// marker, what is happening, how long, what you can do. The marker is the
+	// motion engine's pulse at frame 0; mono draws ASCII dots, a colour tier draws
+	// the design system's dots.
+	if got := trimmed(plain(thinking.statusStyled())); got != "o . . Muse is thinking - read_file - step 2/3 - 1 queued - 12s - esc to stop - m mock link" {
 		t.Fatalf("thinking status (mono) = %q", got)
 	}
 	thinking.motion = NewMotion(Tier256, false)
-	if got := trimmed(plain(thinking.statusStyled())); got != "● ○ ○ thinking… 12s · read_file · step 2/3 · 1 queued" {
+	if got := trimmed(plain(thinking.statusStyled())); got != "● ○ ○ Muse is thinking · read_file · step 2/3 · 1 queued · 12s · esc to stop · ◇ mock link" {
 		t.Fatalf("thinking status (256) = %q", got)
 	}
 
 	waiting := convModel(t, true)
 	waiting.permission = &permissionCard{req: approvalRequest(), deadline: fixedNow().Add(45 * time.Second)}
-	if got := trimmed(plain(waiting.statusStyled())); got != "◔ waiting for you · approval: read_file · 45s left" {
+	if got := trimmed(plain(waiting.statusStyled())); got != "~ needs you - approval: read_file - 45s left - y or n - m mock link" {
 		t.Fatalf("waiting status = %q", got)
 	}
 }
@@ -407,7 +408,7 @@ func TestStopReportsCancelledStopReason(t *testing.T) {
 	if !strings.Contains(join(updated), "stopReason: cancelled") {
 		t.Fatalf("the cancelled stopReason is not reported:\n%s", join(updated))
 	}
-	if !strings.Contains(updated.statusText(), "last turn stopped (stopReason: cancelled)") {
+	if !strings.Contains(updated.statusText(), "reply cancelled") || !strings.Contains(updated.statusText(), "stopReason: cancelled") {
 		t.Fatalf("status after stop = %q", updated.statusText())
 	}
 	// A stop holds the queue rather than sending into the silence.

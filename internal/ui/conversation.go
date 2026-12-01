@@ -48,68 +48,109 @@ func (m Model) busy() bool { return m.working || m.permission != nil }
 // to start itself.
 func (m Model) tickCmd() tea.Cmd { return m.motionFor().Next() }
 
-// humanDuration renders an elapsed time as seconds, or minutes and seconds once
-// it is long enough to need them.
-func humanDuration(d time.Duration) string {
-	if d < 0 {
-		d = 0
-	}
-	s := int(d.Seconds())
-	if s < 60 {
-		return fmt.Sprintf("%ds", s)
-	}
-	return fmt.Sprintf("%dm%02ds", s/60, s%60)
-}
-
-// statusText is the one-line live status: connected, thinking (with elapsed
-// time and the current step), or waiting for you (with the approval and its
-// countdown).
+// statusText is the one-line live status, in plain words: no styling, mono
+// glyphs, so a test, a log line or a --plain render reads the same sentence the
+// screen shows.
 func (m Model) statusText() string {
-	switch {
-	case m.permission != nil:
-		secs := int(m.permission.deadline.Sub(m.nowFunc()).Seconds() + 0.999)
-		return fmt.Sprintf("◔ waiting for you · approval: %s · %ds left",
-			permTitle(m.permission.req), max(secs, 0))
-	case m.working:
-		// The spinner frame supplies the marker; the elapsed time supplies the
-		// change that keeps the line honest.
-		s := "thinking… " + humanDuration(m.nowFunc().Sub(m.turnStart))
-		if m.step != "" {
-			s += " · " + m.step
-		}
-		if m.stepTotal > 0 {
-			s += fmt.Sprintf(" · step %d/%d", m.stepIndex, m.stepTotal)
-		}
-		if n := len(m.queued); n > 0 {
-			s += fmt.Sprintf(" · %d queued", n)
-		}
-		return s
-	case m.err != "":
-		return "error: " + m.err
-	case m.turnStopReason == "cancelled":
-		return "● connected · last turn stopped (stopReason: cancelled)"
-	case m.turnStopReason != "":
-		return "● connected · last turn ended (" + m.turnStopReason + ")"
-	default:
-		return "● connected · ready"
-	}
+	return m.waitNow().Line(NewTokens(TierMono, m.palette), m.glyphsFor(), m.motion, 0)
 }
 
-// statusStyled paints the status line by state. The words carry the state; the
-// colour only reinforces it.
+// statusStyled paints the status line. The words carry the state; the colour
+// only reinforces it, and the grammar decides both (status.go).
 func (m Model) statusStyled() string {
+	return m.statusStyledAt(0)
+}
+
+// statusStyledAt renders the status line fitted to width. The shell passes its
+// frame width so a long failure sentence cannot push the frame out of shape.
+func (m Model) statusStyledAt(width int) string {
+	return m.waitNow().Line(m.tokens(), m.glyphsFor(), m.motion, width)
+}
+
+// tokens resolves the palette for the terminal this app is drawing on.
+func (m Model) tokens() Tokens { return NewTokens(m.motion.Tier(), m.palette) }
+
+// waitNow builds the current wait from model state. This is the only place the
+// shell decides which state it is in: the status line, the rail dot and the
+// composer hint all read the same Wait, so one moment is never described twice.
+func (m Model) waitNow() Wait {
+	now := m.nowFunc()
+	w := Wait{Mock: m.transport == "mock"}
+	var elapsed time.Duration
+	if !m.turnStart.IsZero() {
+		elapsed = now.Sub(m.turnStart)
+	}
 	switch {
 	case m.permission != nil:
-		return warnStyle.Render(m.statusText())
+		w.Kind = WaitNeedsYou
+		w.Detail = "approval: " + permTitle(m.permission.req)
+		w.HaveRemaining = true
+		w.Remaining = m.permission.deadline.Sub(now)
+		w.ActionOverride = "y or n"
+	case m.question != nil:
+		w.Kind = WaitNeedsYou
+		w.Detail = "question: " + m.question.prompt
+		w.ActionOverride = "answer in the composer"
+	case m.working && m.pending != "":
+		w.Kind = WaitStreaming
+		w.Count = len(m.pending)
+		w.Unit = "chars"
+		w.Elapsed = elapsed
 	case m.working:
-		return m.motion.Pulse(m.glyphsFor()) + " " + muted.Render(m.statusText())
+		w.Elapsed = elapsed
+		if card := m.activeTool(); card != nil {
+			w.Kind = WaitTool
+			w.Detail = chipStep(card.call)
+			if !card.started.IsZero() {
+				w.Elapsed = now.Sub(card.started)
+			}
+		} else {
+			w.Kind = WaitThinking
+			w.Detail = m.thinkingDetail()
+		}
 	case m.err != "":
-		return errStyle.Render(m.statusText())
+		w.Kind = WaitFailed
+		w.Detail = m.err
 	case m.turnStopReason == "cancelled":
-		return warnStyle.Render(m.statusText())
+		w.Kind = WaitCancelled
+		w.Detail = "stopReason: cancelled"
+	case m.turnStopReason != "":
+		w.Kind = WaitIdle
+		w.Detail = "last turn ended (" + m.turnStopReason + ")"
 	default:
-		return muted.Render(m.statusText())
+		w.Kind = WaitIdle
 	}
+	return w
+}
+
+// activeTool is the tool call currently running, if any. The newest card wins:
+// a turn can start a second call before the first update lands.
+func (m Model) activeTool() *toolCard {
+	for i := len(m.toolCalls) - 1; i >= 0; i-- {
+		switch m.toolCalls[i].call.Status {
+		case "pending", "in_progress", "running":
+			return m.toolCalls[i]
+		}
+	}
+	return nil
+}
+
+// thinkingDetail is the inside-the-turn detail on a thinking wait: the step the
+// agent named and how far through its plan it is. Separators come from the glyph
+// table so mono reads the same sentence with "-".
+func (m Model) thinkingDetail() string {
+	sep := " " + m.glyphsFor().Text(GlyphSep) + " "
+	parts := make([]string, 0, 3)
+	if m.step != "" {
+		parts = append(parts, m.step)
+	}
+	if m.stepTotal > 0 {
+		parts = append(parts, fmt.Sprintf("step %d/%d", m.stepIndex, m.stepTotal))
+	}
+	if n := len(m.queued); n > 0 {
+		parts = append(parts, fmt.Sprintf("%d queued", n))
+	}
+	return strings.Join(parts, sep)
 }
 
 // styledRow places right at the end of a w-column row, left at the start, using
@@ -135,7 +176,7 @@ func (m Model) agentHeaderLines(w int) []string {
 	if m.busy() {
 		right = warnStyle.Render("■ stop (esc)")
 	}
-	return []string{styledRow(left, right, w), m.statusStyled()}
+	return []string{styledRow(left, right, w), m.statusStyledAt(w)}
 }
 
 // controlLine is the line under the composer: what the send control is now, and
@@ -172,6 +213,10 @@ type toolCard struct {
 	call  acp.ToolCall
 	at    int
 	lines int
+	// started is when the call opened, so the status line's elapsed time is the
+	// tool's own rather than the whole turn's. The zero value means the card was
+	// built before the clock was set (tests), and the turn's elapsed is used.
+	started time.Time
 }
 
 // mergeToolCall folds a tool_call_update into the call it updates.
@@ -296,7 +341,7 @@ func (m *Model) applyToolUpdate(tc *acp.ToolCall) {
 			return
 		}
 	}
-	card := &toolCard{call: *tc, at: len(m.messages), lines: 1}
+	card := &toolCard{call: *tc, at: len(m.messages), lines: 1, started: m.nowFunc()}
 	m.messages = append(m.messages, chipLines(*tc, false)[0])
 	m.toolCalls = append(m.toolCalls, card)
 	if m.step == "" {

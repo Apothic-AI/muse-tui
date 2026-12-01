@@ -1,0 +1,415 @@
+package ui
+
+// The wait line: one grammar for every state a wait can be in.
+//
+// Implements docs/design/waiting-states.md sections 4 and 5 (W-08 .. W-16). The
+// status line is the only place in the shell that answers three questions at
+// once, and it answers them in the same order every time:
+//
+//	<marker> <what is happening> - <how long / how far> - <what you can do>
+//
+// A chat row, a wizard step and a tool chip reuse the same Wait value, so the
+// same moment is never described two ways. The engine in motion.go supplies the
+// marker and the time; this file supplies the words.
+//
+// The copy decisions that used to be scattered (when to show elapsed, what "slow"
+// sounds like, what a person can do while a tool runs) live here as constants and
+// one switch each, so there is exactly one sentence per state. Every separator
+// comes from the glyph table, so the mono tier reads "working - 4s - esc to stop"
+// rather than inheriting a "·" it may not draw.
+
+import (
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/charmbracelet/x/ansi"
+)
+
+// WaitKind names the state a wait is in. These are details of the seven-state
+// palette (states.go), not extra states: every kind maps to one palette row, and
+// cancelled maps to idle because nothing is running any more.
+type WaitKind int
+
+const (
+	// WaitIdle: nothing runs. The line says what the person can do next.
+	WaitIdle WaitKind = iota
+	// WaitThinking: the prompt is with Muse and no text has arrived yet.
+	WaitThinking
+	// WaitStreaming: text is arriving; Count is characters received.
+	WaitStreaming
+	// WaitTool: a tool call is running; Detail names it.
+	WaitTool
+	// WaitRestoring: session/load is replaying history; Count/Total is progress.
+	WaitRestoring
+	// WaitReconnecting: muse-core exited and the supervisor is retrying.
+	WaitReconnecting
+	// WaitStopping: cancel was sent and the turn has not ended yet.
+	WaitStopping
+	// WaitCancelled: the turn ended because the person stopped it.
+	WaitCancelled
+	// WaitFailed: something failed; Detail is the sentence.
+	WaitFailed
+	// WaitNeedsYou: the system is waiting on the person to decide or answer.
+	WaitNeedsYou
+	// WaitVoice: a voice note is uploading; Count is bytes.
+	WaitVoice
+)
+
+// Copy thresholds. These are the documented slow-state points, in one place so a
+// test can pin them and a future surface reuses them instead of inventing a
+// second definition.
+//
+//	ElapsedShownAfter — a wait shows elapsed time only once it is long enough to
+//	  be worth reading (W-08: "2 s").
+//	SlowToolA / SlowToolB — the two sentences a running tool earns (W-10: "30 s"
+//	  and "2 min", the second naming the waiting-for-input case).
+//	SlowThinking — the thinking wait's own sentence (W-09).
+//	SlowRestore — when a restore says it is a big one (W-11).
+//
+// The kind decides which applies: a 40 s thinking wait is not slow, it is an
+// ordinary answer to a long question.
+const (
+	ElapsedShownAfter = 2 * time.Second
+	SlowToolA         = 30 * time.Second
+	SlowToolB         = 2 * time.Minute
+	SlowThinking      = 60 * time.Second
+	SlowRestore       = 2 * time.Second
+)
+
+// Wait is one moment in a wait. It is a value: build it, render it, discard it.
+type Wait struct {
+	Kind    WaitKind
+	Detail  string        // step, command, path, failure sentence, question title
+	Elapsed time.Duration // how long this moment has been going
+	Count   int           // characters received, bytes posted, events restored
+	Total   int           // events to restore or attempts to make, when known
+	Unit    string        // "chars", "KiB" — empty means the default for the kind
+	// Remaining is a countdown the system owns (an approval window, a pairing
+	// window). It is never invented: a wait that does not know leaves it zero.
+	HaveRemaining  bool
+	Remaining      time.Duration
+	Attempt        int           // reconnect attempt number, 1-based
+	Backoff        time.Duration // wait before that attempt
+	ActionOverride string        // a caller's own wording for "what you can do"
+	Mock           bool          // append the mock tag: this line proves nothing about Muse
+}
+
+// Active reports whether something is still running, which is what the marker
+// animates on. Terminal states (idle, cancelled, failed) are static: a failure
+// that keeps pulsing reads as progress, which it is not.
+func (w Wait) Active() bool {
+	switch w.Kind {
+	case WaitThinking, WaitStreaming, WaitTool, WaitRestoring, WaitReconnecting, WaitStopping, WaitVoice:
+		return true
+	}
+	return false
+}
+
+// State maps the kind onto the seven-state palette.
+func (w Wait) State() StateID {
+	switch w.Kind {
+	case WaitThinking, WaitStreaming, WaitTool, WaitRestoring, WaitReconnecting, WaitStopping, WaitVoice:
+		return StateWorking
+	case WaitNeedsYou:
+		return StateBlocked
+	case WaitFailed:
+		return StateFailed
+	}
+	return StateIdle
+}
+
+// Slow is the one sentence this wait has earned, if any. It is separate from the
+// head so it can be dropped first when the terminal is narrow; it never repeats
+// what the head already says.
+func (w Wait) Slow() string {
+	switch w.Kind {
+	case WaitTool:
+		if w.Elapsed >= SlowToolB {
+			return "it may be waiting for input"
+		}
+		if w.Elapsed >= SlowToolA {
+			return "this one takes a while"
+		}
+	case WaitThinking:
+		if w.Elapsed >= SlowThinking {
+			return "long questions take longer"
+		}
+	case WaitRestoring:
+		if w.Elapsed >= SlowRestore {
+			return "large chat: you can keep typing"
+		}
+	}
+	return ""
+}
+
+// segment is one piece of the line and the role that paints it.
+type segment struct {
+	text string
+	role Role
+}
+
+// head is the actor-and-action part: what is happening, in words.
+func (w Wait) head() []segment {
+	switch w.Kind {
+	case WaitThinking:
+		// No ellipsis glyph here: the head is plain words, so the mono tier never
+		// inherits a character a dumb terminal cannot draw.
+		segs := []segment{{"Muse is thinking", RoleInk}}
+		if w.Detail != "" {
+			segs = append(segs, segment{w.Detail, RoleInkDim})
+		}
+		return segs
+	case WaitStreaming:
+		return []segment{{"Muse is replying", RoleInk}}
+	case WaitTool:
+		if w.Detail == "" {
+			return []segment{{"running a tool", RoleInk}}
+		}
+		return []segment{{"running " + w.Detail, RoleInk}}
+	case WaitRestoring:
+		if w.Total > 0 {
+			return []segment{{fmt.Sprintf("restoring %d events", w.Total), RoleInk}}
+		}
+		return []segment{{"restoring history", RoleInk}}
+	case WaitReconnecting:
+		// The attempt cap is lifecycle's policy, not this file's: the caller
+		// supplies the total it works against, and a caller that does not know
+		// one says only which attempt this is.
+		if w.Total > 0 {
+			return []segment{
+				{"muse-core stopped", RoleInk},
+				{fmt.Sprintf("restarting (%d/%d)", w.Attempt, w.Total), RoleInk},
+			}
+		}
+		return []segment{
+			{"muse-core stopped", RoleInk},
+			{fmt.Sprintf("restarting (%d)", w.Attempt), RoleInk},
+		}
+	case WaitStopping:
+		return []segment{{"stopping", RoleInk}}
+	case WaitCancelled:
+		segs := []segment{{"reply cancelled", RoleInk}}
+		if w.Detail != "" {
+			segs = append(segs, segment{w.Detail, RoleInkDim})
+		}
+		return segs
+	case WaitFailed:
+		segs := []segment{{"failed", RoleError}}
+		if w.Detail != "" {
+			segs = append(segs, segment{w.Detail, RoleError})
+		}
+		return segs
+	case WaitNeedsYou:
+		segs := []segment{{"needs you", RoleWarn}}
+		if w.Detail != "" {
+			segs = append(segs, segment{w.Detail, RoleInk})
+		}
+		return segs
+	case WaitVoice:
+		return []segment{{"posting voice note", RoleInk}}
+	}
+	if w.Detail != "" {
+		return []segment{{"ready", RoleInkDim}, {w.Detail, RoleInkDim}}
+	}
+	return []segment{{"ready", RoleInkDim}}
+}
+
+// progress is the how-long-or-how-far part. It is empty when the wait has nothing
+// honest to say: a thinking wait under two seconds shows nothing rather than
+// "0s", and an indeterminate step never shows a percentage.
+func (w Wait) progress() string {
+	switch w.Kind {
+	case WaitStreaming:
+		if w.Count > 0 {
+			return fmt.Sprintf("%d %s", w.Count, defaultUnit(w.Unit, "chars"))
+		}
+		return ""
+	case WaitRestoring:
+		if w.Total > 0 {
+			return fmt.Sprintf("%d/%d", w.Count, w.Total)
+		}
+		return ""
+	case WaitVoice:
+		if w.Count > 0 {
+			return fmt.Sprintf("%d %s", w.Count, defaultUnit(w.Unit, "KiB"))
+		}
+		return ""
+	case WaitReconnecting:
+		// A retry counts down: the supervisor owns the deadline, so the caller
+		// supplies what is left of it and the line moves while it waits.
+		if w.HaveRemaining {
+			return "retry in " + ShortDuration(w.Remaining)
+		}
+		if w.Backoff > 0 {
+			return "retry in " + ShortDuration(w.Backoff)
+		}
+		return ""
+	case WaitStopping:
+		// Stopping shows its time at once: the point of the line is that the
+		// stop was heard and how long it is taking to land.
+		return ShortDuration(w.Elapsed)
+	case WaitNeedsYou:
+		if w.HaveRemaining {
+			if w.Remaining <= 0 {
+				return "window closed"
+			}
+			return ShortDuration(w.Remaining) + " left"
+		}
+		return ""
+	case WaitIdle, WaitCancelled, WaitFailed:
+		return ""
+	}
+	if w.Elapsed >= ElapsedShownAfter {
+		return ShortDuration(w.Elapsed)
+	}
+	return ""
+}
+
+// Action is the what-you-can-do part. It is never empty for a wait that is
+// running or blocked, because "nothing to do" is a sentence a person deserves to
+// read rather than an empty gap (the property test enforces it).
+func (w Wait) Action() string {
+	if w.ActionOverride != "" {
+		return w.ActionOverride
+	}
+	switch w.Kind {
+	case WaitThinking, WaitStreaming, WaitTool, WaitRestoring, WaitVoice:
+		return "esc to stop"
+	case WaitStopping:
+		return "nothing to do: the stop is already sent"
+	case WaitReconnecting:
+		return "chats are kept"
+	case WaitNeedsYou:
+		return "answer in the composer"
+	case WaitFailed, WaitCancelled:
+		return "type a message to continue"
+	}
+	return "enter to send"
+}
+
+// segments assembles the line in reading order. Fitting drops from the end of
+// this list, which is why progress comes before the slow sentence and the action
+// comes last.
+func (w Wait) segments() []segment {
+	segs := w.head()
+	if p := w.progress(); p != "" {
+		segs = append(segs, segment{p, RoleInkDim})
+	}
+	if s := w.Slow(); s != "" {
+		segs = append(segs, segment{s, RoleWarn})
+	}
+	if a := w.Action(); a != "" {
+		segs = append(segs, segment{a, RoleInkDim})
+	}
+	return segs
+}
+
+// Marker is the glyph the line starts with. A running wait pulses; everything
+// else is static, so "still doing something" is never claimed by a stopped
+// process.
+func (w Wait) Marker(t Tokens, g Glyphs, mo Motion) string {
+	role := RoleInkDim
+	if state, ok := StateOf(w.State()); ok {
+		role = state.Role
+	}
+	switch w.Kind {
+	case WaitCancelled, WaitStopping:
+		return t.EmphasisStyle(RoleWarn).Render(g.Text(GlyphStop))
+	case WaitNeedsYou:
+		return t.EmphasisStyle(RoleWarn).Render(g.Text(GlyphBlocked))
+	case WaitFailed:
+		return t.EmphasisStyle(RoleError).Render(g.Text(GlyphFailed))
+	case WaitIdle:
+		return t.EmphasisStyle(RoleInkDim).Render(g.Text(GlyphNone))
+	}
+	return t.EmphasisStyle(role).Render(mo.Pulse(g))
+}
+
+// Line renders the whole status line, fitted to width. It is exactly one row at
+// every width: when the words do not fit, the action goes first (you learn what
+// is happening before you learn the key), then the slow sentence, then the
+// progress, and only then is the head truncated. The mock tag is never dropped —
+// a line that hid "mock" would be the one dishonest line in the app.
+func (w Wait) Line(t Tokens, g Glyphs, mo Motion, width int) string {
+	sep := " " + t.Style(RoleInkDim).Render(g.Text(GlyphSep)) + " "
+	marker := w.Marker(t, g, mo) + " "
+	tag := ""
+	if w.Mock {
+		tag = t.Style(RoleInkDim).Render(g.Text(GlyphMock) + " mock link")
+	}
+
+	build := func(segs []segment, tag string) string {
+		parts := make([]string, 0, len(segs)+1)
+		for _, s := range segs {
+			parts = append(parts, t.Style(s.role).Render(s.text))
+		}
+		line := marker + strings.Join(parts, sep)
+		if tag != "" {
+			line += sep + tag
+		}
+		return line
+	}
+
+	segs := w.segments()
+	line := build(segs, tag)
+	if width <= 0 || ansi.StringWidth(line) <= width {
+		return line
+	}
+	// Drop the action, then the slow sentence, then the progress, then the
+	// detail segments — never the first head segment or the tag.
+	for cut := len(segs) - 1; cut >= 1; cut-- {
+		line = build(segs[:cut], tag)
+		if ansi.StringWidth(line) <= width {
+			return line
+		}
+	}
+	// Only the marker and the first head segment remain: truncate that segment,
+	// keeping the tag.
+	room := width - ansi.StringWidth(marker) - ansi.StringWidth(sep) - ansi.StringWidth(tag)
+	if room < 4 {
+		// Not even a stub of the head fits beside the tag. The tag wins: a line
+		// that hid "mock" would claim something this build cannot do.
+		if tag != "" && ansi.StringWidth(tag) <= width {
+			return tag
+		}
+		return ansi.Truncate(build(segs[:1], ""), width, g.Text(GlyphEllipsis))
+	}
+	first := t.Style(segs[0].role).Render(ansi.Truncate(segs[0].text, room, g.Text(GlyphEllipsis)))
+	line = marker + first
+	if tag != "" {
+		line += sep + tag
+	}
+	return ansi.Truncate(line, width, g.Text(GlyphEllipsis))
+}
+
+// defaultUnit is the label for a count when the caller does not name one.
+func defaultUnit(given, fallback string) string {
+	if given != "" {
+		return given
+	}
+	return fallback
+}
+
+// ShortDuration is the one duration format in the status line: a decimal below
+// ten seconds, whole seconds up to a minute, then minutes. It is exported so a
+// card or a wizard frame shows a duration the same way the status line does.
+func ShortDuration(d time.Duration) string {
+	if d < 0 {
+		d = 0
+	}
+	switch {
+	case d < 10*time.Second:
+		// Whole seconds stay whole: "4s" reads as a time, "4.0s" reads as a
+		// measurement. Only a real fraction earns a decimal.
+		if d%time.Second == 0 {
+			return fmt.Sprintf("%ds", int(d.Seconds()))
+		}
+		return fmt.Sprintf("%.1fs", d.Seconds())
+	case d < time.Minute:
+		return fmt.Sprintf("%.0fs", d.Seconds())
+	case d < time.Hour:
+		return fmt.Sprintf("%dm %02ds", int(d.Minutes()), int(d.Seconds())%60)
+	}
+	return fmt.Sprintf("%dh %02dm", int(d.Hours()), int(d.Minutes())%60)
+}

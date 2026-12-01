@@ -372,7 +372,7 @@ func goldenEntries() []chats.Entry {
 // main chat pinned above the side chats.
 const goldenWide = `✦ muse · session chat-mai… · link: mock · paired: no · theme: dark
 >Chats   │⌕ Search chats…               │Muse  Fix the build
- Search  │  menu: archived (1)          │● connected · ready
+ Search  │  menu: archived (1)          │- ready - enter to send - m mock link
  Feed    │──────────────────────────────│
  Ideas   │ MAIN CHAT                    │Connected to muse-core over ACP. Sessio
  Goals   │>   Fix the build             │n chat-mai… — a fresh Muse side chat.
@@ -396,7 +396,7 @@ func TestGoldenWideLayout(t *testing.T) {
 // rail stays, and the conversation takes the rest.
 const goldenCollapsed = `✦ muse · session chat-mai… · link: mock…
 >Chats   │Muse  Fix the build
- Search  │● connected · ready
+ Search  │- ready - m mock link
  Feed    │
  Ideas   │ Muse side chat.
  Goals   │Type a message, or /help for M

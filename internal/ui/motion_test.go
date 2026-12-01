@@ -190,7 +190,7 @@ func TestReducedMotionOnlyTheClockMoves(t *testing.T) {
 	}
 
 	line := func(m Motion) string {
-		return m.Pulse(g) + " waiting · " + humanDuration(m.Elapsed())
+		return m.Pulse(g) + " waiting · " + ShortDuration(m.Elapsed())
 	}
 	oneSecondLater, _ := runTicks(m, at, 10)
 	if got := oneSecondLater.Pulse(g); got != first {

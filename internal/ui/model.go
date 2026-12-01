@@ -339,6 +339,14 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.width, m.height = msg.Width, msg.Height
 		m.resize()
 	case tea.KeyMsg:
+		// Ctrl+C quits from every state, before anything else can claim the key.
+		// An approval card, a menu and a surface all hold the keyboard while they
+		// are open; none of them may hold it against quitting, and the wait-line
+		// test asserts exactly that for every wait a person can be in.
+		if msg.Type == tea.KeyCtrlC {
+			m.quitting = true
+			return m, tea.Quit
+		}
 		// The surfaces own the rail keys and Esc while one is open. They are
 		// tried before the shell so a surface can close itself without the
 		// composer or a menu swallowing the key.
