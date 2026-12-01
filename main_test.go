@@ -8,11 +8,10 @@ package main
 // would silently print "<nil>" while the run still looked successful.
 
 import (
-	"path/filepath"
 	"strings"
 	"testing"
 
-	"github.com/Apothic-AI/muse-tui/internal/session"
+	"github.com/Apothic-AI/muse-tui/internal/lifecycle"
 )
 
 func TestHealthLineResolvesPayloadThenFlatFallback(t *testing.T) {
@@ -50,69 +49,65 @@ func TestHealthLineResolvesPayloadThenFlatFallback(t *testing.T) {
 	}
 }
 
-// The core is spawned with an environment it can actually start in. The launcher
-// needs HOME (it looks for its venv there) and PATH (it calls python3), and the
-// mock state root is passed explicitly so the child never re-derives XDG.
-func TestCoreEnvFillsWhatACleanLaunchLacks(t *testing.T) {
-	roots := session.Roots{Home: "/home/passwd-entry", State: "/state", Data: "/data"}
-	t.Setenv("PATH", "") // env -i has no PATH
+// The core is told how to run by argument. Nothing on the spawn path carries a
+// MUSE_* variable, so a mock run is mock because it was asked for and the state
+// root cannot disagree with the TUI's.
+func TestSpawnArgvCarriesTheFlags(t *testing.T) {
+	core := lifecycle.Core{Path: "/opt/core/bin/muse-core", Source: lifecycle.SourceManaged}
+	argv := core.Argv(lifecycle.Spawn{Transport: "mock", StateDir: "/state/mock"})
+	want := []string{"/opt/core/bin/muse-core", "--transport", "mock", "--state-dir", "/state/mock"}
+	if strings.Join(argv, " ") != strings.Join(want, " ") {
+		t.Fatalf("argv = %q, want %q", argv, want)
+	}
+	for _, word := range argv {
+		if strings.HasPrefix(word, "MUSE_") || strings.Contains(word, "MUSE_") {
+			t.Fatalf("argv carries a variable: %q", argv)
+		}
+	}
 
-	env := coreEnv(nil, roots, true)
-	got := envMap(env)
-	if got["HOME"] != roots.Home {
-		t.Fatalf("HOME = %q, want %q", got["HOME"], roots.Home)
+	// The optional flags are omitted when they were not given, and an explicit
+	// empty transport means real, never mock by omission.
+	full := core.Argv(lifecycle.Spawn{Transport: "real", StateDir: "/s", SDKSource: "/sdk", Endpoint: "/sock"})
+	if got := strings.Join(full, " "); got != "/opt/core/bin/muse-core --transport real --state-dir /s --sdk-src /sdk --endpoint /sock" {
+		t.Fatalf("full argv = %q", got)
 	}
-	if got["PATH"] != "/usr/bin:/bin" {
-		t.Fatalf("PATH = %q, want the OS default", got["PATH"])
-	}
-	if got["MUSE_LINK_TRANSPORT"] != "mock" {
-		t.Fatalf("MUSE_LINK_TRANSPORT = %q, want mock from --mock", got["MUSE_LINK_TRANSPORT"])
-	}
-	if want := filepath.Join(roots.State, "mock"); got["MUSE_MOCK_STATE_DIR"] != want {
-		t.Fatalf("MUSE_MOCK_STATE_DIR = %q, want %q", got["MUSE_MOCK_STATE_DIR"], want)
+	bare := core.Argv(lifecycle.Spawn{})
+	if got := strings.Join(bare, " "); got != "/opt/core/bin/muse-core --transport real" {
+		t.Fatalf("bare argv = %q", got)
 	}
 }
 
-// --mock wins over an inherited variable, and a run without --mock does not
-// invent one: mock is chosen by the flag, not by a variable going missing.
-func TestCoreEnvOverridesAndPreserves(t *testing.T) {
-	roots := session.Roots{Home: "/home/h", State: "/state"}
-	t.Setenv("PATH", "/usr/local/bin")
-	base := []string{
-		"HOME=/stale",
-		"PATH=/usr/local/bin",
-		"MUSE_LINK_TRANSPORT=real",
-		"LANG=en_US.UTF-8",
-		"HERDR_PANE_ID=w7D:p1",
+// The child environment is an allowlist, not the parent's environment with a few
+// overrides: a token or a transport variable in the parent cannot reach the core.
+func TestChildEnvIsOnlyTheAllowlist(t *testing.T) {
+	parent := []string{
+		"HOME=/stale", "PATH=/usr/local/bin", "LANG=en_US.UTF-8", "LC_ALL=C.UTF-8",
+		"TMPDIR=/tmp/x", "HERDR_PANE_ID=w7D:p1",
+		"MUSE_LINK_TRANSPORT=real", "MUSE_MOCK_STATE_DIR=/tmp/m", "MUSEGADGET_STATE_DIR=/tmp/g",
+		"MUSE_SDK_TOKEN=secret", "GITHUB_TOKEN=secret",
 	}
-
-	got := envMap(coreEnv(base, roots, true))
-	if got["HOME"] != roots.Home {
-		t.Errorf("HOME = %q, want the resolved home %q", got["HOME"], roots.Home)
+	env := lifecycle.ChildEnv("/home/passwd-entry", parent)
+	got := envMap(env)
+	if got["HOME"] != "/home/passwd-entry" {
+		t.Fatalf("HOME = %q, want the resolved home", got["HOME"])
 	}
-	if got["MUSE_LINK_TRANSPORT"] != "mock" {
-		t.Errorf("--mock must win: MUSE_LINK_TRANSPORT = %q", got["MUSE_LINK_TRANSPORT"])
+	if got["PATH"] != lifecycle.FixedPATH {
+		t.Fatalf("PATH = %q, want the fixed %q", got["PATH"], lifecycle.FixedPATH)
 	}
-	if got["PATH"] != "/usr/local/bin" {
-		t.Errorf("an existing PATH must be kept, got %q", got["PATH"])
+	for _, key := range []string{"LANG", "LC_ALL", "TMPDIR", "HERDR_PANE_ID"} {
+		if _, ok := got[key]; !ok {
+			t.Errorf("allowed key %q was dropped: %#v", key, got)
+		}
 	}
-	if got["LANG"] != "en_US.UTF-8" || got["HERDR_PANE_ID"] != "w7D:p1" {
-		t.Errorf("unrelated variables were dropped: %#v", got)
+	for _, key := range []string{"MUSE_LINK_TRANSPORT", "MUSE_MOCK_STATE_DIR", "MUSEGADGET_STATE_DIR", "MUSE_SDK_TOKEN", "GITHUB_TOKEN"} {
+		if _, ok := got[key]; ok {
+			t.Errorf("%q reached the child: %#v", key, got)
+		}
 	}
-
-	plain := envMap(coreEnv(base, roots, false))
-	if plain["MUSE_LINK_TRANSPORT"] != "real" {
-		t.Errorf("without --mock the inherited transport must stand, got %q", plain["MUSE_LINK_TRANSPORT"])
-	}
-	if _, ok := plain["MUSE_MOCK_STATE_DIR"]; ok {
-		t.Errorf("without --mock no mock state dir may be passed: %#v", plain)
-	}
-
-	// A clean base yields only what the child needs: HOME is always passed, PATH
-	// only when the parent has none, and nothing is invented beyond that.
-	clean := envMap(coreEnv([]string{"LANG=C"}, roots, false))
-	if len(clean) != 2 || clean["HOME"] != roots.Home || clean["LANG"] != "C" {
-		t.Fatalf("clean env = %#v, want HOME and LANG only", clean)
+	for key := range got {
+		if !lifecycle.Allowed(key) {
+			t.Errorf("%q is not on the allowlist", key)
+		}
 	}
 }
 

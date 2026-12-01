@@ -121,7 +121,7 @@ func renderBlock(ls []line, w, h int, base lipgloss.Style) string {
 				st = *ls[i].style
 			}
 		}
-		out[i] = st.Render(padRight(text, w))
+		out[i] = st.Render(padRight(text, w, baseEllipsis))
 	}
 	return strings.Join(out, "\n")
 }
@@ -129,7 +129,7 @@ func renderBlock(ls []line, w, h int, base lipgloss.Style) string {
 // styledBlock lays out already-styled lines at exactly w×h cells and pads with
 // base-coloured space. It is for content the transcript already coloured (the
 // input box, the agent header), where re-styling the text would nest resets.
-func styledBlock(ls []string, w, h int, base lipgloss.Style) string {
+func styledBlock(ls []string, w, h int, base lipgloss.Style, tail string) string {
 	if w < 0 {
 		w = 0
 	}
@@ -142,7 +142,7 @@ func styledBlock(ls []string, w, h int, base lipgloss.Style) string {
 		if i < len(ls) {
 			text = ls[i]
 		}
-		text = ansi.Truncate(text, w, "…")
+		text = ansi.Truncate(text, w, tail)
 		if n := w - ansi.StringWidth(text); n > 0 {
 			text += base.Render(strings.Repeat(" ", n))
 		}
@@ -151,12 +151,17 @@ func styledBlock(ls []string, w, h int, base lipgloss.Style) string {
 	return strings.Join(out, "\n")
 }
 
+// baseEllipsis is the ASCII truncation mark. The shell's own truncation goes
+// through Model.ell(), which asks the glyph table; this is the fallback for the
+// few pure helpers that have no model to ask.
+const baseEllipsis = "..."
+
 // padRight pads s to w columns, ellipsis-truncating it when it is longer.
-func padRight(s string, w int) string {
+func padRight(s string, w int, tail string) string {
 	if w <= 0 {
 		return ""
 	}
-	s = ansi.Truncate(s, w, "…")
+	s = ansi.Truncate(s, w, tail)
 	if n := w - ansi.StringWidth(s); n > 0 {
 		s += strings.Repeat(" ", n)
 	}
@@ -164,19 +169,19 @@ func padRight(s string, w int) string {
 }
 
 // fitWidth ellipsis-truncates s to w columns.
-func fitWidth(s string, w int) string {
+func fitWidth(s string, w int, tail string) string {
 	if w <= 0 {
 		return ""
 	}
-	return ansi.Truncate(s, w, "…")
+	return ansi.Truncate(s, w, tail)
 }
 
 // twoCols places right at the end of a w-column line, left-aligned text at the
 // start, and truncates left when they cannot both fit.
-func twoCols(left, right string, w int) string {
+func twoCols(left, right string, w int, tail string) string {
 	gap := w - ansi.StringWidth(left) - ansi.StringWidth(right)
 	if gap < 1 {
-		return padRight(left, w)
+		return padRight(left, w, tail)
 	}
 	return left + strings.Repeat(" ", gap) + right
 }
@@ -310,32 +315,46 @@ func (m *Model) handleSurfaceKey(msg tea.KeyMsg) (bool, tea.Cmd) {
 func (m Model) surfaceBlock(w, h int) string {
 	body := m.surfaces.View()
 	if strings.TrimSpace(ansi.Strip(body)) == "" {
-		body = "⚠ this surface rendered nothing — that is a bug, not an empty panel"
+		body = m.glyphsFor().Text(GlyphAttention) + " this surface rendered nothing - that is a bug, not an empty panel"
 	}
-	return styledBlock(strings.Split(body, "\n"), w, h, m.styles.pane)
+	return styledBlock(strings.Split(body, "\n"), w, h, m.paneStyle(), m.ell())
 }
 
 // topBar is the one global line above the panes: who the client is talking to
 // and which theme it is drawing with.
 func (m Model) topBar(w int) string {
-	parts := []string{"✦ muse"}
+	parts := []string{m.glyphsFor().Text(GlyphMuse) + " muse", "quality: " + m.tierName()}
 	if m.sessionID != "" {
-		parts = append(parts, "session "+shortID(m.sessionID)+"…")
+		parts = append(parts, "session "+shortID(m.sessionID)+m.ell())
 	}
 	parts = append(parts, "link: "+m.transport, "paired: "+boolStr(m.paired))
 	if m.museName != "" {
 		parts = append(parts, "muse: "+m.museName)
 	}
 	parts = append(parts, "theme: "+string(m.theme))
-	text := strings.Join(parts, " · ")
-	return m.styles.paneMuted.Render(padRight(text, w))
+	text := strings.Join(parts, " "+m.sep()+" ")
+	return m.paneMutedStyle().Render(padRight(text, w, m.ell()))
+}
+
+// tierName is the capability the frame is drawn for, so a person can see why a
+// terminal looks the way it does.
+func (m Model) tierName() string { return m.tokens().Tier().String() }
+
+// dividerChar is the structural rule between panes. It is not a state glyph, so
+// it is not in the glyph table; mono gets ASCII, which keeps the same one-cell
+// shape and no non-ASCII byte.
+func (m Model) dividerChar() string {
+	if m.glyphsFor().ASCII() {
+		return "|"
+	}
+	return "│"
 }
 
 // dividerBlock is the one-column rule between panes.
 func (m Model) dividerBlock(h int) string {
 	rows := make([]string, h)
 	for i := range rows {
-		rows[i] = m.styles.divider.Render("│")
+		rows[i] = m.dividerStyle().Render(m.dividerChar())
 	}
 	return strings.Join(rows, "\n")
 }
@@ -362,6 +381,42 @@ func (m Model) railItems() []railItem {
 	}
 }
 
+// surface styles: the shell's panes, resolved from the model's own tokens. No
+// draw site names a colour or a surface step.
+func (m Model) railStyle() lipgloss.Style {
+	return m.tokens().SurfaceStyle(RoleInk, SurfaceRail)
+}
+func (m Model) railActiveStyle() lipgloss.Style {
+	return m.tokens().EmphasisSurfaceStyle(RoleInk, SurfaceRailActive)
+}
+func (m Model) columnStyle() lipgloss.Style {
+	return m.tokens().SurfaceStyle(RoleInk, SurfaceColumn)
+}
+func (m Model) columnTitleStyle() lipgloss.Style {
+	return m.tokens().EmphasisSurfaceStyle(RoleInkDim, SurfaceColumn)
+}
+func (m Model) columnMutedStyle() lipgloss.Style {
+	return m.tokens().SurfaceStyle(RoleInkDim, SurfaceColumn)
+}
+func (m Model) columnRuleStyle() lipgloss.Style {
+	return m.tokens().SurfaceStyle(RoleInkFaint, SurfaceColumn)
+}
+func (m Model) columnActiveStyle() lipgloss.Style {
+	return m.tokens().EmphasisSurfaceStyle(RoleInk, SurfaceColumnActive)
+}
+func (m Model) menuCursorStyle() lipgloss.Style {
+	return m.tokens().EmphasisSurfaceStyle(RoleAccent, SurfaceColumnActive)
+}
+func (m Model) paneStyle() lipgloss.Style {
+	return m.tokens().SurfaceStyle(RoleInk, SurfacePane)
+}
+func (m Model) paneMutedStyle() lipgloss.Style {
+	return m.tokens().SurfaceStyle(RoleInkDim, SurfacePane)
+}
+func (m Model) dividerStyle() lipgloss.Style {
+	return m.tokens().SurfaceStyle(RoleInkFaint, SurfacePane)
+}
+
 // railBlock draws the icon rail: one marker column, the label, and a status
 // column, then the text legend for any dot, then the hamburger at the foot.
 func (m Model) railBlock(w, h int) string {
@@ -373,20 +428,21 @@ func (m Model) railBlock(w, h int) string {
 		var st *lipgloss.Style
 		if it.active {
 			marker = ">"
-			st = &m.styles.railActive
+			s := m.railActiveStyle()
+			st = &s
 		}
 		dot := " "
 		if it.dot {
-			dot = "•"
+			dot = m.glyphsFor().Text(GlyphWorking)
 		}
-		text := marker + padRight(fitWidth(it.label, labelW), labelW) + dot
+		text := marker + padRight(fitWidth(it.label, labelW, m.ell()), labelW, m.ell()) + dot
 		ls = append(ls, line{text: text, style: st})
 	}
 
 	var legend []string
 	for _, it := range items {
 		if it.dot {
-			legend = append(legend, "• "+it.dotWord)
+			legend = append(legend, m.glyphsFor().Text(GlyphWorking)+" "+it.dotWord)
 		}
 	}
 	if len(legend) > 0 {
@@ -399,14 +455,14 @@ func (m Model) railBlock(w, h int) string {
 	// The hamburger sits at the foot of the rail, opening Settings and the
 	// other panels. Its label is a word, not only the glyph, and it carries the
 	// active marker when one of the panels behind it is open.
-	const menu = "≡ Menu"
+	menu := m.glyphsFor().Text(GlyphMenu) + " Menu"
 	menuLine := line{text: menu}
 	if m.panel == string(SurfaceSettings) || m.panel == string(SurfaceSpaces) {
-		active := m.styles.railActive
+		active := m.railActiveStyle()
 		menuLine = line{text: menu, style: &active}
 	}
 	if h <= 1 {
-		return renderBlock([]line{menuLine}, w, h, m.styles.rail)
+		return renderBlock([]line{menuLine}, w, h, m.railStyle())
 	}
 	for len(ls) < h-1 {
 		ls = append(ls, line{})
@@ -415,7 +471,7 @@ func (m Model) railBlock(w, h int) string {
 		ls = ls[:h-1]
 	}
 	ls = append(ls, menuLine)
-	return renderBlock(ls, w, h, m.styles.rail)
+	return renderBlock(ls, w, h, m.railStyle())
 }
 
 // chatState is what a chat row says about the chat. Only the active chat can be
@@ -450,36 +506,39 @@ func (m Model) chatState(id string) chatState {
 func (m Model) chatsBlock(w, h int) string {
 	var ls []line
 
-	search := "⌕ Search chats…"
+	search := "Search chats" + m.ell()
 	switch {
 	case m.searching:
-		search = "⌕ " + m.input.Value()
+		search = "Search: " + m.input.Value()
 	case m.search != "":
-		search = "⌕ " + m.search
+		search = "Search: " + m.search
 	}
-	ls = append(ls, line{text: search, style: &m.styles.column})
+	col := m.columnStyle()
+	ls = append(ls, line{text: search, style: &col})
 
 	archived := m.chats.Archived()
 	// The search field's menu, spelled out with its count: it is not only an
 	// icon, and it says how many chats are behind it.
 	menuLabel := fmt.Sprintf("  menu: archived (%d)", len(archived))
 	if m.menu.kind == menuArchived {
-		menuLabel = "  menu: archived — open"
+		menuLabel = "  menu: archived - open"
 	}
-	ls = append(ls, line{text: menuLabel, style: &m.styles.columnMuted})
+	colMuted := m.columnMutedStyle()
+	ls = append(ls, line{text: menuLabel, style: &colMuted})
 	ls = append(ls, m.rule(w))
 
 	if m.menu.kind == menuArchived {
-		ls = append(ls, line{text: " Archived chats", style: &m.styles.columnTitle})
+		colTitle := m.columnTitleStyle()
+		ls = append(ls, line{text: " Archived chats", style: &colTitle})
 		if len(archived) == 0 {
-			ls = append(ls, line{text: "  (none archived)", style: &m.styles.columnMuted})
+			ls = append(ls, line{text: "  (none archived)", style: &colMuted})
 		}
 		for _, e := range archived {
 			ls = append(ls, m.chatRow(e, w))
 		}
 		ls = append(ls, line{})
-		ls = append(ls, line{text: " esc closes the menu", style: &m.styles.columnMuted})
-		return renderBlock(ls, w, h, m.styles.column)
+		ls = append(ls, line{text: " esc closes the menu", style: &colMuted})
+		return renderBlock(ls, w, h, m.columnStyle())
 	}
 	if m.menu.kind == menuChat {
 		ls = append(ls, m.chatMenuLines(w)...)
@@ -496,10 +555,12 @@ func (m Model) chatsBlock(w, h int) string {
 		}
 	}
 
-	ls = append(ls, line{text: " MAIN CHAT", style: &m.styles.columnTitle})
+	colTitle := m.columnTitleStyle()
+	colMuted = m.columnMutedStyle()
+	ls = append(ls, line{text: " MAIN CHAT", style: &colTitle})
 	switch {
 	case len(mainChats) == 0:
-		ls = append(ls, line{text: "  (no main chat yet)", style: &m.styles.columnMuted})
+		ls = append(ls, line{text: "  (no main chat yet)", style: &colMuted})
 	default:
 		for _, e := range mainChats {
 			ls = append(ls, m.chatRow(e, w))
@@ -507,12 +568,12 @@ func (m Model) chatsBlock(w, h int) string {
 	}
 
 	ls = append(ls, m.rule(w))
-	ls = append(ls, line{text: twoCols(" SIDE CHATS", "+ new", w), style: &m.styles.columnTitle})
+	ls = append(ls, line{text: twoCols(" SIDE CHATS", "+ new", w, m.ell()), style: &colTitle})
 	switch {
 	case len(sideChats) == 0 && m.search != "":
-		ls = append(ls, line{text: fmt.Sprintf("  (no chats match %q)", m.search), style: &m.styles.columnMuted})
+		ls = append(ls, line{text: fmt.Sprintf("  (no chats match %q)", m.search), style: &colMuted})
 	case len(sideChats) == 0:
-		ls = append(ls, line{text: "  (no side chats)", style: &m.styles.columnMuted})
+		ls = append(ls, line{text: "  (no side chats)", style: &colMuted})
 	default:
 		for _, e := range sideChats {
 			ls = append(ls, m.chatRow(e, w))
@@ -523,9 +584,9 @@ func (m Model) chatsBlock(w, h int) string {
 		// The open session is not in the index. Say that instead of drawing a
 		// row for a chat the app has not recorded.
 		ls = append(ls, line{})
-		ls = append(ls, line{text: " (this chat is not recorded yet)", style: &m.styles.columnMuted})
+		ls = append(ls, line{text: " (this chat is not recorded yet)", style: &colMuted})
 	}
-	return renderBlock(ls, w, h, m.styles.column)
+	return renderBlock(ls, w, h, m.columnStyle())
 }
 
 // filteredChats applies the search field. An empty search shows every visible
@@ -559,20 +620,22 @@ func (m Model) chatRow(e chats.Entry, w int) line {
 	dot, word := " ", "     "
 	switch state {
 	case chatRunning:
-		dot, word = "•", "  run"
+		dot, word = m.glyphsFor().Text(GlyphWorking), "  run"
 	case chatWaiting:
-		dot, word = "?", " wait"
+		dot, word = m.glyphsFor().Text(GlyphBlocked), " wait"
 	}
 	head := marker + " " + dot + " "
 	const wordW = 5
 	titleW := max(w-ansi.StringWidth(head)-wordW, 1)
 	// A title is a label, so it may be clipped — but with a middle ellipsis, so
-	// a narrow chats column still shows both the start and the end of it.
-	title := padRight(TruncateLabel(e.DisplayTitle(), titleW), titleW)
+	// a narrow chats column still shows both the start and the end of it, and
+	// with the tier's own mark, because mono draws "...".
+	title := padRight(truncateLabel(e.DisplayTitle(), titleW, m.ell()), titleW, m.ell())
 
 	var st *lipgloss.Style
 	if active {
-		st = &m.styles.columnActive
+		s := m.columnActiveStyle()
+		st = &s
 	}
 	return line{text: head + title + word, style: st}
 }
@@ -584,17 +647,30 @@ func (m Model) chatMenuLines(w int) []line {
 	if e, ok := m.chats.Find(m.menu.chatID); ok {
 		title = e.DisplayTitle()
 	}
-	ls := []line{{text: fitWidth(" Chat menu · "+title, w), style: &m.styles.columnTitle}}
+	colTitle := m.columnTitleStyle()
+	col := m.columnStyle()
+	colMuted := m.columnMutedStyle()
+	cursorStyle := m.menuCursorStyle()
+	ls := []line{{text: fitWidth(" Chat menu "+m.sep()+" "+title, w, m.ell()), style: &colTitle}}
 	for i, item := range chatMenuItems {
-		marker, st := "  ", &m.styles.column
+		marker, st := "  ", &col
 		if i == m.menu.cursor {
-			marker, st = "> ", &m.styles.menuCursor
+			marker, st = "> ", &cursorStyle
 		}
 		ls = append(ls, line{text: marker + item, style: st})
 	}
-	ls = append(ls, line{text: " enter select · esc close", style: &m.styles.columnMuted})
+	ls = append(ls, line{text: " enter select " + m.sep() + " esc close", style: &colMuted})
 	ls = append(ls, m.rule(w))
 	return ls
+}
+
+// ruleChar is the horizontal rule. Like the divider it is structure, not a
+// state glyph: mono gets ASCII and keeps the same one-cell line.
+func (m Model) ruleChar() string {
+	if m.glyphsFor().ASCII() {
+		return "-"
+	}
+	return "─"
 }
 
 // rule is a full-width horizontal rule line.
@@ -602,7 +678,8 @@ func (m Model) rule(w int) line {
 	if w <= 0 {
 		return line{}
 	}
-	return line{text: strings.Repeat("─", w), style: &m.styles.columnRule}
+	st := m.columnRuleStyle()
+	return line{text: strings.Repeat(m.ruleChar(), w), style: &st}
 }
 
 // conversationBlock draws the conversation pane: the pinned agent header, the
@@ -620,7 +697,7 @@ func (m Model) conversationBlock(w, h int) string {
 	ls = append(ls, strings.Split(vp.View(), "\n")...)
 	ls = append(ls, strings.Split(inputStyle.Render(m.input.View()), "\n")...)
 	ls = append(ls, m.controlLine(w))
-	return styledBlock(ls, w, h, m.styles.pane)
+	return styledBlock(ls, w, h, m.paneStyle(), m.ell())
 }
 
 // menuKind is which menu is open, if any.
@@ -917,7 +994,7 @@ func (m *Model) cycleTheme() {
 func (m *Model) setTheme(t ThemeName) {
 	m.theme = t
 	m.palette = resolveTheme(string(t), "")
-	m.styles = stylesFor(m.palette)
+	m.styles = stylesForTokens(m.tokens())
 	m.say("theme: " + m.palette.Name)
 }
 

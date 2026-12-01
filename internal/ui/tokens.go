@@ -14,11 +14,10 @@ package ui
 //     style carries colour or weight, and every meaning is carried by words and
 //     ASCII glyphs. TestDetectTier, TestMonoRendersNoStyling and
 //     TestMonoStateIsDistinguishableByText pin that.
-//  3. There is exactly one place a palette number may live: here, plus the
-//     shell palette in theme.go, which this file wraps rather than copies. The
-//     roles that theme.go already carries (ink, ink-dim, accent, ok/running,
-//     warn/waiting) read theme.go's fields directly, so the numbers cannot
-//     drift; TestStateRolesMatchShellPalette proves it.
+//  3. There is exactly one place a palette number may live: this file. The
+//     chrome palette (Dark/Light) is data here, the roles resolve through it,
+//     and no component names a colour or a surface step. TestStateRolesMatch-
+//     ShellPalette proves the roles read the palette rather than a copy.
 
 import (
 	"os"
@@ -111,9 +110,42 @@ func stdoutIsTerminal() bool {
 	return fi.Mode()&os.ModeCharDevice != 0
 }
 
+// themeNameFromEnv resolves MUSE_TUI_THEME, defaulting to dark. It is the one
+// place the environment names a theme, so a process default and a Model cannot
+// disagree about it.
+func themeNameFromEnv() string {
+	switch t := ThemeName(strings.ToLower(strings.TrimSpace(os.Getenv("MUSE_TUI_THEME")))); t {
+	case ThemeDark, ThemeLight, ThemeSystem:
+		return string(t)
+	}
+	return string(ThemeDark)
+}
+
+// defaultTokens is the process-wide token set, for the one file that still has
+// no Model to ask (surfaces.go does not carry a tier yet; .70 threads it). The
+// shell, conversation and model all use their own Tokens, resolved per launch.
+var defaultTokens = NewTokens(DetectTierFromEnv(), resolveTheme(themeNameFromEnv(), os.Getenv("COLORFGBG")))
+
 // DetectTierFromEnv is the startup call: this process's environment and stdout.
 func DetectTierFromEnv() Tier {
 	return DetectTier(os.Getenv, stdoutIsTerminal())
+}
+
+// ParseTier turns a --tier value into a tier. It accepts the names Tier.String()
+// prints plus the two spellings people and fixtures actually use. An unknown
+// name reports false so the caller can say so rather than silently picking one.
+func ParseTier(name string) (Tier, bool) {
+	switch strings.ToLower(strings.TrimSpace(name)) {
+	case "mono", "none", "nocolor", "no-colour":
+		return TierMono, true
+	case "16", "ansi":
+		return Tier16, true
+	case "256":
+		return Tier256, true
+	case "truecolor", "true-colour", "24bit":
+		return TierTruecolor, true
+	}
+	return TierMono, false
 }
 
 // Role is a semantic colour slot. Components name roles; palettes name numbers.
@@ -206,6 +238,81 @@ var (
 	darkStateInk  = stateInk{accentSoft: "53", error: "203", restored: "109", mock: "108"}
 	lightStateInk = stateInk{accentSoft: "225", error: "160", restored: "31", mock: "65"}
 )
+
+// Palette is one theme's chrome steps as 256-colour indices. It is data: only
+// this file and the role resolver may read the numbers. It carries the surfaces
+// the shell draws on plus the three state inks the design system adds to them.
+type Palette struct {
+	Name string
+	Dark bool
+
+	RailBG       lipgloss.Color
+	RailFG       lipgloss.Color
+	RailActiveBG lipgloss.Color
+	RailActiveFG lipgloss.Color
+
+	ColumnBG       lipgloss.Color
+	ColumnFG       lipgloss.Color
+	ColumnMuted    lipgloss.Color
+	ColumnActiveBG lipgloss.Color
+	ColumnActiveFG lipgloss.Color
+
+	PaneBG    lipgloss.Color
+	PaneFG    lipgloss.Color
+	PaneMuted lipgloss.Color
+
+	Rule lipgloss.Color
+
+	Running lipgloss.Color
+	Waiting lipgloss.Color
+	Accent  lipgloss.Color
+}
+
+// Dark is the default: neutral greys with a single accent, flat steps between
+// rail (236), column (234) and pane (232).
+var Dark = Palette{
+	Name: "dark", Dark: true,
+	RailBG: "236", RailFG: "252", RailActiveBG: "238", RailActiveFG: "255",
+	ColumnBG: "234", ColumnFG: "252", ColumnMuted: "245",
+	ColumnActiveBG: "236", ColumnActiveFG: "255",
+	PaneBG: "232", PaneFG: "252", PaneMuted: "245",
+	Rule: "238", Running: "114", Waiting: "221", Accent: "111",
+}
+
+// Light mirrors the dark set one step at a time in the other direction: rail
+// 253, column 254, pane 255.
+var Light = Palette{
+	Name: "light", Dark: false,
+	RailBG: "253", RailFG: "238", RailActiveBG: "251", RailActiveFG: "232",
+	ColumnBG: "254", ColumnFG: "238", ColumnMuted: "244",
+	ColumnActiveBG: "252", ColumnActiveFG: "232",
+	PaneBG: "255", PaneFG: "236", PaneMuted: "244",
+	Rule: "250", Running: "28", Waiting: "130", Accent: "62",
+}
+
+// resolveTheme turns a theme name into a palette. "system" reads the terminal's
+// own light/dark answer from COLORFGBG (the last field is the background index;
+// >= 7 is light) and otherwise stays on dark, which is this app's default. An
+// unknown name is dark, and never an empty palette.
+func resolveTheme(name, colorfgbg string) Palette {
+	switch strings.ToLower(strings.TrimSpace(name)) {
+	case "light":
+		return Light
+	case "system":
+		if strings.TrimSpace(colorfgbg) != "" {
+			fields := strings.Split(colorfgbg, ";")
+			if bg := strings.TrimSpace(fields[len(fields)-1]); bg != "" {
+				switch bg {
+				case "7", "8", "9", "10", "11", "12", "13", "14", "15":
+					return Light
+				}
+			}
+		}
+		return Dark
+	default:
+		return Dark
+	}
+}
 
 // Tokens resolves roles for one tier and one palette. It is created once per
 // app (or once per test) and passed down; it is a value, so copying it is free
@@ -342,10 +449,89 @@ func (t Tokens) Render(r Role, s string) string { return t.Style(r).Render(s) }
 // Emphasise paints s with the role and bold, or returns it untouched in mono.
 func (t Tokens) Emphasise(r Role, s string) string { return t.EmphasisStyle(r).Render(s) }
 
-// defaultTokens is what the existing single-column chrome paints with. It is
-// resolved once from the process environment; components that need a different
-// tier (tests, fixtures) build their own Tokens rather than mutating this.
-var defaultTokens = NewTokens(DetectTierFromEnv(), Dark)
+// Surface names a background step. A component asks for the surface it sits
+// on; the palette owns the number and mono paints none, so the terminal default
+// shows through. The chrome's steps are one apart by design (rail/column/pane),
+// which is why they are a vocabulary and not three ad-hoc backgrounds.
+type Surface int
+
+const (
+	// SurfacePane is the conversation pane: the base step.
+	SurfacePane Surface = iota
+	// SurfaceRail is the icon rail, one step up from the pane.
+	SurfaceRail
+	// SurfaceColumn is the chats column, one step up from the pane.
+	SurfaceColumn
+	// SurfaceRailActive is the selected rail row.
+	SurfaceRailActive
+	// SurfaceColumnActive is the selected chat row.
+	SurfaceColumnActive
+	// SurfaceAccent is the one accent surface: the app's title bar.
+	SurfaceAccent
+)
+
+// surfaceColour resolves a surface step. Mono and the 16-colour tier have no
+// meaningful surface steps, so both leave the terminal default in place.
+func (t Tokens) surfaceColour(s Surface) lipgloss.TerminalColor {
+	if t.tier != Tier256 && t.tier != TierTruecolor {
+		return lipgloss.NoColor{}
+	}
+	p := t.palette
+	switch s {
+	case SurfaceRail:
+		return p.RailBG
+	case SurfaceColumn:
+		return p.ColumnBG
+	case SurfaceRailActive:
+		return p.RailActiveBG
+	case SurfaceColumnActive:
+		return p.ColumnActiveBG
+	case SurfaceAccent:
+		return t.states.accentSoft
+	}
+	return p.PaneBG
+}
+
+// SurfaceStyle paints fg on the named surface. In mono it is the empty style, so
+// the same call renders plain text.
+func (t Tokens) SurfaceStyle(fg Role, bg Surface) lipgloss.Style {
+	if !t.tier.HasColour() {
+		return lipgloss.NewStyle()
+	}
+	return lipgloss.NewStyle().Foreground(t.Colour(fg)).Background(t.surfaceColour(bg))
+}
+
+// EmphasisSurfaceStyle is SurfaceStyle plus bold where the tier has weight.
+func (t Tokens) EmphasisSurfaceStyle(fg Role, bg Surface) lipgloss.Style {
+	s := t.SurfaceStyle(fg, bg)
+	if t.Bolds() {
+		s = s.Bold(true)
+	}
+	return s
+}
+
+// InputStyle is the composer's box. Its shape is chrome, not a state marker, so
+// the box stays at every tier — ASCII borders in mono, rounded elsewhere — and
+// only the border's colour follows the role.
+func (t Tokens) InputStyle() lipgloss.Style {
+	s := lipgloss.NewStyle().Border(borderFor(t.tier)).Padding(0, 1)
+	if t.tier.HasColour() {
+		s = s.BorderForeground(t.Colour(RoleAccent))
+	}
+	return s
+}
+
+// borderFor picks the box-drawing border. Mono gets pure ASCII so a dumb
+// terminal is never handed bytes it would mangle; the cell shape is identical.
+func borderFor(tier Tier) lipgloss.Border {
+	if tier == TierMono {
+		return lipgloss.Border{
+			Top: "-", Bottom: "-", Left: "|", Right: "|",
+			TopLeft: "+", TopRight: "+", BottomLeft: "+", BottomRight: "+",
+		}
+	}
+	return lipgloss.RoundedBorder()
+}
 
 // Layout thresholds.
 //
@@ -401,3 +587,13 @@ func ReducedMotion(getenv func(string) string) bool {
 
 // ReducedMotionFromEnv is ReducedMotion for this process.
 func ReducedMotionFromEnv() bool { return ReducedMotion(os.Getenv) }
+
+// ThemeName is which palette the app draws with. It is a launch choice, not a
+// capability: the tier decides what the palette can render.
+type ThemeName string
+
+const (
+	ThemeDark   ThemeName = "dark"
+	ThemeLight  ThemeName = "light"
+	ThemeSystem ThemeName = "system"
+)

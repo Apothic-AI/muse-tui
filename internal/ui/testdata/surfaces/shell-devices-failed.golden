@@ -1,5 +1,5 @@
-✦ muse · session chat-mai… · link: mock · paired: no · theme: dark
- Chats   │⌕ Search chats…               │▣ Devices
+✦ muse · quality: 256 · session chat-mai… · link: mock · paired: no · theme: dark
+ Chats   │Search chats…                 │▣ Devices
  Search  │  menu: archived (1)          │───────────────────────────────────────────────────────────
  Feed    │──────────────────────────────│This machine, the Link it holds, and the device health
  Ideas   │ MAIN CHAT                    │muse-core reports.
@@ -25,4 +25,4 @@
          │                              │╭───────────────────────────────────────────────────────╮
          │                              ││ device.health did not answer: muse-core closed the    │
          │                              ││ connection. No health numbers are shown, because none │
-≡ Menu   │                              ││ were read.                                            │
+› Menu   │                              ││ were read.                                            │

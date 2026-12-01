@@ -278,7 +278,7 @@ func TestCtrlCQuitsFromASurface(t *testing.T) {
 // The Devices panel inside the real shell frame: rail, chats column and the
 // panel in place of the conversation, with the live read it made when it opened.
 func TestGoldenDevicesInTheShell(t *testing.T) {
-	m := sized(t, fixture(t, "chat-main-1", goldenEntries()), 100, 28)
+	m := sized(t, fixture256(t, "chat-main-1", goldenEntries()), 100, 28)
 	m = withDevices(t, m, devicesSource(t, mockHealth()))
 	m, cmd := press(t, m, altKey('d'))
 	m, _ = press(t, m, cmd())
@@ -287,7 +287,7 @@ func TestGoldenDevicesInTheShell(t *testing.T) {
 
 // A failed first read: the reason, and no rows standing in for a device.
 func TestGoldenDevicesFirstReadFailure(t *testing.T) {
-	m := sized(t, fixture(t, "chat-main-1", goldenEntries()), 100, 28)
+	m := sized(t, fixture256(t, "chat-main-1", goldenEntries()), 100, 28)
 	m = withDevices(t, m, func(method string, params map[string]any) (map[string]any, error) {
 		return nil, errors.New("muse-core closed the connection")
 	})
@@ -299,7 +299,7 @@ func TestGoldenDevicesFirstReadFailure(t *testing.T) {
 // An unavailable surface in the shell: its layout and its gap sentence, with the
 // conversation intact behind it.
 func TestGoldenFeedUnavailableInTheShell(t *testing.T) {
-	m := sized(t, fixture(t, "chat-main-1", goldenEntries()), 100, 14)
+	m := sized(t, fixture256(t, "chat-main-1", goldenEntries()), 100, 14)
 	m, _ = press(t, m, altKey('f'))
 	golden(t, "shell-feed-unavailable", trimmed(m.View()))
 }

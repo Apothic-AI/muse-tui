@@ -80,8 +80,19 @@ def stream_then_answer(req_id):
         result(req_id, {"stopReason": "end_turn"})
 
 
+def version_line():
+    # The reader's handshake, docs/design/managed-core-seam.md: a candidate is a
+    # core only if its own entry point answers --version with this line and exits
+    # 0. This double is not muse-core coping with a new probe; the probe is the
+    # contract, and a double that cannot answer it is not a double of a core.
+    print("muse-core 0.1.0 protocol 1")
+    sys.exit(0)
+
+
 def main():
     pending = None
+    if "--version" in sys.argv[1:]:
+        version_line()
     for line in sys.stdin:
         try:
             msg = json.loads(line)

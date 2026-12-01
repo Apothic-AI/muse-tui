@@ -1,5 +1,5 @@
-✦ muse · session chat-mai… · link: mock · paired: no · theme: dark
- Chats   │⌕ Search chats…               │▣ Devices
+✦ muse · quality: 256 · session chat-mai… · link: mock · paired: no · theme: dark
+ Chats   │Search chats…                 │▣ Devices
  Search  │  menu: archived (1)          │───────────────────────────────────────────────────────────
  Feed    │──────────────────────────────│This machine, the Link it holds, and the device health
  Ideas   │ MAIN CHAT                    │muse-core reports.
@@ -25,4 +25,4 @@
          │                              │  temperature  not reported
          │                              │
          │                              │alt+d reads link/status and device.health again
-≡ Menu   │                              │esc back to the conversation · alt+<key> opens another
+› Menu   │                              │esc back to the conversation · alt+<key> opens another

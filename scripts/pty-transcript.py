@@ -49,12 +49,13 @@ def main():
     env = dict(os.environ)
     env.update({
         "TERM": "xterm-256color",
-        "MUSE_LINK_TRANSPORT": "mock",
-        "MUSE_TUI_STATE_DIR": state,
         "MUSE_TUI_THEME": "dark",
     })
+    # Flags, not variables: the transport and the state root are arguments now,
+    # so the transcript and a person's launch take the same path.
     proc = subprocess.Popen(
-        ["go", "run", ".", "--core", f"{sys.executable} {AGENT}"],
+        ["go", "run", ".", "--mock", "--state-dir", state,
+            "--core", f"{sys.executable} {AGENT}"],
         cwd=ROOT, env=env, stdin=slave, stdout=slave, stderr=slave,
         preexec_fn=os.setsid, close_fds=True,
     )

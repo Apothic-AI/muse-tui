@@ -65,8 +65,13 @@ type Model struct {
 	chats     chats.Index
 	saveIndex func(chats.Index) error
 	theme     ThemeName
-	palette   Palette
-	styles    shellStyles
+	// palette is the resolved theme's colours; tokens() combines it with the
+	// motion engine's tier, so one model renders the same information at every
+	// tier and no draw path reads a process global.
+	palette Palette
+	// styles is the transcript's convenience set, derived from the palette and
+	// that tier.
+	styles    uiStyles
 	layout    Layout
 	collapsed bool
 	panel     string
@@ -192,6 +197,9 @@ type Start struct {
 	SaveChats func(chats.Index) error
 	// Theme is "dark", "light" or "system"; empty means dark.
 	Theme string
+	// Tier overrides terminal detection ("mono", "16", "256", "truecolor").
+	// Empty means detect once from the environment at startup.
+	Tier string
 	// DiagWhere says where the core's stderr is kept on disk, or why it is not —
 	// one honest sentence the diagnostics views show.
 	DiagWhere string
@@ -214,24 +222,33 @@ func New(client *acp.Client, start Start) Model {
 		theme = ThemeDark
 	}
 	p := resolveTheme(string(theme), os.Getenv("COLORFGBG"))
+	tier := DetectTierFromEnv()
+	if start.Tier != "" {
+		if parsed, ok := ParseTier(start.Tier); ok {
+			tier = parsed
+		}
+	}
 	m := Model{
 		client: client, sessionID: start.SessionID, transport: start.Transport,
 		paired: start.Paired, museName: start.MuseName,
 		send:  client.Extension,
 		save:  start.Save,
 		input: ti, viewport: vp,
-		motion: NewMotion(DetectTierFromEnv(), ReducedMotionFromEnv()),
+		// The motion engine takes the tier this launch resolved, not a second
+		// environment read: an explicit --tier must reach the animation too.
+		motion: NewMotion(tier, ReducedMotionFromEnv()),
 		chats:  start.Chats, saveIndex: start.SaveChats,
-		theme: theme, palette: p, styles: stylesFor(p), layout: lay, diagWhere: start.DiagWhere,
+		theme: theme, palette: p, layout: lay, diagWhere: start.DiagWhere,
 		panel: "chats", chatStates: map[string]chatState{},
 		expanded: map[string]bool{}, artifactSeen: map[string]bool{},
 		permissionTimeout: defaultPermissionTimeout, now: time.Now,
 	}
+	m.styles = stylesForTokens(m.tokens())
 	if client != nil {
 		m.answerRequest = client.RespondPermission
 		m.cancelTurn = func() error { return client.Cancel(start.SessionID) }
 	}
-	m.messages = startLines(start)
+	m.messages = startLines(start, m.tokens(), m.glyphsFor())
 	m.surfaces = NewSurfaces(lay.Conversation, 20, m.surfaceFacts(), m.sender())
 	if client != nil {
 		// The core's diagnostics live in the ACP client's bounded ring; the
@@ -248,21 +265,28 @@ func New(client *acp.Client, start Start) Model {
 // startLines builds the transcript a launch opens with: what was connected,
 // any honest note about the session it could not restore, and — once — the
 // restored history under a marker that names its chat.
-func startLines(start Start) []string {
+func startLines(start Start, t Tokens, g Glyphs) []string {
+	ell := g.Text(GlyphEllipsis)
+	// The dash between the session and the sentence is typography, not a marker:
+	// the words are identical either way, and mono may not draw an em dash.
+	dash := "—"
+	if g.ASCII() {
+		dash = "-"
+	}
 	var lines []string
 	if start.Resumed {
-		lines = append(lines, muted.Render(
-			"Connected to muse-core over ACP. Session "+shortID(start.SessionID)+"… — resumed from an earlier run."))
-		lines = append(lines, restoredMarker(start.SessionID, len(start.History)))
-		lines = append(lines, restoredLines(start.History)...)
+		lines = append(lines, t.Render(RoleInkDim,
+			"Connected to muse-core over ACP. Session "+shortID(start.SessionID)+ell+" "+dash+" resumed from an earlier run."))
+		lines = append(lines, restoredMarker(start.SessionID, len(start.History), t, g))
+		lines = append(lines, restoredLines(start.History, t, g)...)
 	} else {
-		lines = append(lines, muted.Render(
-			"Connected to muse-core over ACP. Session "+shortID(start.SessionID)+"… — a fresh Muse side chat."))
+		lines = append(lines, t.Render(RoleInkDim,
+			"Connected to muse-core over ACP. Session "+shortID(start.SessionID)+ell+" "+dash+" a fresh Muse side chat."))
 		for _, note := range start.Notes {
-			lines = append(lines, warnStyle.Render("! "+note))
+			lines = append(lines, t.EmphasisStyle(RoleWarn).Render(g.Text(GlyphAttention)+" "+note))
 		}
 	}
-	lines = append(lines, muted.Render("Type a message, or /help for Muse commands."))
+	lines = append(lines, t.Render(RoleInkDim, "Type a message, or /help for Muse commands."))
 	return lines
 }
 
@@ -272,20 +296,21 @@ func startLines(start Start) []string {
 // side chat has none for a relaunched client to read. It is two short lines
 // rather than one long one so nothing that matters is clipped on a normal
 // terminal.
-func restoredMarker(sessionID string, restored int) string {
+func restoredMarker(sessionID string, restored int, t Tokens, g Glyphs) string {
+	sep, ell := g.Text(GlyphSep), g.Text(GlyphEllipsis)
 	if restored == 0 {
-		return muted.Render("↺ resumed session "+shortID(sessionID)+"… · no earlier events were replayed") + "\n" +
-			muted.Render("  nothing was said in it yet · mock Link only — a live Muse has no backlog")
+		return t.Render(RoleInkDim, g.Text(GlyphRestored)+" resumed session "+shortID(sessionID)+ell+sep+" no earlier events were replayed") + "\n" +
+			t.Render(RoleInkDim, "  nothing was said in it yet"+sep+" mock Link only - a live Muse has no backlog")
 	}
-	return muted.Render(fmt.Sprintf("↺ restored history · session %s… · %d event(s) from an earlier run",
-		shortID(sessionID), restored)) + "\n" +
-		muted.Render("  replayed, not received now · mock Link only — a live Muse has no backlog")
+	return t.Render(RoleInkDim, fmt.Sprintf("%s restored history%s session %s%s%s %d event(s) from an earlier run",
+		g.Text(GlyphRestored), sep, shortID(sessionID), ell, sep, restored)) + "\n" +
+		t.Render(RoleInkDim, "  replayed, not received now"+sep+" mock Link only - a live Muse has no backlog")
 }
 
 // restoredLines renders replayed history in arrival order. These updates are
 // complete events from a previous run, so they go straight into the transcript
 // and never through the streaming buffer — nothing here is still arriving.
-func restoredLines(history []acp.Update) []string {
+func restoredLines(history []acp.Update, t Tokens, g Glyphs) []string {
 	lines := make([]string, 0, len(history))
 	for _, u := range history {
 		if u.Text == "" {
@@ -293,11 +318,11 @@ func restoredLines(history []acp.Update) []string {
 		}
 		switch u.Kind {
 		case "user_message_chunk":
-			lines = append(lines, userStyle.Render("you")+"  "+u.Text)
+			lines = append(lines, t.EmphasisStyle(RoleInk).Render("you")+"  "+u.Text)
 		case "agent_message_chunk":
-			lines = append(lines, assistantStyle.Render("Muse")+"  "+u.Text)
+			lines = append(lines, t.EmphasisStyle(RoleAccent).Render("Muse")+"  "+u.Text)
 		default:
-			lines = append(lines, muted.Render(u.Text))
+			lines = append(lines, t.Render(RoleInkDim, u.Text))
 		}
 	}
 	return lines
@@ -400,7 +425,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.input.SetValue("")
 				m.input.Placeholder = inputHint
 				if text != "" {
-					m.messages = append(m.messages, muted.Render("› "+text))
+					m.messages = append(m.messages, m.dim(m.glyphsFor().Text(GlyphMenu)+" "+text))
 				}
 				m.render()
 				return m, confirmWriteCmd(m.sender(), *plan, text)
@@ -420,7 +445,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if strings.HasPrefix(text, "/") {
 				return m, m.runSlash(text)
 			}
-			m.messages = append(m.messages, userStyle.Render("you")+"  "+text)
+			m.messages = append(m.messages, m.userSay(text))
 			m.working = true
 			m.motion = m.motion.With(SignalPulse, SignalClock)
 			m.turnStart = m.nowFunc()
@@ -442,7 +467,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case "agent_thought_chunk":
 			// Show thoughts dimmed, inline.
 			if u.Text != "" {
-				m.pending += muted.Render(u.Text)
+				m.pending += m.dim(u.Text)
 			}
 		case "tool_call", "tool_call_update":
 			m.applyToolUpdate(u.Tool)
@@ -493,14 +518,14 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case promptDoneMsg:
 		m.turnStopReason = msg.stopReason
 		if m.pending != "" {
-			m.messages = append(m.messages, assistantStyle.Render("Muse")+"  "+m.pending)
+			m.messages = append(m.messages, m.museSay(m.pending))
 			m.pending = ""
 		}
 		m.working = false
 		m.step = ""
 		m.stepIndex, m.stepTotal = 0, 0
 		if msg.stopReason == "cancelled" {
-			m.messages = append(m.messages, muted.Render("■ stopped — stopReason: cancelled"))
+			m.messages = append(m.messages, m.dim(m.glyphsFor().Text(GlyphStop)+" stopped - stopReason: cancelled"))
 		}
 		m.noteDropped()
 		m.input.Placeholder = inputHint
@@ -511,8 +536,8 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if len(m.queued) > 0 && msg.stopReason != "cancelled" {
 			next := m.queued[0]
 			m.queued = m.queued[1:]
-			m.messages = append(m.messages, muted.Render("sending queued message — next turn"))
-			m.messages = append(m.messages, userStyle.Render("you")+"  "+next)
+			m.messages = append(m.messages, m.dim("sending queued message - next turn"))
+			m.messages = append(m.messages, m.userSay(next))
 			m.working = true
 			m.motion = m.motion.With(SignalPulse, SignalClock)
 			m.turnStart = m.nowFunc()
@@ -521,8 +546,8 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.render()
 			return m, tea.Batch(m.sendPromptCmd(next), m.tickCmd())
 		} else if len(m.queued) > 0 {
-			m.messages = append(m.messages, muted.Render(fmt.Sprintf(
-				"queued message held after stop (%d) — press enter on an empty box to send it", len(m.queued))))
+			m.messages = append(m.messages, m.dim(fmt.Sprintf(
+				"queued message held after stop (%d) - press enter on an empty box to send it", len(m.queued))))
 		}
 		m.render()
 		return m, nil
@@ -540,29 +565,29 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			entry.Main = true
 		}
 		if err := m.chats.Record(entry); err != nil {
-			m.messages = append(m.messages, warnStyle.Render("! the new chat could not be added to the chat list: "+err.Error()))
+			m.messages = append(m.messages, m.styles.warn.Render(m.glyphsFor().Text(GlyphAttention)+" the new chat could not be added to the chat list: "+err.Error()))
 		} else {
 			m.persistChats()
 		}
-		m.messages = append(m.messages, muted.Render("New session "+shortID(msg.sessionID)+"… — a fresh Muse side chat."))
+		m.messages = append(m.messages, m.dim("New session "+shortID(msg.sessionID)+m.ell()+" - a fresh Muse side chat."))
 		if m.save != nil {
 			if err := m.save(msg.sessionID); err != nil {
-				m.messages = append(m.messages, warnStyle.Render(fmt.Sprintf(
-					"! session %s… was minted but its id could not be recorded (%v) — the next launch will start fresh",
-					shortID(msg.sessionID), err)))
+				m.messages = append(m.messages, m.styles.warn.Render(fmt.Sprintf(
+					"%s session %s%s was minted but its id could not be recorded (%v) - the next launch will start fresh",
+					m.glyphsFor().Text(GlyphAttention), shortID(msg.sessionID), m.ell(), err)))
 			} else {
-				m.messages = append(m.messages, muted.Render("this session is recorded — relaunching resumes this chat"))
+				m.messages = append(m.messages, m.dim("this session is recorded - relaunching resumes this chat"))
 			}
 		}
 		m.render()
 		return m, nil
 	case extResultMsg:
-		label := toolStyle.Render(msg.title)
+		label := m.styles.tool.Render(msg.title)
 		switch {
 		case msg.failed:
-			label = failureStyle.Render("✗ " + msg.title)
+			label = m.styles.failure.Render(m.glyphsFor().Text(GlyphFailed) + " " + msg.title)
 		case msg.warn:
-			label = warnStyle.Render("! " + msg.title)
+			label = m.styles.warn.Render(m.glyphsFor().Text(GlyphAttention) + " " + msg.title)
 		}
 		m.messages = append(m.messages, label+"  "+msg.body)
 		m.render()
@@ -570,8 +595,8 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case writeConfirmMsg:
 		plan := msg.plan
 		m.pendingWrite = &plan
-		m.input.Placeholder = "type yes to overwrite · anything else cancels"
-		m.messages = append(m.messages, warnStyle.Render("! file.write needs confirmation")+"  "+overwriteQuestion(plan))
+		m.input.Placeholder = "type yes to overwrite - anything else cancels"
+		m.messages = append(m.messages, m.styles.warn.Render(m.glyphsFor().Text(GlyphAttention)+" file.write needs confirmation")+"  "+overwriteQuestion(plan))
 		m.render()
 		return m, nil
 	case devicesMsg:
@@ -582,7 +607,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 	case statusMsg:
-		m.messages = append(m.messages, muted.Render(msg.text))
+		m.messages = append(m.messages, m.dim(msg.text))
 		m.render()
 		return m, nil
 	case errMsg:
@@ -1262,8 +1287,8 @@ func (m *Model) noteDropped() {
 		return
 	}
 	if n := m.client.Dropped(); n > m.droppedSeen {
-		m.messages = append(m.messages, errStyle.Render(fmt.Sprintf(
-			"⚠ %d update chunk(s) were dropped — this transcript is incomplete", n-m.droppedSeen)))
+		m.messages = append(m.messages, m.styles.err.Render(fmt.Sprintf(
+			"%s %d update chunk(s) were dropped - this transcript is incomplete", m.glyphsFor().Text(GlyphAttention), n-m.droppedSeen)))
 		m.droppedSeen = n
 	}
 }

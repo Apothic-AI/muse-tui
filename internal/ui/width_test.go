@@ -33,7 +33,7 @@ func longToken() string {
 // replyModel is a shell holding one long message.
 func replyModel(t *testing.T, body string) Model {
 	t.Helper()
-	m := fixture(t, "chat-1", []chats.Entry{
+	m := fixture256(t, "chat-1", []chats.Entry{
 		{ID: "chat-1", Title: "Width", Created: at(1), Updated: at(2), Main: true},
 	})
 	m.messages = append(m.messages, userStyle.Render("you")+"  "+body)

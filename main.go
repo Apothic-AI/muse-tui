@@ -6,12 +6,11 @@
 package main
 
 import (
+	"errors"
 	"flag"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -21,17 +20,43 @@ import (
 	"github.com/Apothic-AI/muse-tui/internal/acp"
 	"github.com/Apothic-AI/muse-tui/internal/chats"
 	"github.com/Apothic-AI/muse-tui/internal/diagnostics"
+	"github.com/Apothic-AI/muse-tui/internal/lifecycle"
 	"github.com/Apothic-AI/muse-tui/internal/session"
 	"github.com/Apothic-AI/muse-tui/internal/ui"
 )
 
+// Version and coreProtocol are this app's half of the version contract:
+// --version prints "muse-tui <version> protocol <int>" on one line, the same
+// shape muse-core prints, so a bug report can carry both.
+const (
+	Version      = "0.1.0"
+	coreProtocol = 1
+)
+
 func main() {
-	core := flag.String("core", "", "path to muse-core (default: ../muse-core/run.sh if present, else muse-core on PATH)")
+	core := flag.String("core", "", "explicit muse-core to spawn (default: the app's own copy; may be a command with arguments)")
 	headless := flag.Bool("headless", false, "run one prompt and print the transcript, no TUI")
 	prompt := flag.String("prompt", "hello Muse", "prompt for --headless")
 	mock := flag.Bool("mock", false, "use the mock Link transport (no gadget, no pairing, no Muse)")
+	real := flag.Bool("real", false, "use the real Link transport (needs a paired gadget)")
 	stateDir := flag.String("state-dir", "", "app state root (default: the resolved muse-for-linux XDG state root)")
+	tier := flag.String("tier", "", "colour tier: mono, 16, 256 or truecolor (default: detect)")
+	sdkSrc := flag.String("sdk-src", "", "developer override: the musegadget source tree the core should use")
+	endpoint := flag.String("endpoint", "", "developer override: the musegadget service socket")
+	showVersion := flag.Bool("version", false, "print name, version and protocol, then exit")
 	flag.Parse()
+
+	if *showVersion {
+		fmt.Printf("muse-tui %s protocol %d\n", Version, coreProtocol)
+		return
+	}
+	if *mock && *real {
+		fatal(errors.New("--mock and --real contradict each other; pass one"))
+	}
+	wantTransport := "real"
+	if *mock {
+		wantTransport = "mock"
+	}
 
 	// The app resolves its own roots and creates them 0700 before anything else,
 	// so no part of the launch guesses where state lives and the core is told
@@ -45,8 +70,28 @@ func main() {
 		fatal(err)
 	}
 
-	argv, err := coreArgv(*core)
+	// The core is resolved, validated and told how to run by argument. The
+	// child gets an allowlisted environment, never this process's own: the
+	// variables that used to select the transport and the state root are gone,
+	// and nothing here can inherit one by accident.
+	override := *core
+	if override == "" {
+		if fromConfig, err := lifecycle.ConfigCorePath(filepath.Join(roots.Config, "config.toml")); err == nil {
+			override = fromConfig
+		} else {
+			fatal(err)
+		}
+	}
+	resolved, err := lifecycle.Resolve(lifecycle.Options{
+		Override:         override,
+		ExeDir:           exeDir(),
+		DataRoot:         roots.Data,
+		Home:             roots.Home,
+		RequiredProtocol: coreProtocol,
+	})
 	if err != nil {
+		// A sentence naming what was tried and what to do about it — never a
+		// dead child behind an empty screen.
 		fatal(err)
 	}
 
@@ -67,9 +112,17 @@ func main() {
 	if diagLog != nil {
 		spawnOpts = append(spawnOpts, acp.WithDiagnostics(diagLog))
 	}
-	client, err := acp.Spawn(argv, coreEnv(os.Environ(), roots, *mock), spawnOpts...)
+	spawn := lifecycle.Spawn{
+		Transport: wantTransport,
+		StateDir:  roots.MockState(),
+		SDKSource: *sdkSrc,
+		Endpoint:  *endpoint,
+	}
+	// argv and environment come from the lifecycle reader: flags, never inherited
+	// variables. The on-disk diagnostics log is the one thing .41/.72 added.
+	client, err := acp.Spawn(resolved.Argv(spawn), lifecycle.ChildEnv(roots.Home, os.Environ()), spawnOpts...)
 	if err != nil {
-		fatal(err)
+		fatal(fmt.Errorf("could not start %s (%s): %w", resolved.Path, resolved.Source, err))
 	}
 	defer client.Close()
 
@@ -147,6 +200,7 @@ func main() {
 		Chats:     index,
 		SaveChats: chatStore.Save,
 		Theme:     os.Getenv("MUSE_TUI_THEME"),
+		Tier:      *tier,
 		DiagWhere: diagWhere,
 	}), tea.WithAltScreen())
 	if _, err := p.Run(); err != nil {
@@ -154,50 +208,17 @@ func main() {
 	}
 }
 
-// coreEnv composes the environment the core child is spawned with.
-//
-// The child is never handed an environment it cannot start in: HOME is passed
-// even when this process has none, because muse-core's launcher uses it to find
-// its venv; PATH falls back to the OS default when empty, because the launcher
-// calls python3; and the state root this process resolved is passed explicitly,
-// so the child's mock chat store lands under it rather than being re-derived
-// from an environment that may disagree.
-//
-// Keys in the map override an inherited variable of the same name; everything
-// else is preserved for now. The strict allowlist (nothing but HOME, PATH,
-// TMPDIR, LANG/LC_* and HERDR_*) is swarm-erj.25's work, not this bead's.
-func coreEnv(base []string, roots session.Roots, mock bool) []string {
-	set := map[string]string{"HOME": roots.Home}
-	if os.Getenv("PATH") == "" {
-		set["PATH"] = "/usr/bin:/bin"
+// exeDir is the directory this app's own binary lives in. A packaged app may
+// ship a core beside it, which is the bundled tier of the resolution chain.
+func exeDir() string {
+	here, err := os.Executable()
+	if err != nil {
+		return ""
 	}
-	if mock {
-		// The transport is chosen by the flag, so a mock run is mock because it
-		// was asked for, not because a variable happened to be unset.
-		set["MUSE_LINK_TRANSPORT"] = "mock"
-		set["MUSE_MOCK_STATE_DIR"] = roots.MockState()
+	if resolved, err := filepath.EvalSymlinks(here); err == nil {
+		here = resolved
 	}
-
-	out := make([]string, 0, len(base)+len(set))
-	for _, kv := range base {
-		key, _, ok := strings.Cut(kv, "=")
-		if !ok {
-			continue
-		}
-		if _, overridden := set[key]; overridden {
-			continue
-		}
-		out = append(out, kv)
-	}
-	keys := make([]string, 0, len(set))
-	for k := range set {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	for _, k := range keys {
-		out = append(out, k+"="+set[k])
-	}
-	return out
+	return filepath.Dir(here)
 }
 
 // hasMainChat reports whether the index already has a chat pinned as main.
@@ -257,33 +278,6 @@ func runHeadless(client *acp.Client, sessionID, prompt string) error {
 func healthLine(health map[string]any) string {
 	host, _ := ui.DeviceField(health, "hostname")
 	return fmt.Sprintf("device.health hostname: %v", host)
-}
-
-// coreArgv resolves how to launch muse-core.
-func coreArgv(flagValue string) ([]string, error) {
-	if flagValue != "" {
-		return splitCmd(flagValue), nil
-	}
-	here, _ := os.Executable()
-	candidates := []string{
-		filepath.Join(filepath.Dir(here), "..", "muse-core", "run.sh"),
-		"../muse-core/run.sh",
-		"muse-core/run.sh",
-	}
-	for _, c := range candidates {
-		if _, err := os.Stat(c); err == nil {
-			abs, _ := filepath.Abs(c)
-			return []string{abs}, nil
-		}
-	}
-	if path, err := exec.LookPath("muse-core"); err == nil {
-		return []string{path}, nil
-	}
-	return nil, fmt.Errorf("cannot find muse-core: pass --core <path to muse-core/run.sh>")
-}
-
-func splitCmd(s string) []string {
-	return strings.Fields(s)
 }
 
 // parseTransport pulls the Muse transport out of initialize's _meta.
