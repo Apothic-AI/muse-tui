@@ -334,8 +334,8 @@ func (m Model) runSlash(text string) tea.Cmd {
 		if len(args) == 0 {
 			return func() tea.Msg { return errMsg{fmt.Errorf("usage: /run <shell command>")} }
 		}
-		return m.ext("_ai.apothic/muse/device/system_run",
-			map[string]any{"command": strings.Join(args, " ")}, "system.run")
+		return m.extRender("_ai.apothic/muse/device/system_run",
+			map[string]any{"command": strings.Join(args, " ")}, "system.run", runRender)
 	case "read":
 		return m.runReadCmd(args)
 	case "write":
@@ -483,30 +483,36 @@ func readParams(args []string) (map[string]any, error) {
 // with the paging hint.
 func readRender(out map[string]any) (string, error) {
 	header := make([]string, 0, 7)
-	if path, ok := out["path"].(string); ok && path != "" {
+	if path := deviceString(out, "path"); path != "" {
 		header = append(header, path)
 	}
-	if size, ok := number(out["size"]); ok {
+	if size, ok := deviceNumber(out, "size"); ok {
 		header = append(header, "size "+humanBytes(size))
 	}
-	if offset, ok := number(out["offset"]); ok {
+	if offset, ok := deviceNumber(out, "offset"); ok {
 		header = append(header, fmt.Sprintf("offset %d", offset))
 	}
-	if next, ok := number(out["next_offset"]); ok {
+	if next, ok := deviceNumber(out, "next_offset"); ok {
 		header = append(header, fmt.Sprintf("next %d", next))
 	}
-	if eof, ok := out["eof"].(bool); ok {
+	eof, hasEOF := deviceBool(out, "eof")
+	if hasEOF {
 		header = append(header, fmt.Sprintf("eof %t", eof))
 	}
-	if more, ok := out["has_more"].(bool); ok {
+	if more, ok := deviceBool(out, "has_more"); ok {
 		header = append(header, fmt.Sprintf("has_more %t", more))
+	} else if hasEOF {
+		// has_more is the compatibility spelling of !eof and lives only in the
+		// flat layer; derive it so a payload-only reply reads the same.
+		header = append(header, fmt.Sprintf("has_more %t", !eof))
 	}
-	if sha, ok := out["sha256"].(string); ok && sha != "" {
+	if sha := deviceString(out, "sha256"); sha != "" {
 		header = append(header, "sha256 "+sha)
 	}
 
-	encoded, ok := out["data_b64"].(string)
-	if !ok {
+	raw, present := deviceField(out, "data_b64")
+	encoded, isString := raw.(string)
+	if !present || !isString {
 		return "", fmt.Errorf("read: reply carried no data_b64")
 	}
 	data, err := base64.StdEncoding.DecodeString(encoded)
@@ -619,15 +625,15 @@ func writeCmd(send sendFunc, plan writePlan) tea.Cmd {
 // muse-core published, and the sha256 it verified. A digest that does not match
 // the payload is an error, never a success line.
 func writeBody(out map[string]any, plan writePlan) (string, error) {
-	path, _ := out["path"].(string)
+	path := deviceString(out, "path")
 	if path == "" {
 		path = plan.path
 	}
-	size, ok := number(out["size"])
+	size, ok := deviceNumber(out, "size")
 	if !ok {
 		size = len(plan.text)
 	}
-	sha, _ := out["sha256"].(string)
+	sha := deviceString(out, "sha256")
 	line := fmt.Sprintf("wrote %s to %s", humanBytes(size), path)
 	if sha == "" {
 		return line + " — the reply carried no sha256, so the contents could not be verified", nil
@@ -640,6 +646,74 @@ func writeBody(out map[string]any, plan writePlan) (string, error) {
 	// The digest gets its own line: 64 hex characters on the end of a long
 	// path would be clipped by the viewport width.
 	return line + "\nsha256 " + sha, nil
+}
+
+// runRender renders a system.run reply: the exit status, then stdout, with
+// stderr marked and the payload's timeout/truncation flags stated. Like the
+// other device.* renderers it never prints raw JSON.
+func runRender(out map[string]any) (string, error) {
+	head := "exit status "
+	if code, ok := deviceNumber(out, "exit_code"); ok {
+		head += strconv.Itoa(code)
+	} else {
+		head += "unknown"
+	}
+
+	lines := []string{head}
+	lines = append(lines, cliLines(deviceString(out, "stdout"), "  ")...)
+	lines = append(lines, cliLines(deviceString(out, "stderr"), "  ! ")...)
+	if timedOut, ok := deviceBool(out, "timed_out"); ok && timedOut {
+		lines = append(lines, "  ! timed out")
+	}
+	if truncated, ok := deviceBool(out, "truncated"); ok && truncated {
+		lines = append(lines, "  ! output truncated")
+	}
+	if len(lines) == 1 {
+		lines = append(lines, "  (no output)")
+	}
+	return strings.Join(lines, "\n"), nil
+}
+
+// deviceField resolves one field from a device.* reply. muse-core answers every
+// device.* call in one normalised envelope — {"ok", "method", "payload",
+// "error"} — and the payload is where a command's own fields live. The flat
+// top-level copies are the compatibility layer muse-core still emits for older
+// clients (bead swarm-q9v removes them): they are read only when the reply
+// carries no payload at all, so a payload that deliberately omits a field is
+// never silently filled from the deprecated layer.
+func deviceField(out map[string]any, key string) (any, bool) {
+	if payload, ok := out["payload"].(map[string]any); ok {
+		v, present := payload[key]
+		return v, present
+	}
+	v, present := out[key]
+	return v, present
+}
+
+// deviceString reads a field as a string: "" when it is absent or not a string.
+func deviceString(out map[string]any, key string) string {
+	v, _ := deviceField(out, key)
+	s, _ := v.(string)
+	return s
+}
+
+// deviceNumber reads a field as an int, for JSON numbers and Go ints.
+func deviceNumber(out map[string]any, key string) (int, bool) {
+	v, ok := deviceField(out, key)
+	if !ok {
+		return 0, false
+	}
+	return number(v)
+}
+
+// deviceBool reads a field as a bool.
+func deviceBool(out map[string]any, key string) (bool, bool) {
+	v, ok := deviceField(out, key)
+	if !ok {
+		return false, false
+	}
+	b, ok := v.(bool)
+	return b, ok
 }
 
 // isText reports whether a chunk is safe to print as UTF-8 text.
@@ -744,15 +818,15 @@ func failureOf(out map[string]any) (bool, string) {
 func cliRender(label string) renderFunc {
 	return func(out map[string]any) (string, error) {
 		head := label + " · exit status "
-		if code, ok := number(out["exit_code"]); ok {
+		if code, ok := deviceNumber(out, "exit_code"); ok {
 			head += strconv.Itoa(code)
 		} else {
 			head += "unknown"
 		}
 
 		lines := []string{head}
-		lines = append(lines, cliLines(out["stdout"], "  ")...)
-		lines = append(lines, cliLines(out["stderr"], "  ! ")...)
+		lines = append(lines, cliLines(deviceString(out, "stdout"), "  ")...)
+		lines = append(lines, cliLines(deviceString(out, "stderr"), "  ! ")...)
 		if len(lines) == 1 {
 			lines = append(lines, "  (no output)")
 		}
