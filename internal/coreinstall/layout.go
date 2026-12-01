@@ -35,6 +35,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 )
 
@@ -274,4 +275,81 @@ func writeLink(link, id string) error {
 		return fmt.Errorf("cannot publish %s: %w", link, err)
 	}
 	return nil
+}
+
+// newestUnreferenced returns the highest installed version id that is not in
+// kept, or "" when every installed version is kept. It is the third version the
+// seam's retention rule names: after a rollback the replaced version is
+// unreferenced, and it is the one an operator compares with or returns to.
+func newestUnreferenced(versions []string, kept map[string]bool) string {
+	newest := ""
+	for _, id := range versions {
+		if kept[id] {
+			continue
+		}
+		if newest == "" || newerVersion(id, newest) {
+			newest = id
+		}
+	}
+	return newest
+}
+
+// newerVersion reports whether a names a newer version than b.
+func newerVersion(a, b string) bool {
+	cmp, ok := compareVersions(versionPart(a), versionPart(b))
+	if !ok {
+		return versionPart(a) > versionPart(b)
+	}
+	return cmp > 0
+}
+
+// versionPart strips the -<sha8> suffix the layout appends.
+func versionPart(id string) string {
+	if strings.HasSuffix(id, "-") || len(id) < 9 {
+		return id
+	}
+	tail := id[len(id)-8:]
+	if !isHex8(tail) || id[len(id)-9] != '-' {
+		return id
+	}
+	return id[:len(id)-9]
+}
+
+func isHex8(s string) bool {
+	for _, c := range s {
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return false
+		}
+	}
+	return len(s) == 8
+}
+
+// compareVersions compares dotted numeric versions (0.9.0 < 0.10.0). ok is
+// false when either side is not numeric-dotted, and the caller falls back to
+// text order.
+func compareVersions(a, b string) (int, bool) {
+	as, bs := strings.Split(a, "."), strings.Split(b, ".")
+	for i := 0; i < len(as) || i < len(bs); i++ {
+		an, bn := 0, 0
+		var err error
+		if i < len(as) {
+			an, err = strconv.Atoi(as[i])
+			if err != nil {
+				return 0, false
+			}
+		}
+		if i < len(bs) {
+			bn, err = strconv.Atoi(bs[i])
+			if err != nil {
+				return 0, false
+			}
+		}
+		if an != bn {
+			if an < bn {
+				return -1, true
+			}
+			return 1, true
+		}
+	}
+	return 0, true
 }

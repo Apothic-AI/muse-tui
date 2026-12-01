@@ -15,17 +15,19 @@ import (
 // deleted from under itself.
 const StagingMaxAge = time.Hour
 
-// RetentionVersions is how many versions this writer keeps: the one running and
-// the one to go back to. docs/design/managed-core-seam.md leaves the number to
-// the writer and asks for it to be stated; RetentionSentence is that statement,
-// so the UI shows the same words the collector enforces.
-const RetentionVersions = 2
+// RetentionVersions is how many versions this writer keeps a hand on: the one
+// running, the one to go back to, and the newest other one.
+// docs/design/managed-core-seam.md leaves the number to the writer and asks for
+// it to be stated; RetentionSentence is that statement, so the UI shows the same
+// words the collector enforces.
+const RetentionVersions = 3
 
 // RetentionSentence is the retention policy in words, for the writer's UI.
 func RetentionSentence() string {
-	return "Keeps two versions of muse-core: the one running (current) and the " +
-		"one to go back to (previous). Older versions are removed after a " +
-		"successful launch."
+	return "Keeps three versions of muse-core: the one running (current), the " +
+		"one to go back to (previous), and the newest other version - after a " +
+		"rollback, the one it replaced, so you can compare or return by hand. " +
+		"Anything older is removed after a successful launch."
 }
 
 // Status is a read-only summary of the layout, for /doctor and corectl.
@@ -57,10 +59,15 @@ func (l Layout) Status() Status {
 
 // Collect is garbage collection for installed versions.
 //
-// It removes every version directory that neither `current` nor `previous`
-// resolves to and that is not named in keep. It never removes a version either
-// link points at - that is the invariant, and the test for it removes a
-// dangling `previous` target and checks `current` survives.
+// It keeps three of them: whatever `current` resolves to, whatever `previous`
+// resolves to, and the newest unreferenced version (see docs/design/
+// managed-core-seam.md). The last clause is what makes a rollback safe to run
+// GC after - a rollback is one motion, so the version it replaced is named by
+// neither link, and without the clause GC's first pass would be the moment it
+// disappeared. Everything else is removed.
+//
+// It never removes a version either link points at, even when that version is
+// the oldest one on disk.
 //
 // Ids in keep are for a caller that knows about another reference (the
 // provisioning journal, swarm-erj.47, records the version it installed).
@@ -82,6 +89,12 @@ func Collect(l Layout, keep ...string) ([]string, error) {
 	versions, err := l.Versions()
 	if err != nil {
 		return nil, err
+	}
+	// Retain the newest unreferenced version. It is the one an operator compares
+	// with or returns to after a rollback, and the rollback itself leaves it
+	// referenced by neither link.
+	if newest := newestUnreferenced(versions, kept); newest != "" {
+		kept[newest] = true
 	}
 	removed := make([]string, 0, len(versions))
 	for _, id := range versions {
