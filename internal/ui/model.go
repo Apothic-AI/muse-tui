@@ -227,6 +227,14 @@ func New(client *acp.Client, start Start) Model {
 	}
 	m.messages = startLines(start)
 	m.surfaces = NewSurfaces(lay.Conversation, 20, m.surfaceFacts(), m.sender())
+	if client != nil {
+		// The core's diagnostics live in the ACP client's bounded ring; the
+		// Settings panel reads them on demand rather than being handed a copy
+		// that would go stale.
+		m.surfaces.SetDiagnostics(func() ([]string, string) {
+			return client.StderrTail(6), client.StderrNote()
+		})
+	}
 	return m
 }
 
@@ -301,7 +309,10 @@ func (m Model) waitUpdate() tea.Msg {
 	}
 	u, ok := <-m.client.Updates()
 	if !ok {
-		return nil
+		// The core's stdout ended. The pump is not re-armed: the protocol channel
+		// is gone, and the error carries the child's own last words rather than
+		// pretending the conversation simply stopped.
+		return errMsg{err: m.client.ExitError()}
 	}
 	return updateMsg{u: u}
 }
@@ -561,6 +572,10 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 	case errMsg:
 		m.err = msg.err.Error()
+		// The transcript keeps it: a status line is one row and clips, while a
+		// wrapped cause sentence in the scrollback is what makes a failure
+		// diagnosable. The label keeps it from reading as something Muse said.
+		m.messages = append(m.messages, failureStyle.Render("✗ error: "+m.err))
 		m.working = false
 		m.motion = m.motion.Settled()
 		m.render()
@@ -622,6 +637,7 @@ func (m Model) runSlash(text string) tea.Cmd {
 /info             device.info — musegadget identity and pairing state
 /doctor           device.doctor — setup checks and troubleshooting
 /history          newest events for this chat (≤ 50)
+/logs             the core's own stderr tail — diagnostics, not Muse
 /run <cmd>        system.run — run a shell command here
 /read <p> [off] [lim] file.read — page a file in ≤64 KiB chunks, decoded
 /write <p> <txt>  file.write — asks before replacing an existing file, then shows sha256
@@ -641,6 +657,13 @@ func (m Model) runSlash(text string) tea.Cmd {
 		return m.extRender(deviceInfoMethod, nil, "info", cliRender("info"))
 	case "doctor":
 		return m.extRender(deviceDoctorMethod, nil, "doctor", cliRender("doctor"))
+	case "logs":
+		return func() tea.Msg {
+			return extResultMsg{
+				title: "core stderr · diagnostics, not Muse",
+				body:  m.stderrReport(),
+			}
+		}
 	case "history":
 		return m.ext("_ai.apothic/muse/link/history",
 			map[string]any{"session_id": m.sessionID}, "history")

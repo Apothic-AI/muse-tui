@@ -269,6 +269,11 @@ type Surfaces struct {
 	// shell sets it when it owns themes; this package never claims a control it
 	// does not have.
 	themeNote string
+
+	// diagnostics reads the core's captured stderr for the Settings panel. It is
+	// a function so the panel shows the buffer as it is now; nil means no core is
+	// attached, which the panel states.
+	diagnostics func() ([]string, string)
 }
 
 const (
@@ -313,6 +318,11 @@ func (s *Surfaces) SetThemeNote(note string) { s.themeNote = note }
 // SetFacts records the session's current connection facts, so Settings and
 // Devices state this launch rather than the one the host was built with.
 func (s *Surfaces) SetFacts(f SessionFacts) { s.facts = f }
+
+// SetDiagnostics gives the Settings panel a reader for the core's captured
+// stderr. The lines are shown under an explicit diagnostics heading, never as
+// part of the conversation.
+func (s *Surfaces) SetDiagnostics(read func() ([]string, string)) { s.diagnostics = read }
 
 // Current is the open surface. SurfaceChats means the shell draws the
 // conversation and Surfaces.View returns nothing.
@@ -814,6 +824,8 @@ func (s *Surfaces) settingsLines(sf surface) []panelLine {
 	lines = append(lines, panelLine{text: "", style: muted})
 	lines = append(lines, panelLine{text: "Appearance", style: sectionStyle})
 	lines = append(lines, fieldLine("theme", s.themeNote))
+
+	lines = append(lines, diagnosticsLines(s.diagnostics)...)
 
 	lines = append(lines, panelLine{text: "", style: muted})
 	lines = append(lines, panelLine{text: "Keys", style: sectionStyle})

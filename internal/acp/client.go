@@ -136,6 +136,8 @@ type updateQueue struct {
 	ch      chan Update
 	done    <-chan struct{}
 	dropped atomic.Uint64
+	closed  atomic.Bool
+	finish  sync.Once
 }
 
 func newUpdateQueue(size int, done <-chan struct{}) *updateQueue {
@@ -145,6 +147,10 @@ func newUpdateQueue(size int, done <-chan struct{}) *updateQueue {
 // push delivers u, blocking for the consumer. It reports false when the client
 // closed before the update could be delivered, counting that update.
 func (q *updateQueue) push(u Update) bool {
+	if q.closed.Load() {
+		q.dropped.Add(1)
+		return false
+	}
 	select {
 	case q.ch <- u:
 		return true
@@ -152,6 +158,16 @@ func (q *updateQueue) push(u Update) bool {
 		q.dropped.Add(1)
 		return false
 	}
+}
+
+// end closes the delivery channel once the agent's stdout is gone, so a consumer
+// waiting for the next update learns the session ended instead of waiting
+// forever. Nothing is pushed after it: the reader goroutine has returned.
+func (q *updateQueue) end() {
+	q.finish.Do(func() {
+		q.closed.Store(true)
+		close(q.ch)
+	})
 }
 
 // droppedCount is how many updates were abandoned because the client closed.
@@ -163,6 +179,18 @@ type Client struct {
 	stdin   io.WriteCloser
 	updates *updateQueue
 	done    chan struct{}
+
+	// stderr is the child's diagnostic stream, kept bounded and in order. It is
+	// never merged into stdout: stdout is the protocol, stderr is the reason a
+	// request failed.
+	stderr *stderrRing
+
+	// readDone is closed when the agent's stdout reaches EOF. The protocol
+	// channel is gone at that point, so a request in flight fails with the
+	// child's own last words instead of waiting forever for a reply that cannot
+	// arrive.
+	readDone chan struct{}
+	readOnce sync.Once
 
 	// requests carries agent-to-client requests the UI must answer.
 	requests chan Request
@@ -181,6 +209,13 @@ type Client struct {
 
 	permissionTimeout time.Duration
 	unsupported       atomic.Uint64
+
+	// waited is closed by the goroutine that reaps the child; waitErr is what
+	// that wait returned. A nil waited means there is no child (tests drive the
+	// plumbing over pipes).
+	waited  chan struct{}
+	waitMu  sync.Mutex
+	waitErr error
 }
 
 type rpcMessage struct {
@@ -216,12 +251,30 @@ func Spawn(argv []string, env []string) (*Client, error) {
 	if err != nil {
 		return nil, err
 	}
-	cmd.Stderr = nil // agent stderr goes nowhere; run.sh keeps stdio clean
+	// stderr is captured, never discarded and never merged into stdout: it is
+	// where the core says why a request failed.
+	stderrPipe, err := cmd.StderrPipe()
+	if err != nil {
+		return nil, err
+	}
 	if err := cmd.Start(); err != nil {
 		return nil, fmt.Errorf("starting ACP agent %v: %w", argv, err)
 	}
 	c := newClient(stdout, stdin)
 	c.cmd = cmd
+	c.waited = make(chan struct{})
+	go func() {
+		err := cmd.Wait()
+		c.waitMu.Lock()
+		c.waitErr = err
+		c.waitMu.Unlock()
+		close(c.waited)
+	}()
+	go func() {
+		// io.Copy into the bounded ring: the pipe is always drained, so a chatty
+		// core can never block on a full stderr pipe.
+		_, _ = io.Copy(c.stderr, stderrPipe)
+	}()
 	return c, nil
 }
 
@@ -235,6 +288,8 @@ func newClient(r io.Reader, w io.WriteCloser) *Client {
 		updates:           newUpdateQueue(updateBuffer, done),
 		requests:          make(chan Request, requestBuffer),
 		done:              done,
+		stderr:            newStderrRing(DefaultStderrBytes),
+		readDone:          make(chan struct{}),
 		pending:           make(map[int]chan rpcMessage),
 		answered:          make(map[int]bool),
 		permissionTimeout: DefaultPermissionTimeout,
@@ -245,8 +300,18 @@ func newClient(r io.Reader, w io.WriteCloser) *Client {
 
 // Updates returns the channel streamed session/update notifications arrive on.
 // Delivery is lossless while the client is alive: reading slowly throttles the
-// agent instead of dropping chunks.
+// agent instead of dropping chunks. The channel is closed when the agent's
+// stdout ends, which is how a consumer learns the core is gone.
 func (c *Client) Updates() <-chan Update { return c.updates.ch }
+
+// markReadDone records that the agent's stdout has ended: the protocol channel
+// is gone, so waiters are released with the child's own last words.
+func (c *Client) markReadDone() {
+	c.readOnce.Do(func() {
+		c.updates.end()
+		close(c.readDone)
+	})
+}
 
 // Requests returns the channel agent-to-client requests arrive on. Every
 // request must be answered; an unanswered permission request is a hung turn.
@@ -276,10 +341,19 @@ func (c *Client) Close() error {
 		return nil
 	}
 	_ = c.cmd.Process.Kill()
-	return c.cmd.Wait()
+	if c.waited != nil {
+		// The reaper goroutine owns cmd.Wait; waiting on it here is what keeps
+		// the exit status readable after the process is gone.
+		<-c.waited
+	}
+	c.waitMu.Lock()
+	err := c.waitErr
+	c.waitMu.Unlock()
+	return err
 }
 
 func (c *Client) readLoop(r *bufio.Reader) {
+	defer c.markReadDone()
 	for {
 		line, err := r.ReadBytes('\n')
 		if err != nil {
@@ -635,11 +709,28 @@ func (c *Client) Call(method string, params any) (json.RawMessage, error) {
 		c.mu.Unlock()
 		return nil, err
 	}
-	msg := <-ch
-	if msg.Error != nil {
-		return nil, msg.Error
+	select {
+	case msg := <-ch:
+		if msg.Error != nil {
+			return nil, c.withStderr(msg.Error)
+		}
+		return msg.Result, nil
+	case <-c.readDone:
+		// The agent's stdout closed. A response that arrived just before the EOF
+		// is still the answer: take it if it is there, and only then report the
+		// channel as gone with the child's own last words.
+		select {
+		case msg := <-ch:
+			if msg.Error != nil {
+				return nil, c.withStderr(msg.Error)
+			}
+			return msg.Result, nil
+		default:
+		}
+		return nil, c.exitError()
+	case <-c.done:
+		return nil, c.withStderr(fmt.Errorf("ACP client closed before %s answered", method))
 	}
-	return msg.Result, nil
 }
 
 // Notify sends a one-way JSON-RPC notification (no id, no response).
@@ -705,7 +796,11 @@ func (c *Client) LoadSession(sessionID, cwd string) ([]Update, error) {
 		var history []Update
 		for {
 			select {
-			case u := <-c.updates.ch:
+			case u, ok := <-c.updates.ch:
+				if !ok {
+					collected <- history
+					return
+				}
 				history = append(history, u)
 			case <-stop:
 				// Every replayed update was pushed before the response was
@@ -713,7 +808,11 @@ func (c *Client) LoadSession(sessionID, cwd string) ([]Update, error) {
 				// take it and nothing more can arrive.
 				for {
 					select {
-					case u := <-c.updates.ch:
+					case u, ok := <-c.updates.ch:
+						if !ok {
+							collected <- history
+							return
+						}
 						history = append(history, u)
 					default:
 						collected <- history
