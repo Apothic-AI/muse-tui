@@ -42,14 +42,11 @@ func (m Model) nowFunc() time.Time {
 // busy reports whether something is waiting on the agent.
 func (m Model) busy() bool { return m.working || m.permission != nil }
 
-// tickCmd schedules the next second of the waiting state, and nothing at all
-// when nothing is waiting.
-func (m Model) tickCmd() tea.Cmd {
-	if !m.busy() {
-		return nil
-	}
-	return tea.Tick(time.Second, func(time.Time) tea.Msg { return turnTickMsg{} })
-}
+// tickCmd asks the motion engine for the next tick, and gets nothing at all
+// when nothing is waiting. It is the only scheduling call the conversation
+// makes: the engine owns the cadence, including the one-second clock this used
+// to start itself.
+func (m Model) tickCmd() tea.Cmd { return m.motionFor().Next() }
 
 // humanDuration renders an elapsed time as seconds, or minutes and seconds once
 // it is long enough to need them.
@@ -105,7 +102,7 @@ func (m Model) statusStyled() string {
 	case m.permission != nil:
 		return warnStyle.Render(m.statusText())
 	case m.working:
-		return m.spinner.View() + " " + muted.Render(m.statusText())
+		return m.motion.Pulse(m.glyphsFor()) + " " + muted.Render(m.statusText())
 	case m.err != "":
 		return errStyle.Render(m.statusText())
 	case m.turnStopReason == "cancelled":

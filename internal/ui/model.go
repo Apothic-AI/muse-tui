@@ -16,7 +16,6 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/charmbracelet/bubbles/spinner"
 	"github.com/charmbracelet/bubbles/textinput"
 	"github.com/charmbracelet/bubbles/viewport"
 	tea "github.com/charmbracelet/bubbletea"
@@ -53,7 +52,9 @@ type Model struct {
 
 	viewport viewport.Model
 	input    textinput.Model
-	spinner  spinner.Model
+	// motion is the app's one animation schedule. Nothing else may own a
+	// timer; components ask it for a signal and render the frame it returns.
+	motion   Motion
 	width    int
 	height   int
 	err      string
@@ -127,9 +128,11 @@ type writeConfirmMsg struct{ plan writePlan }
 // permissionMsg is an agent request that needs the user's decision.
 type permissionMsg struct{ req acp.Request }
 
-// turnTickMsg advances the waiting-state clock: elapsed time, the approval
-// countdown. It is scheduled only while something is waiting.
-type turnTickMsg struct{}
+// turnTickMsg advances the waiting state: the elapsed clock, the approval
+// countdown, and the pulse. It is the motion engine's tick under the name the
+// conversation has always used for its one-second clock, so there is exactly one
+// schedule rather than a clock beside an animation.
+type turnTickMsg = motionTickMsg
 
 // questionMsg is the typed seam for a question card. ACP has no question
 // primitive and muse-core does not send one, so nothing in the live path
@@ -190,9 +193,6 @@ func New(client *acp.Client, start Start) Model {
 	ti.CharLimit = 4000
 	ti.Width = 80
 
-	sp := spinner.New()
-	sp.Spinner = spinner.Dot
-
 	lay := ComputeLayout(FullFrom)
 	vp := viewport.New(lay.Conversation, 17)
 	theme := ThemeName(strings.ToLower(strings.TrimSpace(start.Theme)))
@@ -207,8 +207,9 @@ func New(client *acp.Client, start Start) Model {
 		paired: start.Paired, museName: start.MuseName,
 		send:  client.Extension,
 		save:  start.Save,
-		input: ti, spinner: sp, viewport: vp,
-		chats: start.Chats, saveIndex: start.SaveChats,
+		input: ti, viewport: vp,
+		motion: NewMotion(DetectTierFromEnv(), ReducedMotionFromEnv()),
+		chats:  start.Chats, saveIndex: start.SaveChats,
 		theme: theme, palette: p, styles: stylesFor(p), layout: lay,
 		panel: "chats", chatStates: map[string]chatState{},
 		expanded: map[string]bool{}, artifactSeen: map[string]bool{},
@@ -280,9 +281,11 @@ func restoredLines(history []acp.Update) []string {
 	return lines
 }
 
-// Init starts the spinner, the ACP update pump, and the agent-request pump.
+// Init starts the ACP update pump and the agent-request pump. It starts no
+// animation timer: an idle app has nothing to animate, and the engine schedules
+// its first tick when a wait actually begins.
 func (m Model) Init() tea.Cmd {
-	return tea.Batch(m.spinner.Tick, m.waitUpdate, m.waitRequest)
+	return tea.Batch(m.waitUpdate, m.waitRequest)
 }
 
 func (m Model) waitUpdate() tea.Msg {
@@ -370,6 +373,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			m.messages = append(m.messages, userStyle.Render("you")+"  "+text)
 			m.working = true
+			m.motion = m.motion.With(SignalPulse, SignalClock)
 			m.turnStart = m.nowFunc()
 			m.turnStopReason = ""
 			m.step = ""
@@ -418,12 +422,21 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, tea.Batch(m.waitRequest, m.tickCmd())
 	case turnTickMsg:
 		if !m.busy() {
+			m.motion = m.motion.Stop()
 			return m, nil
 		}
+		m.motion = m.motion.With(SignalPulse, SignalClock)
+		frameBefore := m.motion.Frame(SignalPulse)
+		secondsBefore := int(m.motion.Elapsed() / time.Second)
+		m.motion = m.motion.Tick(m.nowFunc())
 		if m.permission != nil && !m.nowFunc().Before(m.permission.deadline) {
 			return m, m.expirePermission()
 		}
-		m.render()
+		// Repaint only when the frame or the clock second actually changed: the
+		// tick is 100 ms, but nothing visible moves more often than its cadence.
+		if m.motion.Frame(SignalPulse) != frameBefore || int(m.motion.Elapsed()/time.Second) != secondsBefore {
+			m.render()
+		}
 		return m, m.tickCmd()
 	case questionMsg:
 		m.showQuestion(msg)
@@ -452,6 +465,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.messages = append(m.messages, muted.Render("sending queued message — next turn"))
 			m.messages = append(m.messages, userStyle.Render("you")+"  "+next)
 			m.working = true
+			m.motion = m.motion.With(SignalPulse, SignalClock)
 			m.turnStart = m.nowFunc()
 			m.turnStopReason = ""
 			m.input.Placeholder = workingHint
@@ -515,18 +529,11 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case errMsg:
 		m.err = msg.err.Error()
 		m.working = false
+		m.motion = m.motion.Settled()
 		m.render()
 		return m, nil
-	case spinner.TickMsg:
-		// The spinner ticks only while something is waiting: an idle app must
-		// not wake the CPU ten times a second for a glyph nobody can see.
-		if !m.busy() {
-			return m, nil
-		}
-		var cmd tea.Cmd
-		m.spinner, cmd = m.spinner.Update(msg)
-		cmds = append(cmds, cmd)
 	}
+
 	var cmd tea.Cmd
 	m.input, cmd = m.input.Update(msg)
 	cmds = append(cmds, cmd)
