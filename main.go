@@ -18,6 +18,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 
 	"github.com/Apothic-AI/muse-tui/internal/acp"
+	"github.com/Apothic-AI/muse-tui/internal/session"
 	"github.com/Apothic-AI/muse-tui/internal/ui"
 )
 
@@ -44,20 +45,39 @@ func main() {
 	transport := parseTransport(init)
 	paired, museName := linkStatus(client)
 
-	sessionID, err := client.NewSession("")
-	if err != nil {
-		fatal(fmt.Errorf("session/new failed: %w", err))
-	}
-
+	// Headless is the canned end-to-end check: it always mints its own chat and
+	// never reads or writes the stored session id, so a --headless run cannot
+	// hijack (or be hijacked by) what the TUI will resume.
 	if *headless {
+		sessionID, err := client.NewSession("")
+		if err != nil {
+			fatal(fmt.Errorf("session/new failed: %w", err))
+		}
 		if err := runHeadless(client, sessionID, *prompt); err != nil {
 			fatal(err)
 		}
 		return
 	}
 
-	p := tea.NewProgram(ui.New(client, sessionID, transport, paired, museName),
-		tea.WithAltScreen())
+	// Interactive: resume the chat an earlier run minted when it can be loaded,
+	// otherwise mint a new one. Resolve reports every fallback in Notes so the
+	// transcript says what happened instead of presenting a clean start.
+	store := session.Store{}
+	opened, err := session.Resolve(client, store)
+	if err != nil {
+		fatal(fmt.Errorf("session/new failed: %w", err))
+	}
+
+	p := tea.NewProgram(ui.New(client, ui.Start{
+		SessionID: opened.SessionID,
+		Transport: transport,
+		Paired:    paired,
+		MuseName:  museName,
+		Resumed:   opened.Resumed,
+		History:   opened.History,
+		Notes:     opened.Notes,
+		Save:      store.Write,
+	}), tea.WithAltScreen())
 	if _, err := p.Run(); err != nil {
 		fatal(err)
 	}

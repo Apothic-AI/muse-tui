@@ -272,12 +272,52 @@ func (c *Client) NewSession(cwd string) (string, error) {
 	return out.SessionID, nil
 }
 
-// LoadSession resumes a session by id.
-func (c *Client) LoadSession(sessionID, cwd string) error {
+// LoadSession resumes a session by id and returns the history ACP replays for
+// it, in arrival order.
+//
+// The replay arrives as ordinary session/update notifications *during* the
+// session/load request, so they are drained while the response is still
+// outstanding. That is not an optimisation: the update queue applies
+// backpressure, so a chat longer than the queue would block the reader before
+// the response line ever arrived, and the load would deadlock instead of
+// returning the history.
+//
+// The returned updates are restored history — produced by an earlier run, not
+// by this one — and the caller must render them as such.
+func (c *Client) LoadSession(sessionID, cwd string) ([]Update, error) {
+	stop := make(chan struct{})
+	collected := make(chan []Update, 1)
+	go func() {
+		var history []Update
+		for {
+			select {
+			case u := <-c.updates.ch:
+				history = append(history, u)
+			case <-stop:
+				// Every replayed update was pushed before the response was
+				// delivered, so whatever is queued now is the whole remainder:
+				// take it and nothing more can arrive.
+				for {
+					select {
+					case u := <-c.updates.ch:
+						history = append(history, u)
+					default:
+						collected <- history
+						return
+					}
+				}
+			}
+		}
+	}()
 	_, err := c.Call("session/load", map[string]any{
 		"sessionId": sessionID, "cwd": cwd, "mcpServers": []any{},
 	})
-	return err
+	close(stop)
+	history := <-collected
+	if err != nil {
+		return nil, err
+	}
+	return history, nil
 }
 
 // Prompt sends a text prompt; the reply arrives as session/update chunks

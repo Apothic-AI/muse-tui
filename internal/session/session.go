@@ -1,0 +1,214 @@
+// Package session decides how a launch opens its ACP session.
+//
+// One ACP session is one Muse side chat. The contract in this project is that
+// session/new mints that chat and session/load resumes it, so a relaunch can
+// continue the previous conversation instead of starting a new one. This
+// package holds the two pieces a launch needs for that: the small state file
+// that remembers the id an earlier run minted, and the decision about whether
+// to load it or mint a new one.
+//
+// Resuming is a mock-Link capability, and nothing here claims otherwise. The
+// mock transport keeps a chat's identity and event history on disk
+// (muse-core/swarm-erj.20), so a restarted muse-core can replay a chat back.
+// A live Muse side chat has no backlog a client can read, so against a real
+// gadget session/load has nothing to restore — which is why this package
+// always reports what actually happened rather than assuming a resume worked.
+package session
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/Apothic-AI/muse-tui/internal/acp"
+)
+
+// envStateDir overrides the state directory. It exists so tests and scripted
+// runs (the pty transcript in particular) can use a throwaway directory
+// instead of the user's real one.
+const envStateDir = "MUSE_TUI_STATE_DIR"
+
+// stateFile is the file inside the state directory that holds the id.
+const stateFile = "last-session"
+
+// Agent is the slice of the ACP client this package needs. *acp.Client
+// satisfies it; tests use a fake.
+type Agent interface {
+	NewSession(cwd string) (string, error)
+	// LoadSession resumes sessionID and returns the history the agent
+	// replayed for it, in arrival order.
+	LoadSession(sessionID, cwd string) ([]acp.Update, error)
+}
+
+// Store is the on-disk record of the last session id. An empty Path means
+// "resolve it with StatePath" and is the usual construction.
+type Store struct {
+	Path string
+}
+
+// StatePath is where the last session id is kept:
+//
+//	$MUSE_TUI_STATE_DIR/last-session, else
+//	$XDG_STATE_HOME/muse-tui/last-session, else
+//	$HOME/.local/state/muse-tui/last-session
+//
+// A user state directory, not the repo: the id belongs to this machine's
+// user, it must not become a committable file, and losing it costs nothing
+// worse than a fresh chat. (muse-core's mock store lives under
+// $XDG_STATE_HOME/muse-core/mock for the same reason.)
+func StatePath() (string, error) {
+	if dir := os.Getenv(envStateDir); dir != "" {
+		return filepath.Join(dir, stateFile), nil
+	}
+	root := os.Getenv("XDG_STATE_HOME")
+	if root == "" {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return "", fmt.Errorf("session: cannot find a state directory: %w", err)
+		}
+		root = filepath.Join(home, ".local", "state")
+	}
+	return filepath.Join(root, "muse-tui", stateFile), nil
+}
+
+// path is the store's resolved file.
+func (s Store) path() (string, error) {
+	if s.Path != "" {
+		return s.Path, nil
+	}
+	return StatePath()
+}
+
+// Read returns the stored session id. A missing file is not an error: it
+// means no earlier run recorded one, so the launch starts fresh.
+func (s Store) Read() (string, error) {
+	path, err := s.path()
+	if err != nil {
+		return "", err
+	}
+	raw, err := os.ReadFile(path)
+	if os.IsNotExist(err) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(string(raw)), nil
+}
+
+// Write records id as the session to resume next launch, atomically, so a
+// killed process cannot leave a half-written id behind.
+func (s Store) Write(id string) error {
+	if strings.TrimSpace(id) == "" {
+		return fmt.Errorf("session: refusing to store an empty session id")
+	}
+	path, err := s.path()
+	if err != nil {
+		return err
+	}
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(dir, ".last-session-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	if _, err := tmp.WriteString(strings.TrimSpace(id) + "\n"); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), path)
+}
+
+// Outcome is what a launch should do with its session.
+type Outcome struct {
+	// SessionID is the ACP session this launch will use.
+	SessionID string
+	// Resumed is true when SessionID came from an earlier run and
+	// session/load accepted it.
+	Resumed bool
+	// History is what session/load replayed for the resumed chat, in arrival
+	// order. It is restored history, not output produced in this run.
+	History []acp.Update
+	// Notes are honest statements about anything that did not go as asked —
+	// a stored id that could not be read or resumed, an id that could not be
+	// recorded for next time. Empty when the launch is exactly what was
+	// intended.
+	Notes []string
+}
+
+// Resolve decides how this launch opens its session: resume the chat an
+// earlier run minted when that chat can be loaded, otherwise mint a new one.
+//
+// A failed resume is never silent. An unreadable state file, a load the agent
+// refuses, or a fresh id that cannot be recorded all come back in Notes, so
+// the caller can say so in the transcript instead of presenting a clean start
+// over lost history.
+//
+// Resolve returns an error only when no session could be opened at all, i.e.
+// session/new itself failed.
+func Resolve(agent Agent, store Store) (Outcome, error) {
+	stored, err := store.Read()
+	if err != nil {
+		return mint(agent, store, fmt.Sprintf(
+			"could not read the stored session id (%v) — starting a new chat", err))
+	}
+	if stored == "" {
+		return mint(agent, store, "")
+	}
+
+	history, err := agent.LoadSession(stored, "")
+	if err != nil {
+		return mint(agent, store, fmt.Sprintf(
+			"session %s… could not be resumed (%v) — starting a new chat instead",
+			short(stored), err))
+	}
+	return Outcome{SessionID: stored, Resumed: true, History: inOrder(history, stored)}, nil
+}
+
+// mint opens a fresh chat and records its id, carrying reason into Notes when
+// the caller has something honest to report about the resume that did not
+// happen.
+func mint(agent Agent, store Store, reason string) (Outcome, error) {
+	id, err := agent.NewSession("")
+	if err != nil {
+		return Outcome{}, err
+	}
+	out := Outcome{SessionID: id}
+	if reason != "" {
+		out.Notes = append(out.Notes, reason)
+	}
+	if err := store.Write(id); err != nil {
+		out.Notes = append(out.Notes, fmt.Sprintf(
+			"session %s… was minted but its id could not be recorded (%v) — the next launch will not resume it",
+			short(id), err))
+	}
+	return out, nil
+}
+
+// inOrder keeps the replayed history in arrival order, dropping only updates
+// that belong to some other chat: a resumed transcript must not show another
+// session's events.
+func inOrder(history []acp.Update, sessionID string) []acp.Update {
+	out := make([]acp.Update, 0, len(history))
+	for _, u := range history {
+		if u.SessionID != "" && u.SessionID != sessionID {
+			continue
+		}
+		out = append(out, u)
+	}
+	return out
+}
+
+func short(id string) string {
+	if len(id) > 8 {
+		return id[:8]
+	}
+	return id
+}

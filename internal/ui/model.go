@@ -35,6 +35,9 @@ type Model struct {
 	// send is the Muse-extension seam. New points it at the ACP client; tests
 	// replace it to exercise command dispatch without a live core.
 	send sendFunc
+	// save records the current session id so the next launch resumes this
+	// chat. /new and Ctrl+N call it; nil means nothing is recorded.
+	save func(string) error
 	// pendingWrite holds a /write that is waiting for the user to confirm
 	// replacing an existing file. While it is set, the next Enter answers it.
 	pendingWrite *writePlan
@@ -69,8 +72,34 @@ type extResultMsg struct {
 	warn   bool // a deliberate non-error outcome, e.g. a cancelled write
 }
 
+// Start is everything a launch knows about its session before the first
+// keystroke: who it is talking to, and how the session was opened.
+type Start struct {
+	SessionID string
+	Transport string
+	Paired    bool
+	MuseName  string
+
+	// Resumed is true when SessionID came from an earlier run and
+	// session/load accepted it. History is what that load replayed: restored
+	// history, rendered once under its own marker rather than as fresh output.
+	Resumed bool
+	History []acp.Update
+
+	// Notes are honest statements about how the session was opened — a stored
+	// id that could not be read or resumed, an id that could not be recorded.
+	// They are shown once, up front, so a fallback never looks like a clean
+	// start over lost history.
+	Notes []string
+
+	// Save records the current session id so the next launch resumes this
+	// chat. It runs when /new (or Ctrl+N) mints a new session; nil means the
+	// launch keeps no record.
+	Save func(string) error
+}
+
 // New builds a model around a connected ACP client.
-func New(client *acp.Client, sessionID, transport string, paired bool, museName string) Model {
+func New(client *acp.Client, start Start) Model {
 	ti := textinput.New()
 	ti.Placeholder = inputHint
 	ti.Focus()
@@ -81,16 +110,72 @@ func New(client *acp.Client, sessionID, transport string, paired bool, museName 
 	sp.Spinner = spinner.Dot
 
 	vp := viewport.New(80, 20)
-	return Model{
-		client: client, sessionID: sessionID, transport: transport,
-		paired: paired, museName: museName,
+	m := Model{
+		client: client, sessionID: start.SessionID, transport: start.Transport,
+		paired: start.Paired, museName: start.MuseName,
 		send:  client.Extension,
+		save:  start.Save,
 		input: ti, spinner: sp, viewport: vp,
-		messages: []string{
-			muted.Render("Connected to muse-core over ACP. Session " + sessionID[:8] + "… — a fresh Muse side chat."),
-			muted.Render("Type a message, or /help for Muse commands."),
-		},
 	}
+	m.messages = startLines(start)
+	return m
+}
+
+// startLines builds the transcript a launch opens with: what was connected,
+// any honest note about the session it could not restore, and — once — the
+// restored history under a marker that names its chat.
+func startLines(start Start) []string {
+	var lines []string
+	if start.Resumed {
+		lines = append(lines, muted.Render(
+			"Connected to muse-core over ACP. Session "+shortID(start.SessionID)+"… — resumed from an earlier run."))
+		lines = append(lines, restoredMarker(start.SessionID, len(start.History)))
+		lines = append(lines, restoredLines(start.History)...)
+	} else {
+		lines = append(lines, muted.Render(
+			"Connected to muse-core over ACP. Session "+shortID(start.SessionID)+"… — a fresh Muse side chat."))
+		for _, note := range start.Notes {
+			lines = append(lines, warnStyle.Render("! "+note))
+		}
+	}
+	lines = append(lines, muted.Render("Type a message, or /help for Muse commands."))
+	return lines
+}
+
+// restoredMarker is the single line that says this block is history from an
+// earlier run, which chat it belongs to, and why that is a mock-mode
+// capability: the mock Link keeps a chat's backlog on disk, while a live Muse
+// side chat has none for a relaunched client to read.
+func restoredMarker(sessionID string, restored int) string {
+	if restored == 0 {
+		return muted.Render("↺ resumed session " + shortID(sessionID) +
+			"… · no earlier events were replayed — the chat exists but nothing was said in it yet" +
+			" (mock Link only: a live Muse chat has no backlog)")
+	}
+	return muted.Render(fmt.Sprintf("↺ restored history · session %s… · %d event(s) from an earlier run",
+		shortID(sessionID), restored) +
+		" — replayed by session/load, not received now (mock Link only: a live Muse chat has no backlog)")
+}
+
+// restoredLines renders replayed history in arrival order. These updates are
+// complete events from a previous run, so they go straight into the transcript
+// and never through the streaming buffer — nothing here is still arriving.
+func restoredLines(history []acp.Update) []string {
+	lines := make([]string, 0, len(history))
+	for _, u := range history {
+		if u.Text == "" {
+			continue
+		}
+		switch u.Kind {
+		case "user_message_chunk":
+			lines = append(lines, userStyle.Render("you")+"  "+u.Text)
+		case "agent_message_chunk":
+			lines = append(lines, assistantStyle.Render("Muse")+"  "+u.Text)
+		default:
+			lines = append(lines, muted.Render(u.Text))
+		}
+	}
+	return lines
 }
 
 // Init starts the spinner and the ACP update pump.
@@ -196,6 +281,15 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case newSessionMsg:
 		m.sessionID = msg.sessionID
 		m.messages = append(m.messages, muted.Render("New session "+shortID(msg.sessionID)+"… — a fresh Muse side chat."))
+		if m.save != nil {
+			if err := m.save(msg.sessionID); err != nil {
+				m.messages = append(m.messages, warnStyle.Render(fmt.Sprintf(
+					"! session %s… was minted but its id could not be recorded (%v) — the next launch will start fresh",
+					shortID(msg.sessionID), err)))
+			} else {
+				m.messages = append(m.messages, muted.Render("this session is recorded — relaunching resumes this chat"))
+			}
+		}
 		m.render()
 		return m, nil
 	case extResultMsg:
