@@ -1,0 +1,13 @@
+✦ muse   link: unlinked                                      step 4 of 6 · token
+················································································
+  Paste the SDK token Muse gave you
+  It is 48 characters and starts with mgst_.
+  The core hands it to the gadget, and keeps no copy.
+  Nothing is verified here: the check happens at pairing.
+
+
+
+  > token: ****************
+
+
+  enter to keep it · esc to go back · ctrl+c to quit

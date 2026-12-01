@@ -23,6 +23,9 @@ const (
 	GlyphMuse
 	// GlyphWorking pulses while an agent works.
 	GlyphWorking
+	// GlyphWorkingHollow is the unlit position of the same pulse: the dot with
+	// only its outline, so the marker can move without the line changing width.
+	GlyphWorkingHollow
 	// GlyphBlocked marks a chat or step waiting for the person.
 	GlyphBlocked
 	// GlyphVerified marks something that was actually verified.
@@ -70,6 +73,7 @@ var glyphTable = []Glyph{
 	{GlyphNone, "none", "—", "-"},
 	{GlyphMuse, "muse", "✦", "*"},
 	{GlyphWorking, "working", "●", "o"},
+	{GlyphWorkingHollow, "working-hollow", "○", "."},
 	{GlyphBlocked, "blocked", "◐", "~"},
 	{GlyphVerified, "verified", "✓", "ok"},
 	{GlyphFailed, "failed", "✗", "X"},
