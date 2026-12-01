@@ -23,6 +23,13 @@ var (
 			Bold(true).
 			Foreground(lipgloss.Color("10"))
 
+	// failureStyle marks an extension reply that came back ok:false. It must
+	// never be mistakable for the green success style.
+	failureStyle = lipgloss.NewStyle().
+			Bold(true).
+			Foreground(lipgloss.Color("9")).
+			Underline(true)
+
 	inputStyle = lipgloss.NewStyle().
 			Border(lipgloss.RoundedBorder()).
 			BorderForeground(lipgloss.Color("13")).

@@ -14,6 +14,7 @@ import (
 	"io"
 	"os/exec"
 	"sync"
+	"sync/atomic"
 )
 
 // Update is one streamed session/update notification from the agent.
@@ -24,11 +25,48 @@ type Update struct {
 	Raw       map[string]any
 }
 
+// updateBuffer is how many delivered-but-unread updates the queue holds before
+// pushes start blocking. Blocking is the point: it applies backpressure up the
+// pipe instead of discarding chunks.
+const updateBuffer = 64
+
+// updateQueue delivers session updates to the consumer without silent loss.
+//
+// A push blocks until the consumer takes the update or the client closes, so a
+// drop is impossible while the client is alive — a chatty agent is throttled by
+// the pipe instead. The only update that can be abandoned is one still queued
+// when the client closes, and those are counted so the UI can say the transcript
+// is incomplete instead of showing a clean, truncated reply.
+type updateQueue struct {
+	ch      chan Update
+	done    <-chan struct{}
+	dropped atomic.Uint64
+}
+
+func newUpdateQueue(size int, done <-chan struct{}) *updateQueue {
+	return &updateQueue{ch: make(chan Update, size), done: done}
+}
+
+// push delivers u, blocking for the consumer. It reports false when the client
+// closed before the update could be delivered, counting that update.
+func (q *updateQueue) push(u Update) bool {
+	select {
+	case q.ch <- u:
+		return true
+	case <-q.done:
+		q.dropped.Add(1)
+		return false
+	}
+}
+
+// droppedCount is how many updates were abandoned because the client closed.
+func (q *updateQueue) droppedCount() uint64 { return q.dropped.Load() }
+
 // Client is a running ACP agent subprocess plus its JSON-RPC plumbing.
 type Client struct {
 	cmd     *exec.Cmd
 	stdin   io.WriteCloser
-	updates chan Update
+	updates *updateQueue
 
 	mu      sync.Mutex
 	nextID  int
@@ -73,18 +111,26 @@ func Spawn(argv []string, env []string) (*Client, error) {
 	if err := cmd.Start(); err != nil {
 		return nil, fmt.Errorf("starting ACP agent %v: %w", argv, err)
 	}
+	done := make(chan struct{})
 	c := &Client{
 		cmd: cmd, stdin: stdin,
-		updates: make(chan Update, 64),
+		updates: newUpdateQueue(updateBuffer, done),
 		pending: make(map[int]chan rpcMessage),
-		done:    make(chan struct{}),
+		done:    done,
 	}
 	go c.readLoop(bufio.NewReader(stdout))
 	return c, nil
 }
 
 // Updates returns the channel streamed session/update notifications arrive on.
-func (c *Client) Updates() <-chan Update { return c.updates }
+// Delivery is lossless while the client is alive: reading slowly throttles the
+// agent instead of dropping chunks.
+func (c *Client) Updates() <-chan Update { return c.updates.ch }
+
+// Dropped reports how many updates were abandoned because the client closed
+// before the consumer took them. A non-zero value means a transcript may be
+// incomplete and should say so.
+func (c *Client) Dropped() uint64 { return c.updates.droppedCount() }
 
 // Close kills the agent process.
 func (c *Client) Close() error {
@@ -147,10 +193,7 @@ func (c *Client) dispatchUpdate(params json.RawMessage) {
 	if text == "" {
 		text = p.Update.Title
 	}
-	select {
-	case c.updates <- Update{SessionID: p.SessionID, Kind: p.Update.SessionUpdate, Text: text, Raw: raw}:
-	default:
-	}
+	c.updates.push(Update{SessionID: p.SessionID, Kind: p.Update.SessionUpdate, Text: text, Raw: raw})
 }
 
 // Call sends a request and awaits its result.
