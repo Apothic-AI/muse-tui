@@ -3,9 +3,13 @@ package ui
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"strconv"
 	"strings"
@@ -27,6 +31,13 @@ type Model struct {
 	transport string
 	paired    bool
 	museName  string
+
+	// send is the Muse-extension seam. New points it at the ACP client; tests
+	// replace it to exercise command dispatch without a live core.
+	send sendFunc
+	// pendingWrite holds a /write that is waiting for the user to confirm
+	// replacing an existing file. While it is set, the next Enter answers it.
+	pendingWrite *writePlan
 
 	messages []string // rendered chat lines
 	pending  string   // assistant text still streaming in
@@ -50,16 +61,18 @@ type statusMsg struct{ text string }
 type updateMsg struct{ u acp.Update }
 type promptDoneMsg struct{ stopReason string }
 type newSessionMsg struct{ sessionID string }
+type writeConfirmMsg struct{ plan writePlan }
 type extResultMsg struct {
 	title  string
 	body   string
 	failed bool // the reply carried ok:false; render it as a failure
+	warn   bool // a deliberate non-error outcome, e.g. a cancelled write
 }
 
 // New builds a model around a connected ACP client.
 func New(client *acp.Client, sessionID, transport string, paired bool, museName string) Model {
 	ti := textinput.New()
-	ti.Placeholder = "Message Muse…  ( /help for commands )"
+	ti.Placeholder = inputHint
 	ti.Focus()
 	ti.CharLimit = 4000
 	ti.Width = 80
@@ -71,6 +84,7 @@ func New(client *acp.Client, sessionID, transport string, paired bool, museName 
 	return Model{
 		client: client, sessionID: sessionID, transport: transport,
 		paired: paired, museName: museName,
+		send:  client.Extension,
 		input: ti, spinner: sp, viewport: vp,
 		messages: []string{
 			muted.Render("Connected to muse-core over ACP. Session " + sessionID[:8] + "… — a fresh Muse side chat."),
@@ -108,6 +122,13 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.quitting = true
 			return m, tea.Quit
 		case tea.KeyEsc:
+			// Esc cancels a pending overwrite before it can interrupt a prompt:
+			// nothing is in flight when the confirmation is waiting.
+			if plan := m.pendingWrite; plan != nil {
+				m.pendingWrite = nil
+				m.input.Placeholder = inputHint
+				return m, writeCancelledCmd(*plan)
+			}
 			if escAction(m.working) == actionCancel {
 				return m, m.cancelCmd()
 			}
@@ -116,6 +137,18 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, m.newSessionCmd
 		case tea.KeyEnter:
 			text := strings.TrimSpace(m.input.Value())
+			// A pending overwrite owns the next Enter: only an explicit yes
+			// writes, and neither answer is sent to Muse as a prompt.
+			if plan := m.pendingWrite; plan != nil {
+				m.pendingWrite = nil
+				m.input.SetValue("")
+				m.input.Placeholder = inputHint
+				if text != "" {
+					m.messages = append(m.messages, muted.Render("› "+text))
+				}
+				m.render()
+				return m, confirmWriteCmd(m.sender(), *plan, text)
+			}
 			if text == "" {
 				return m, nil
 			}
@@ -167,10 +200,20 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 	case extResultMsg:
 		label := toolStyle.Render(msg.title)
-		if msg.failed {
+		switch {
+		case msg.failed:
 			label = failureStyle.Render("✗ " + msg.title)
+		case msg.warn:
+			label = warnStyle.Render("! " + msg.title)
 		}
 		m.messages = append(m.messages, label+"  "+msg.body)
+		m.render()
+		return m, nil
+	case writeConfirmMsg:
+		plan := msg.plan
+		m.pendingWrite = &plan
+		m.input.Placeholder = "type yes to overwrite · anything else cancels"
+		m.messages = append(m.messages, warnStyle.Render("! file.write needs confirmation")+"  "+overwriteQuestion(plan))
 		m.render()
 		return m, nil
 	case statusMsg:
@@ -260,10 +303,12 @@ func (m Model) runSlash(text string) tea.Cmd {
 /new              new session (fresh Muse side chat)
 /health           device.health — uptime, load, memory, disk
 /status           Link transport / pairing / registration
+/info             device.info — musegadget identity and pairing state
+/doctor           device.doctor — setup checks and troubleshooting
 /history          newest events for this chat (≤ 50)
 /run <cmd>        system.run — run a shell command here
 /read <p> [off] [lim] file.read — page a file in ≤64 KiB chunks, decoded
-/write <p> <txt>  file.write — one final chunk
+/write <p> <txt>  file.write — asks before replacing an existing file, then shows sha256
 /voice <p.wav> [m] voice note: post a WAV (≤ 2 MiB) with an optional message
 /quit             exit`}
 		}
@@ -276,6 +321,10 @@ func (m Model) runSlash(text string) tea.Cmd {
 		return m.ext("_ai.apothic/muse/device/health", nil, "health")
 	case "status":
 		return m.ext("_ai.apothic/muse/link/status", nil, "link status")
+	case "info":
+		return m.extRender(deviceInfoMethod, nil, "info", cliRender("info"))
+	case "doctor":
+		return m.extRender(deviceDoctorMethod, nil, "doctor", cliRender("doctor"))
 	case "history":
 		return m.ext("_ai.apothic/muse/link/history",
 			map[string]any{"session_id": m.sessionID}, "history")
@@ -290,12 +339,15 @@ func (m Model) runSlash(text string) tea.Cmd {
 	case "read":
 		return m.runReadCmd(args)
 	case "write":
-		if len(args) < 2 {
-			return func() tea.Msg { return errMsg{fmt.Errorf("usage: /write <path> <text>")} }
+		plan, err := planWrite(args)
+		if err != nil {
+			return func() tea.Msg { return errMsg{err} }
 		}
-		b64 := base64.StdEncoding.EncodeToString([]byte(strings.Join(args[1:], " ")))
-		return m.ext("_ai.apothic/muse/device/file_write",
-			map[string]any{"path": args[0], "data_b64": b64, "final": true}, "file.write")
+		// An existing target costs one confirmation; a new one needs none.
+		if plan.exists {
+			return func() tea.Msg { return writeConfirmMsg{plan: plan} }
+		}
+		return writeCmd(m.sender(), plan)
 	default:
 		return func() tea.Msg { return errMsg{fmt.Errorf("unknown command: /%s (try /help)", cmd)} }
 	}
@@ -311,9 +363,24 @@ const (
 	maxVoiceBytes = 2 * 1024 * 1024
 )
 
+const (
+	// inputHint is the input placeholder while no confirmation is pending.
+	inputHint = "Message Muse…  ( /help for commands )"
+
+	fileWriteMethod = "_ai.apothic/muse/device/file_write"
+	// maxWriteChunk is muse-core's MAX_CHUNK_BYTES: the most one file.write
+	// call may carry. A /write payload is never split across chunks.
+	maxWriteChunk = 65536
+
+	// The musegadget CLI passthroughs run locally; they need no gadget, no
+	// pairing and no Link transport, so /info and /doctor work in mock mode.
+	deviceInfoMethod   = "_ai.apothic/muse/device/info"
+	deviceDoctorMethod = "_ai.apothic/muse/device/doctor"
+)
+
 // runVoiceCmd is the /voice entry point.
 func (m Model) runVoiceCmd(args []string) tea.Cmd {
-	return voiceCmd(m.client.Extension, m.sessionID, args)
+	return voiceCmd(m.sender(), m.sessionID, args)
 }
 
 // voiceCmd posts the WAV named by args[0] to Muse as a voice note, with any
@@ -453,6 +520,126 @@ func readRender(out map[string]any) (string, error) {
 	return strings.Join(header, " · ") + "\n" + body, nil
 }
 
+// writePlan is a validated /write request: what to write, where, and whether
+// the target already exists (which is what makes confirmation necessary).
+type writePlan struct {
+	path   string
+	text   string
+	exists bool
+	size   int // bytes the existing target would lose; 0 when it is new
+}
+
+// planWrite validates a /write request before any request leaves the client.
+// It joins the text, refuses a payload that would need more than one 64 KiB
+// chunk (muse-tui never splits user text), and records whether the target
+// exists so an overwrite can be confirmed rather than assumed.
+func planWrite(args []string) (writePlan, error) {
+	if len(args) < 2 {
+		return writePlan{}, fmt.Errorf("usage: /write <path> <text>")
+	}
+	path := args[0]
+	text := strings.Join(args[1:], " ")
+	if len(text) > maxWriteChunk {
+		return writePlan{}, fmt.Errorf(
+			"write: %s payload is over the %s single-chunk limit — nothing was written. "+
+				"/write never splits text; write this file in pieces with another tool",
+			humanBytes(len(text)), humanBytes(maxWriteChunk))
+	}
+	info, err := os.Stat(path)
+	switch {
+	case err == nil && info.IsDir():
+		return writePlan{}, fmt.Errorf("write: %s is a directory, not a file — nothing was written", path)
+	case err == nil:
+		return writePlan{path: path, text: text, exists: true, size: int(info.Size())}, nil
+	case errors.Is(err, fs.ErrNotExist):
+		return writePlan{path: path, text: text}, nil
+	default:
+		return writePlan{}, fmt.Errorf("write: cannot check %s: %v — nothing was written", path, err)
+	}
+}
+
+// overwriteQuestion is the single confirmation /write shows for an existing
+// target: the file, the bytes that would be replaced, and the payload size.
+func overwriteQuestion(plan writePlan) string {
+	return fmt.Sprintf("%s exists (%s) — writing %s would replace it.\ntype yes to overwrite · anything else cancels; the file is untouched until then",
+		plan.path, humanBytes(plan.size), humanBytes(len(plan.text)))
+}
+
+// writeAccepted reports whether an answer confirms an overwrite. Only an
+// explicit yes does: a typo, an empty line, or the next prompt cancels.
+func writeAccepted(answer string) bool {
+	return strings.EqualFold(strings.TrimPrefix(strings.TrimSpace(answer), "/"), "yes")
+}
+
+// confirmWriteCmd resolves a pending overwrite. A declined answer makes no
+// request at all; an accepted one performs exactly one write.
+func confirmWriteCmd(send sendFunc, plan writePlan, answer string) tea.Cmd {
+	if !writeAccepted(answer) {
+		return writeCancelledCmd(plan)
+	}
+	return writeCmd(send, plan)
+}
+
+// writeCancelledCmd reports a declined overwrite without touching the file.
+func writeCancelledCmd(plan writePlan) tea.Cmd {
+	return func() tea.Msg { return writeCancelledMsg(plan) }
+}
+
+func writeCancelledMsg(plan writePlan) tea.Msg {
+	return extResultMsg{
+		title: "file.write cancelled",
+		body: fmt.Sprintf("%s was not modified — %s left as it was; nothing was sent",
+			plan.path, humanBytes(plan.size)),
+		warn: true,
+	}
+}
+
+// writeCmd performs exactly one file.write for a plan. The payload sha256 rides
+// with the request so muse-core can refuse to publish a corrupted file, and
+// overwrite is always stated instead of relying on muse-core's overwrite=true
+// default: a new target is sent with overwrite=false, so a file that appeared
+// since the plan was made is refused rather than clobbered.
+func writeCmd(send sendFunc, plan writePlan) tea.Cmd {
+	payload := []byte(plan.text)
+	sum := sha256.Sum256(payload)
+	params := map[string]any{
+		"path":      plan.path,
+		"offset":    0,
+		"data_b64":  base64.StdEncoding.EncodeToString(payload),
+		"final":     true,
+		"sha256":    hex.EncodeToString(sum[:]),
+		"overwrite": plan.exists,
+	}
+	return extCmd(send, fileWriteMethod, params, "file.write", func(out map[string]any) (string, error) {
+		return writeBody(out, plan)
+	})
+}
+
+// writeBody renders a file.write reply: that the write happened, the byte count
+// muse-core published, and the sha256 it verified. A digest that does not match
+// the payload is an error, never a success line.
+func writeBody(out map[string]any, plan writePlan) (string, error) {
+	path, _ := out["path"].(string)
+	if path == "" {
+		path = plan.path
+	}
+	size, ok := number(out["size"])
+	if !ok {
+		size = len(plan.text)
+	}
+	sha, _ := out["sha256"].(string)
+	line := fmt.Sprintf("wrote %s to %s", humanBytes(size), path)
+	if sha == "" {
+		return line + " — the reply carried no sha256, so the contents could not be verified", nil
+	}
+	sum := sha256.Sum256([]byte(plan.text))
+	if want := hex.EncodeToString(sum[:]); !strings.EqualFold(sha, want) {
+		return "", fmt.Errorf("file.write: %s reports sha256 %s but %s was sent — the file on disk is not what was asked for",
+			path, sha, want)
+	}
+	return line + " · sha256 " + sha, nil
+}
+
 // isText reports whether a chunk is safe to print as UTF-8 text.
 func isText(b []byte) bool {
 	return utf8.Valid(b) && !bytes.ContainsRune(b, 0)
@@ -492,15 +679,30 @@ func (m Model) ext(method string, params map[string]any, title string) tea.Cmd {
 	return m.extRender(method, params, title, jsonBody)
 }
 
+// sender is the extension seam for this model: the ACP client in the app, a
+// fake in tests, and nil only if the model was built by hand without either.
+func (m Model) sender() sendFunc {
+	if m.send != nil {
+		return m.send
+	}
+	if m.client != nil {
+		return m.client.Extension
+	}
+	return nil
+}
+
 // extRender calls a Muse extension and renders its reply with render.
 func (m Model) extRender(method string, params map[string]any, title string, render renderFunc) tea.Cmd {
-	return extCmd(m.client.Extension, method, params, title, render)
+	return extCmd(m.sender(), method, params, title, render)
 }
 
 // extCmd sends one extension request and renders its result. The send seam keeps
 // command builders testable without a live ACP client.
 func extCmd(send sendFunc, method string, params map[string]any, title string, render renderFunc) tea.Cmd {
 	return func() tea.Msg {
+		if send == nil {
+			return errMsg{fmt.Errorf("%s: no ACP client", title)}
+		}
 		out, err := send(method, params)
 		if err != nil {
 			return errMsg{err}
@@ -532,6 +734,45 @@ func failureOf(out map[string]any) (bool, string) {
 		return true, "reply carried ok:false"
 	}
 	return true, string(compact)
+}
+
+// cliRender renders a musegadget CLI passthrough reply (device.info or
+// device.doctor): the exit status first, then the check lines, with stderr
+// marked. Raw JSON never reaches the transcript.
+func cliRender(label string) renderFunc {
+	return func(out map[string]any) (string, error) {
+		head := label + " · exit status "
+		if code, ok := number(out["exit_code"]); ok {
+			head += strconv.Itoa(code)
+		} else {
+			head += "unknown"
+		}
+
+		lines := []string{head}
+		lines = append(lines, cliLines(out["stdout"], "  ")...)
+		lines = append(lines, cliLines(out["stderr"], "  ! ")...)
+		if len(lines) == 1 {
+			lines = append(lines, "  (no output)")
+		}
+		return strings.Join(lines, "\n"), nil
+	}
+}
+
+// cliLines splits captured CLI output into numbered-free transcript lines,
+// dropping blank ones and prefixing each with marker.
+func cliLines(v any, marker string) []string {
+	text, ok := v.(string)
+	if !ok {
+		return nil
+	}
+	var lines []string
+	for _, line := range strings.Split(strings.TrimRight(text, "\n"), "\n") {
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		lines = append(lines, marker+line)
+	}
+	return lines
 }
 
 // jsonBody is the default renderer: the reply as pretty-printed JSON.

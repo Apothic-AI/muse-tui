@@ -30,6 +30,12 @@ var (
 			Foreground(lipgloss.Color("9")).
 			Underline(true)
 
+	// warnStyle marks a deliberate non-error outcome, such as a cancelled
+	// write or a pending confirmation: attention, not failure.
+	warnStyle = lipgloss.NewStyle().
+			Bold(true).
+			Foreground(lipgloss.Color("11"))
+
 	inputStyle = lipgloss.NewStyle().
 			Border(lipgloss.RoundedBorder()).
 			BorderForeground(lipgloss.Color("13")).
