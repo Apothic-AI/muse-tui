@@ -3,6 +3,11 @@
 This machine, the Link it holds, and the device health muse-core
 reports.
 
+● ○ ○ reading device status · esc to leave
+esc leaves at once — the read keeps going in the background
+
+The panel is waiting for the core, not empty: no values are shown yet.
+
 Link
   transport    mock
   paired       no

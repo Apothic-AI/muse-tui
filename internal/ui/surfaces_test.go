@@ -225,24 +225,26 @@ func TestSurfaceGoldens(t *testing.T) {
 		golden(t, string(sf.id)+"-empty", s.View())
 	}
 
-	// Devices: unread, mock, real and failed.
+	// Devices: loading (the read is in flight), mock, real and failed. Opening the
+	// panel issues the read, so the first thing a reader sees is the wait, not an
+	// empty panel.
 	s := testSurfaces(mockFacts())
 	s.Open(SurfaceDevices)
-	golden(t, "devices-unread", s.View())
+	golden(t, "devices-loading", s.View())
 
 	mockRead := testSurfaces(mockFacts())
-	mockRead.Apply(devicesMsg{status: mockStatus(t)})
 	mockRead.Open(SurfaceDevices)
+	mockRead.Apply(devicesMsg{status: mockStatus(t)})
 	golden(t, "devices-mock", mockRead.View())
 
 	realRead := testSurfaces(realFacts())
-	realRead.Apply(devicesMsg{status: realStatus(t)})
 	realRead.Open(SurfaceDevices)
+	realRead.Apply(devicesMsg{status: realStatus(t)})
 	golden(t, "devices-real", realRead.View())
 
 	failedRead := testSurfaces(mockFacts())
-	failedRead.Apply(devicesMsg{status: failedStatus(t)})
 	failedRead.Open(SurfaceDevices)
+	failedRead.Apply(devicesMsg{status: failedStatus(t)})
 	golden(t, "devices-error", failedRead.View())
 
 	settings := testSurfaces(mockFacts())
@@ -292,8 +294,8 @@ func TestDevicesShowsLiveTruthAndItsTransport(t *testing.T) {
 // unanswered probe may never render as an empty device.
 func TestDevicesReadFailureIsStated(t *testing.T) {
 	s := testSurfaces(mockFacts())
+	s.Open(SurfaceDevices) // opening issues the read
 	s.Apply(devicesMsg{status: failedStatus(t)})
-	s.Open(SurfaceDevices)
 	if got := s.State(SurfaceDevices); got != PanelUnavailable {
 		t.Fatalf("state = %v, want PanelUnavailable when a read failed", got)
 	}
@@ -388,8 +390,8 @@ func TestDevicesWithoutClientIsHonest(t *testing.T) {
 		t.Fatalf("statusErr = %v, want the missing-client reason", st.statusErr)
 	}
 	s := testSurfaces(mockFacts())
+	s.Open(SurfaceDevices) // opening issues the read
 	s.Apply(devicesMsg{status: st})
-	s.Open(SurfaceDevices)
 	if got := s.State(SurfaceDevices); got != PanelUnavailable {
 		t.Fatalf("state = %v, want PanelUnavailable with no core", got)
 	}

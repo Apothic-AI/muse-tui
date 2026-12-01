@@ -54,6 +54,11 @@ const (
 	WaitNeedsYou
 	// WaitVoice: a voice note is uploading; Count is bytes.
 	WaitVoice
+	// WaitSurface: a replica surface (Devices today) is reading from the core.
+	// Detail names what is being read. It reuses this grammar rather than
+	// growing a second one: a panel that is waiting and a panel that is empty
+	// must not look the same, and the difference is this line.
+	WaitSurface
 )
 
 // Copy thresholds. These are the documented slow-state points, in one place so a
@@ -100,7 +105,7 @@ type Wait struct {
 // that keeps pulsing reads as progress, which it is not.
 func (w Wait) Active() bool {
 	switch w.Kind {
-	case WaitThinking, WaitStreaming, WaitTool, WaitRestoring, WaitReconnecting, WaitStopping, WaitVoice:
+	case WaitThinking, WaitStreaming, WaitTool, WaitRestoring, WaitReconnecting, WaitStopping, WaitVoice, WaitSurface:
 		return true
 	}
 	return false
@@ -109,7 +114,7 @@ func (w Wait) Active() bool {
 // State maps the kind onto the seven-state palette.
 func (w Wait) State() StateID {
 	switch w.Kind {
-	case WaitThinking, WaitStreaming, WaitTool, WaitRestoring, WaitReconnecting, WaitStopping, WaitVoice:
+	case WaitThinking, WaitStreaming, WaitTool, WaitRestoring, WaitReconnecting, WaitStopping, WaitVoice, WaitSurface:
 		return StateWorking
 	case WaitNeedsYou:
 		return StateBlocked
@@ -134,6 +139,12 @@ func (w Wait) Slow() string {
 	case WaitThinking:
 		if w.Elapsed >= SlowThinking {
 			return "long questions take longer"
+		}
+	case WaitSurface:
+		// The same threshold a running tool earns: past thirty seconds the read
+		// is not slow, it is stuck, and the panel says so.
+		if w.Elapsed >= SlowToolA {
+			return "muse-core has not answered yet"
 		}
 	case WaitRestoring:
 		if w.Elapsed >= SlowRestore {
@@ -208,6 +219,11 @@ func (w Wait) head() []segment {
 		return segs
 	case WaitVoice:
 		return []segment{{"posting voice note", RoleInk}}
+	case WaitSurface:
+		if w.Detail == "" {
+			return []segment{{"reading from muse-core", RoleInk}}
+		}
+		return []segment{{"reading " + w.Detail, RoleInk}}
 	}
 	if w.Detail != "" {
 		return []segment{{"ready", RoleInkDim}, {w.Detail, RoleInkDim}}
@@ -276,6 +292,8 @@ func (w Wait) Action() string {
 	switch w.Kind {
 	case WaitThinking, WaitStreaming, WaitTool, WaitRestoring, WaitVoice:
 		return "esc to stop"
+	case WaitSurface:
+		return "esc to leave"
 	case WaitStopping:
 		return "nothing to do: the stop is already sent"
 	case WaitReconnecting:

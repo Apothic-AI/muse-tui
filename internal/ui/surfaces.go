@@ -58,6 +58,11 @@ const (
 	PanelUnavailable PanelState = iota
 	PanelEmpty
 	PanelReady
+	// PanelLoading means a read is in flight. It is a state of its own because a
+	// panel that is waiting and a panel that is empty must never look the same:
+	// the reader has to be able to tell slow from dead, exactly as the
+	// conversation's status line does.
+	PanelLoading
 )
 
 // surface is one entry in the replica's rail. gap is empty for a surface the
@@ -277,6 +282,23 @@ type Surfaces struct {
 
 	// diagnosticsWhere says where the log is on disk, or why it is not.
 	diagnosticsWhere func() string
+
+	// loading records the surfaces whose read is in flight. A read is an
+	// asynchronous command; this is the panel's side of it, so the panel can say
+	// "waiting" without waiting for anything itself.
+	loading map[SurfaceID]bool
+
+	// chrome is the shell's presentation state: the tokens and glyphs to draw
+	// with, and the app's one motion engine, which supplies the elapsed time a
+	// loading panel shows. It is set on every render by the shell.
+	chrome chrome
+}
+
+// chrome is what a panel needs to draw a wait in the app's own grammar.
+type chrome struct {
+	tokens Tokens
+	glyphs Glyphs
+	motion Motion
 }
 
 const (
@@ -304,6 +326,7 @@ func NewSurfaces(width, height int, facts SessionFacts, send sendFunc) *Surfaces
 		current:  SurfaceChats,
 		items:    make(map[SurfaceID][]SurfaceItem),
 		supplied: make(map[SurfaceID]bool),
+		loading:  make(map[SurfaceID]bool),
 		themeNote: "not switchable in this build — light, dark and system themes are the " +
 			"shell's work (swarm-erj.30)",
 	}
@@ -317,6 +340,26 @@ func (s *Surfaces) SetSize(width, height int) {
 // SetThemeNote replaces the line Settings shows about appearance. The shell calls
 // it once it can actually switch themes; until then the honest default stands.
 func (s *Surfaces) SetThemeNote(note string) { s.themeNote = note }
+
+// SetChrome hands the panels the shell's presentation state: the tokens and
+// glyphs to draw with, and the app's one motion engine. There is no second tick
+// and no second status format — a loading panel renders through Wait.Line, the
+// same line the conversation uses.
+func (s *Surfaces) SetChrome(t Tokens, g Glyphs, mo Motion) {
+	s.chrome = chrome{tokens: t, glyphs: g, motion: mo}
+}
+
+// Loading reports whether a surface's read is still in flight, which is what the
+// shell arms its motion engine on.
+func (s *Surfaces) Loading(id SurfaceID) bool { return s.loading[id] }
+
+// beginLoad marks a surface as reading. It starts nothing on its own: the shell
+// runs the read command and arms the one ticker.
+func (s *Surfaces) beginLoad(id SurfaceID) { s.loading[id] = true }
+
+// endLoad clears the loading state. A failed read ends the wait too, with the
+// panel then stating the failure rather than waiting forever.
+func (s *Surfaces) endLoad(id SurfaceID) { delete(s.loading, id) }
 
 // SetFacts records the session's current connection facts, so Settings and
 // Devices state this launch rather than the one the host was built with.
@@ -341,6 +384,9 @@ func (s *Surfaces) Current() SurfaceID { return s.current }
 func (s *Surfaces) Open(id SurfaceID) tea.Cmd {
 	s.current = id
 	if id == SurfaceDevices {
+		// The panel says "reading" from this moment, not when the reply lands:
+		// that is the difference between a wait and an empty panel.
+		s.beginLoad(id)
 		return devicesCmd(s.send)
 	}
 	return nil
@@ -399,6 +445,9 @@ func (s *Surfaces) State(id SurfaceID) PanelState {
 	case SurfaceChats:
 		return PanelReady
 	case SurfaceDevices:
+		if s.loading[SurfaceDevices] {
+			return PanelLoading
+		}
 		if !s.devices.read {
 			return PanelEmpty
 		}
@@ -411,6 +460,9 @@ func (s *Surfaces) State(id SurfaceID) PanelState {
 		return PanelReady
 	case SurfaceSettings:
 		return PanelReady
+	}
+	if s.loading[id] {
+		return PanelLoading
 	}
 	if !s.supplied[id] {
 		return PanelUnavailable
@@ -427,6 +479,7 @@ func (s *Surfaces) Apply(msg tea.Msg) bool {
 	switch m := msg.(type) {
 	case devicesMsg:
 		s.devices = keepLastGood(s.devices, m.status)
+		s.endLoad(SurfaceDevices)
 		return true
 	}
 	return false
@@ -587,6 +640,8 @@ func (s *Surfaces) bodyLines(sf surface) []panelLine {
 
 	var lines []panelLine
 	switch s.State(sf.id) {
+	case PanelLoading:
+		lines = append(lines, s.loadingLines(sf.title+" from muse-core", false)...)
 	case PanelUnavailable:
 		lines = append(lines, gapLines(sf)...)
 	case PanelEmpty:
@@ -597,6 +652,44 @@ func (s *Surfaces) bodyLines(sf surface) []panelLine {
 		lines = append(lines, itemLines(s.items[sf.id])...)
 	}
 	return lines
+}
+
+// loadingLines is a panel's waiting state, drawn through the same Wait line the
+// conversation uses. The elapsed time comes from the app's one motion engine, so
+// a panel that is slow shows a moving clock rather than a frozen sentence, and a
+// panel that is dead keeps its last elapsed count and the slow sentence rather
+// than claiming progress. There is no percentage: a Link read has no denominator
+// to report, and inventing one would be the drawn version of a bare -32603.
+func (s *Surfaces) loadingLines(detail string, hasValues bool) []panelLine {
+	width := s.contentWidth()
+	wait := Wait{
+		Kind:           WaitSurface,
+		Detail:         detail,
+		Elapsed:        s.chrome.motion.Elapsed(),
+		ActionOverride: "esc to leave",
+	}
+	lines := []panelLine{
+		{text: "", style: muted},
+		{text: wait.Line(s.chrome.tokens, s.chrome.glyphs, s.chrome.motion, width), raw: true},
+		// The status line drops its action before it truncates its head, which is
+		// right for one row and wrong for a panel: the way out has to survive every
+		// width, because a wait may never hold the keyboard.
+		{text: "esc leaves at once — the read keeps going in the background", style: muted},
+	}
+	// The slow sentence gets its own row rather than competing with the action in
+	// a narrow pane: "the core has not answered" is the one thing a stuck read
+	// must be able to say at any width.
+	if slow := wait.Slow(); slow != "" {
+		lines = append(lines, panelLine{text: slow, style: warnStyle})
+	}
+	note := "The panel is waiting for the core, not empty: no values are shown yet."
+	if hasValues {
+		note = "The values below are the last successful read, not a live one."
+	}
+	return append(lines,
+		panelLine{text: "", style: muted},
+		panelLine{text: note, style: muted},
+	)
 }
 
 // headerLines is the panel's title block: the surface's name, a rule, and the one
@@ -665,7 +758,11 @@ func footerLines(sf surface) []panelLine {
 // then the health it answers, each labelled with where the numbers came from.
 func (s *Surfaces) devicesLines(sf surface) []panelLine {
 	width := s.contentWidth()
-	lines := []panelLine{{text: "", style: muted}}
+	lines := []panelLine{}
+	if s.State(SurfaceDevices) == PanelLoading {
+		lines = append(lines, s.loadingLines("device status", s.devices.read)...)
+	}
+	lines = append(lines, panelLine{text: "", style: muted})
 	lines = append(lines, panelLine{text: "Link", style: sectionStyle})
 
 	transport := s.facts.Transport
@@ -744,7 +841,7 @@ func (s *Surfaces) devicesLines(sf surface) []panelLine {
 			lines = append(lines, boxLines(
 				"link/status did not answer: "+s.devices.statusErr.Error()+
 					". Transport and pairing above are from the launch handshake; anything only a "+
-					"fresh read supplies is marked not read.",
+					"fresh read supplies is marked not read. Press alt+d to read again.",
 				width)...)
 		}
 	}
@@ -762,7 +859,7 @@ func (s *Surfaces) devicesLines(sf surface) []panelLine {
 		// answer, and no health row may stand in for a device that was not read.
 		lines = append(lines, boxLines(
 			"device.health did not answer: "+s.devices.healthErr.Error()+
-				". No health numbers are shown, because none were read.",
+				". No health numbers are shown, because none were read. Press alt+d to read again.",
 			width)...)
 	default:
 		// The values are drawn first and the failed refresh is stated after them:

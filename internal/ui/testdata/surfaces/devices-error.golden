@@ -16,13 +16,15 @@ device.
 ╭─────────────────────────────────────────────────────────────────────╮
 │ link/status did not answer: muse-core closed the connection.        │
 │ Transport and pairing above are from the launch handshake; anything │
-│ only a fresh read supplies is marked not read.                      │
+│ only a fresh read supplies is marked not read. Press alt+d to read  │
+│ again.                                                              │
 ╰─────────────────────────────────────────────────────────────────────╯
 
 Device health · device.health
 ╭───────────────────────────────────────────────────────────────────╮
 │ device.health did not answer: muse-core closed the connection. No │
-│ health numbers are shown, because none were read.                 │
+│ health numbers are shown, because none were read. Press alt+d to  │
+│ read again.                                                       │
 ╰───────────────────────────────────────────────────────────────────╯
 
 alt+d reads link/status and device.health again

@@ -763,7 +763,15 @@ func (c *Client) Call(method string, params any) (json.RawMessage, error) {
 		c.mu.Lock()
 		delete(c.pending, id)
 		c.mu.Unlock()
-		return nil, err
+		// A write can fail because the agent's stdin closed as it exited: that is
+		// the same report as a vanished channel, and the caller deserves the exit
+		// status and the core's last stderr line rather than a bare pipe error.
+		select {
+		case <-c.readDone:
+			return nil, c.exitError()
+		default:
+		}
+		return nil, c.withStderr(err)
 	}
 	select {
 	case msg := <-ch:

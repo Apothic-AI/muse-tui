@@ -1,0 +1,28 @@
+✦ muse · quality: 256 · session chat-mai… · link: mock · paired: no · theme: dark
+ Chats   │Search chats…                 │▣ Devices
+ Search  │  menu: archived (1)          │───────────────────────────────────────────────────────────
+ Feed    │──────────────────────────────│This machine, the Link it holds, and the device health
+ Ideas   │ MAIN CHAT                    │muse-core reports.
+ Goals   │>   Fix the build             │
+ Library │──────────────────────────────│● ○ ○ reading device status · esc to leave
+>Devices │ SIDE CHATS              + new│esc leaves at once — the read keeps going in the background
+         │    Read the plan             │
+         │                              │The panel is waiting for the core, not empty: no values are
+         │                              │shown yet.
+         │                              │
+         │                              │Link
+         │                              │  transport    mock
+         │                              │  paired       no
+         │                              │  registered   not read yet
+         │                              │  muse         — none: no Muse is paired
+         │                              │  node id      not read yet
+         │                              │mock Link — no gadget and no live Muse are involved: the
+         │                              │health below is this host's, answered by muse-core's mock
+         │                              │transport, not read from a device.
+         │                              │
+         │                              │Device health · device.health
+         │                              │not read yet — no device.health reply has arrived in this
+         │                              │session
+         │                              │
+         │                              │alt+d reads link/status and device.health again
+› Menu   │                              │esc back to the conversation · alt+<key> opens another

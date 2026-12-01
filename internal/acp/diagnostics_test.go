@@ -56,7 +56,7 @@ func waitFor(t *testing.T, what string, get func() string, want string) string {
 // The log receives the core's stderr, and nothing else: the prompt sent over ACP
 // must never appear in it.
 func TestSpawnMirrorsStderrToTheDiagnosticsLog(t *testing.T) {
-	script := "echo 'ValueError: unknown transport service' >&2; " +
+	script := "echo 'ValueError: unknown transport service' >&2; sleep 1; " +
 		"printf '{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"ok\":true}}\\n'"
 	var mirror syncBuffer
 	c, err := Spawn([]string{"/bin/sh", "-c", script}, nil, WithDiagnostics(&mirror))
@@ -83,7 +83,7 @@ func TestSpawnMirrorsStderrToTheDiagnosticsLog(t *testing.T) {
 // never the reason a session fails.
 func TestFailingDiagnosticsLogDoesNotBreakTheClient(t *testing.T) {
 	script := "echo 'noise on stderr' >&2; " +
-		"printf '{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"ok\":true}}\\n'"
+		"printf '{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"ok\":true}}\\n'; sleep 1"
 	c, err := Spawn([]string{"/bin/sh", "-c", script}, nil, WithDiagnostics(failingWriter{}))
 	if err != nil {
 		t.Fatalf("spawn: %v", err)

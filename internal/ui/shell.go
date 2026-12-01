@@ -306,13 +306,29 @@ func (m *Model) handleSurfaceKey(msg tea.KeyMsg) (bool, tea.Cmd) {
 		return false, nil
 	}
 	m.panel = string(m.surfaces.Current())
+	if m.surfaces.Loading(m.surfaces.Current()) {
+		// A panel that opened a read uses the app's one motion engine: the same
+		// tick, the same clock. Nothing else may own a timer.
+		m.motion = m.motion.With(SignalPulse, SignalClock)
+		return true, tea.Batch(cmd, m.tickCmd())
+	}
 	return true, cmd
+}
+
+// surfacesLoading reports whether an open panel has a read in flight, which is
+// what keeps the motion engine alive while the conversation is idle.
+func (m Model) surfacesLoading() bool {
+	return m.surfaces != nil && m.surfaces.Loading(m.surfaces.Current())
 }
 
 // surfaceBlock draws the open surface where the conversation would be drawn.
 // The panel is fitted to the pane; a surface that somehow renders nothing is
 // reported as the bug it is rather than left as a blank pane.
 func (m Model) surfaceBlock(w, h int) string {
+	// The panels draw waits with the shell's own tokens, glyphs and engine, so a
+	// loading panel and the conversation's status line are the same grammar at
+	// every tier, including mono.
+	m.surfaces.SetChrome(m.tokens(), m.glyphsFor(), m.motion)
 	body := m.surfaces.View()
 	if strings.TrimSpace(ansi.Strip(body)) == "" {
 		body = m.glyphsFor().Text(GlyphAttention) + " this surface rendered nothing - that is a bug, not an empty panel"

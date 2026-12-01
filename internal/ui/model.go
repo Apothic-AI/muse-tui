@@ -495,7 +495,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.showPermission(req)
 		return m, tea.Batch(m.waitRequest, m.tickCmd())
 	case turnTickMsg:
-		if !m.busy() {
+		// The ticker serves the conversation and the panels: an idle conversation
+		// with a reading panel is still waiting, and must keep its clock moving.
+		if !m.busy() && !m.surfacesLoading() {
 			m.motion = m.motion.Stop()
 			return m, nil
 		}

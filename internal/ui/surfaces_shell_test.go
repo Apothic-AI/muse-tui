@@ -21,6 +21,28 @@ func altKey(r rune) tea.KeyMsg {
 	return tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}, Alt: true}
 }
 
+// deliver runs a command and feeds its message back, following a batch the way
+// the Bubble Tea runtime does. Opening a panel batches the read with the tick, so
+// a test that called cmd() once and stopped would never see the read's reply.
+func deliver(t *testing.T, m Model, cmd tea.Cmd) Model {
+	t.Helper()
+	if cmd == nil {
+		return m
+	}
+	msg := cmd()
+	if batch, ok := msg.(tea.BatchMsg); ok {
+		for _, sub := range batch {
+			m = deliver(t, m, sub)
+		}
+		return m
+	}
+	if msg == nil {
+		return m
+	}
+	m, _ = press(t, m, msg)
+	return m
+}
+
 func press(t *testing.T, m Model, msg tea.Msg) (Model, tea.Cmd) {
 	t.Helper()
 	next, cmd := m.Update(msg)
@@ -161,7 +183,7 @@ func TestDevicesReadsLiveTruthWhenOpened(t *testing.T) {
 	if cmd == nil {
 		t.Fatal("opening Devices must issue a link/status + device.health read")
 	}
-	m, _ = press(t, m, cmd())
+	m = deliver(t, m, cmd)
 
 	flat := trimmed(m.View())
 	for _, want := range []string{"Devices", "transport", "mock", "registered", "hostname", "vici",
@@ -178,7 +200,7 @@ func TestDevicesKeepsLastGoodValuesWhenRefreshFails(t *testing.T) {
 	m := sized(t, fixture(t, "chat-main-1", goldenEntries()), 100, 20)
 	m = withDevices(t, m, devicesSource(t, mockHealth()))
 	m, cmd := press(t, m, altKey('d'))
-	m, _ = press(t, m, cmd())
+	m = deliver(t, m, cmd)
 
 	// The same panel, and now the core stops answering.
 	m, _ = press(t, m, devicesMsg{status: DeviceStatus{
@@ -215,7 +237,7 @@ func TestDevicesFirstReadFailureShowsReasonAndNoRows(t *testing.T) {
 	})
 
 	m, cmd := press(t, m, altKey('d'))
-	m, _ = press(t, m, cmd())
+	m = deliver(t, m, cmd)
 
 	flat := trimmed(m.View())
 	if !strings.Contains(flat, "did not answer") || !strings.Contains(flat, "not connected") {
@@ -281,7 +303,7 @@ func TestGoldenDevicesInTheShell(t *testing.T) {
 	m := sized(t, fixture256(t, "chat-main-1", goldenEntries()), 100, 28)
 	m = withDevices(t, m, devicesSource(t, mockHealth()))
 	m, cmd := press(t, m, altKey('d'))
-	m, _ = press(t, m, cmd())
+	m = deliver(t, m, cmd)
 	golden(t, "shell-devices", trimmed(m.View()))
 }
 
@@ -292,7 +314,7 @@ func TestGoldenDevicesFirstReadFailure(t *testing.T) {
 		return nil, errors.New("muse-core closed the connection")
 	})
 	m, cmd := press(t, m, altKey('d'))
-	m, _ = press(t, m, cmd())
+	m = deliver(t, m, cmd)
 	golden(t, "shell-devices-failed", trimmed(m.View()))
 }
 
