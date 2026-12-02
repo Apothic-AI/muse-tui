@@ -1,0 +1,14 @@
+# golden tier=256 width=80
+[38;5;111m✦[0m [38;5;252mmuse[0m   [38;5;245mlink: unlinked[0m                                  [38;5;245mstep 2 of 6 · bluetooth[0m
+[38;5;238m················································································[0m
+  [1;38;5;252mThis machine has no Bluetooth adapter.[0m
+  [38;5;252mMuse pairs over Bluetooth LE, so the wizard needs one.[0m
+  [38;5;252mUSB adapters work; a desktop without one cannot link a gadget.[0m
+
+
+
+
+  [38;5;252m  [1;38;5;203m✗ this machine has no Bluetooth adapter[0m [38;5;245m·[0m [38;5;252mplug in an adapter, or press m for[0m
+  [38;5;252m  mock link[0m [38;5;245m·[0m [38;5;245mnothing was changed[0m[0m
+
+  [38;5;245mm mock link - esc to go back[0m

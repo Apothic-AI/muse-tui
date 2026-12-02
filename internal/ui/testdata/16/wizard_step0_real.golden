@@ -1,0 +1,14 @@
+# golden tier=16 width=80
+[95m✦[0m [37mmuse[0m   [90mlink: unlinked[0m                                  [90mstep 1 of 6 · readiness[0m
+[90m················································································[0m
+  [1;37mChecking this machine.[0m
+  [37m● core              running (muse-core 0.1.0)[0m
+  [37m● transport         real[0m
+  [37m● state directory   /home/vici/.local/state/muse   (writable)[0m
+  [37m● musegadget        installed 0.4.0 at /opt/musegadget[0m
+  [37m● previous attempt  none[0m
+
+  [37m[1;95m● ○ ○[0m [37mchecking this machine[0m [90m·[0m [90mesc to stop[0m[0m
+  [37mcontinuing[0m
+
+  [90mesc to go back · ctrl+c to quit[0m

@@ -1,0 +1,14 @@
+# golden tier=mono width=80
+* muse   link: unlinked                                  step 2 of 6 - bluetooth
+--------------------------------------------------------------------------------
+  Can't read the Bluetooth state.
+  adapter   could not be read
+
+
+
+
+
+    X can't read the Bluetooth state - bluetoothctl could not be run - press r
+    after Bluetooth is enabled, or press m to rehearse in mock - nothing was
+    changed
+  r try again - m mock link - esc to go back

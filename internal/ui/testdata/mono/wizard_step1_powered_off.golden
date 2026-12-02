@@ -1,0 +1,14 @@
+# golden tier=mono width=80
+* muse   link: unlinked                                  step 2 of 6 - bluetooth
+--------------------------------------------------------------------------------
+  Bluetooth is switched off.
+  adapter   hci0 - switched off
+
+
+
+
+
+    ! Bluetooth is switched off - turn Bluetooth on (rfkill unblock bluetooth,
+  or
+    the desktop's switch), then press r
+  r try again - esc to go back

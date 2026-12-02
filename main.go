@@ -31,6 +31,7 @@ import (
 	"github.com/Apothic-AI/muse-tui/internal/session"
 	"github.com/Apothic-AI/muse-tui/internal/supervisor"
 	"github.com/Apothic-AI/muse-tui/internal/ui"
+	"github.com/Apothic-AI/muse-tui/internal/wizard"
 )
 
 // Version and coreProtocol are this app's half of the version contract:
@@ -398,7 +399,7 @@ func main() {
 	defer sup.Stop()
 	sup.Attach(client, opened.SessionID, resolved.VersionLine)
 
-	p := tea.NewProgram(ui.New(client, ui.Start{
+	model := ui.New(client, ui.Start{
 		SessionID: opened.SessionID,
 		Transport: transport,
 		Paired:    paired,
@@ -413,7 +414,14 @@ func main() {
 		Tier:      *tier,
 		DiagWhere: diagWhere,
 		Events:    sup.Events(),
-	}), tea.WithAltScreen())
+	})
+	// The wizard's launch-time facts: the Bluetooth read it uses when S1 opens,
+	// the state directory S0 reports, and the startup rule (real mode below L3
+	// opens it; mock never does).
+	model.SetAdapterProbe(wizard.ReadBluetooth)
+	model.SetStateDir(roots.State)
+	model.MaybeAutoOpenWizard()
+	p := tea.NewProgram(model, tea.WithAltScreen())
 	if _, err := p.Run(); err != nil {
 		fatal(err)
 	}

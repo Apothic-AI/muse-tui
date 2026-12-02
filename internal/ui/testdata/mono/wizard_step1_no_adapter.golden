@@ -1,0 +1,14 @@
+# golden tier=mono width=80
+* muse   link: unlinked                                  step 2 of 6 - bluetooth
+--------------------------------------------------------------------------------
+  This machine has no Bluetooth adapter.
+  Muse pairs over Bluetooth LE, so the wizard needs one.
+  USB adapters work; a desktop without one cannot link a gadget.
+
+
+
+
+    X this machine has no Bluetooth adapter - plug in an adapter, or press m for
+    mock link - nothing was changed
+
+  m mock link - esc to go back
