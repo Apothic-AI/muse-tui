@@ -1764,3 +1764,73 @@ func TestP3IsIdempotentByEvidenceAndTheRecordSaysWhichEvidence(t *testing.T) {
 		t.Fatalf("P3 ran %d times with a half-evidence probe, want 1", len(recorder2.argv))
 	}
 }
+
+// -- the progress subscription (swarm-h8tp, the wizard drives the provisioner) --
+
+func TestTheLaunchDeliversEveryProgressEventToTheSubscriber(t *testing.T) {
+	// The screen subscribes instead of re-reading the journal: step rows and the
+	// heartbeat sentence must ARRIVE, not be reconstructable after the fact.
+	env := launchEnv(t, false)
+	env.ExeDir = filepath.Join(t.TempDir(), "app")
+	pinnedInstaller(t, env.ExeDir, "#!/bin/sh\nsleep 0.15\nexit 0\n")
+	env.InstallerExec = &recordingExec{} // the helper returns at once; the step still reports
+	env.PkexecProbe = func() bool { return true }
+	env.Token = NewSecret(token())
+
+	// A heartbeat short enough to fire while the installer step runs.
+	env.HeartbeatInterval = 5 * time.Millisecond
+
+	var mu sync.Mutex
+	var events []Progress
+	env.OnProgress = func(p Progress) {
+		mu.Lock()
+		events = append(events, p)
+		mu.Unlock()
+	}
+
+	Provision(context.Background(), env, NoInstaller{}, func() error { return nil }, io.Discard)
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(events) == 0 {
+		t.Fatal("the subscriber received nothing: the screen would have to poll the journal")
+	}
+
+	// Every step that ran is named in words, and the event carries what the row
+	// draws.
+	sawStep := map[Step]bool{}
+	sawHeartbeat := false
+	for _, p := range events {
+		if p.Step == "" {
+			t.Errorf("a progress event named no step: %+v", p)
+		}
+		if strings.TrimSpace(p.Detail) == "" {
+			t.Errorf("a progress event carried no detail: %+v", p)
+		}
+		sawStep[p.Step] = true
+		// The heartbeat is the one with no denominator, and its sentence is a
+		// fact a person reads: it must not pretend to a percentage it lacks.
+		if p.Total == 0 && p.Done < 0 {
+			sawHeartbeat = true
+			if !strings.Contains(p.Detail, "installer doesn't report progress") {
+				t.Errorf("the heartbeat sentence changed: %q", p.Detail)
+			}
+		}
+	}
+	if !sawStep[CoreArtifact] {
+		t.Errorf("no progress for P2; saw %v", sawStep)
+	}
+	if !sawHeartbeat {
+		t.Error("no heartbeat reached the subscriber: a silent step would look hung")
+	}
+}
+
+func TestANilProgressSubscriberIsAllowed(t *testing.T) {
+	// The launch must not require a watcher: a headless run has nobody to tell.
+	env := launchEnv(t, true)
+	env.OnProgress = nil
+	if launch := Provision(context.Background(), env, NoInstaller{},
+		func() error { return nil }, io.Discard); launch.Fatal {
+		t.Fatalf("a launch with no subscriber failed: %s", launch.Message)
+	}
+}

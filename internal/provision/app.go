@@ -70,6 +70,19 @@ type Environment struct {
 	// Now stamps the journal. Nil means the real clock; a test that wants to
 	// prove "this step ran later than that record" supplies one.
 	Now func() time.Time
+	// OnProgress is where the run's visible changes go: the step rows and the
+	// heartbeat sentence that keeps a silent installer from looking hung. Nil is
+	// allowed and means nobody is watching.
+	//
+	// It is called on the Run goroutine only - one at a time, never
+	// concurrently - so a subscriber that wants to hand each event to another
+	// goroutine (a TUI message loop, say) does that itself. Provision does not
+	// own the caller's threading, and a callback that blocked would stall the
+	// heartbeat it exists to deliver.
+	OnProgress func(Progress)
+	// HeartbeatInterval overrides the runner's 300ms tick, so a test does not
+	// have to wait a third of a second to see the heartbeat fire.
+	HeartbeatInterval time.Duration
 	// OfflineProbe overrides the bounded network probe, so a test can be
 	// offline in fact without a network namespace.
 	OfflineProbe func() bool
@@ -191,7 +204,16 @@ func Provision(ctx context.Context, env Environment, repair Repairer, resolve fu
 		resolveErr = resolve()
 		return resolveErr
 	}, &note)
-	journalResult, err := Runner{StateRoot: env.StateRoot, Steps: steps, Now: env.Now}.Run(ctx)
+	journalResult, err := Runner{
+		StateRoot: env.StateRoot,
+		Steps:     steps,
+		Now:       env.Now,
+		// The heartbeat is the reason this exists: without it a silent installer
+		// leaves the screen with a stale detail line, and "nothing is happening"
+		// is indistinguishable from "it is hung".
+		OnProgress:        env.OnProgress,
+		HeartbeatInterval: env.HeartbeatInterval,
+	}.Run(ctx)
 	launch.Result = journalResult
 	launch.Note = note
 	if journalResult.Blocked {
