@@ -8,7 +8,7 @@
 
 
 
-    X the reply stopped after 128 characters - press r to send the hello again -
-    nothing was verified and the partial text is still in the chat
-
+    X 128 characters arrived before the stream stopped - press r to send the
+  hello
+    again - nothing was verified and the partial text is still in the chat
   r tries again - esc leaves the chat open in the shell

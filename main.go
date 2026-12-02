@@ -433,7 +433,7 @@ func main() {
 	// swarm-h8tp: the wizard drives the provisioner for the phases that need it. The
 	// closure is lifecycle's Provision, called with the wizard's context so esc can
 	// cancel the RUN, and with S3's token for the length of that one call.
-	model.SetProvisionRun(func(ctx context.Context, token provision.Secret) (provision.Result, error) {
+	model.SetProvisionRun(func(ctx context.Context, token provision.Secret, onProgress func(provision.Progress)) (provision.Result, error) {
 		launched := provision.Provision(ctx, provision.Environment{
 			DataRoot:     roots.Data,
 			StateRoot:    roots.State,
@@ -443,6 +443,7 @@ func main() {
 			Mock:         wantTransport == "mock",
 			ExplicitCore: override != "",
 			Token:        token,
+			OnProgress:   onProgress,
 		}, provision.NewInstaller(roots.Data), resolveCore, os.Stderr)
 		if launched.Fatal {
 			return launched.Result, errors.New("provisioning could not start")

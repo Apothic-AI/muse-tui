@@ -172,7 +172,7 @@ func TestCancelAtVerifyMarksNotVerified(t *testing.T) {
 	m.pending = "hello ba"
 	m.setVerifyOutcome(wizard.VerifyDropped, len([]rune(m.pending)))
 	body := squash(plain(strings.Join(m.verifyFrame(), "\n")))
-	if !strings.Contains(body, "the reply stopped after 8 characters") {
+	if !strings.Contains(body, "8 characters arrived before the stream stopped") {
 		t.Fatalf("the cancelled attempt does not carry its count:\n%s", body)
 	}
 	if strings.Contains(body, "Verified.") {
@@ -234,5 +234,37 @@ func TestRegisterVerifyGoldens(t *testing.T) {
 				return f.draw(t, g, mo, 80)
 			})
 		}
+	}
+}
+
+// The dropped-stream count is the count of what the screen drew, not of what the
+// model wishes it drew (swarm-v869): the core can send a thought before the answer,
+// the model renders it, and a number that excluded it would disagree with the frame
+// a person is looking at.
+func TestTheDroppedCountIsWhatTheFrameDrew(t *testing.T) {
+	m := launchModel(t, "real", false)
+	m.stateDir = t.TempDir()
+	m.openWizard(wizard.Verify)
+	m.verifyStarted = fixedNow()
+	m.sendVerifyHello = true // the turn this screen is waiting for
+	// A thought plus an answer, the way the core can send it.
+	m.pending = "thinking about it: hello back"
+	streaming := plain(strings.Join(m.verifyFrame(), "\n"))
+	if !strings.Contains(squash(streaming), squash(m.pending)) {
+		t.Fatalf("the stream frame does not draw the text it is counting:\n%s", streaming)
+	}
+	// The turn ends cancelled, which is the dropped case.
+	body := m.pending
+	m, _ = press(t, m, promptDoneMsg{stopReason: "cancelled"})
+	if m.verifyOutcome != wizard.VerifyDropped {
+		t.Fatalf("outcome %v, want dropped", m.verifyOutcome)
+	}
+	if m.verifyChars != len([]rune(body)) {
+		t.Fatalf("the count is %d and the frame drew %d runes", m.verifyChars, len([]rune(body)))
+	}
+	frame := squash(plain(strings.Join(m.verifyFrame(), "\n")))
+	want := itoaPlain(len([]rune(body))) + " characters arrived before the stream stopped"
+	if !strings.Contains(frame, want) {
+		t.Fatalf("the sentence does not carry the drawn count %q:\n%s", want, frame)
 	}
 }

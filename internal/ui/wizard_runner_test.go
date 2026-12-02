@@ -22,7 +22,7 @@ import (
 // realProvision is lifecycle's Provision, wired the way main wires it: mock mode,
 // a temp root, and a resolver that has nothing to do.
 func realProvision(root string) ProvisionRun {
-	return func(ctx context.Context, token provision.Secret) (provision.Result, error) {
+	return func(ctx context.Context, token provision.Secret, onProgress func(provision.Progress)) (provision.Result, error) {
 		launched := provision.Provision(ctx, provision.Environment{
 			DataRoot:     filepath.Join(root, "data"),
 			StateRoot:    filepath.Join(root, "state"),
@@ -32,6 +32,7 @@ func realProvision(root string) ProvisionRun {
 			Mock:         true,
 			ExplicitCore: true,
 			Token:        token,
+			OnProgress:   onProgress,
 		}, nil, func() error { return nil }, io.Discard)
 		return launched.Result, nil
 	}
@@ -101,7 +102,7 @@ func TestCancelStopsTheRunnerAndDoesNotClaimAStopItHasNotSeen(t *testing.T) {
 	started := make(chan struct{})
 	cancelled := make(chan struct{})
 	var once sync.Once
-	run := func(ctx context.Context, _ provision.Secret) (provision.Result, error) {
+	run := func(ctx context.Context, _ provision.Secret, _ func(provision.Progress)) (provision.Result, error) {
 		once.Do(func() { close(started) })
 		<-ctx.Done()
 		close(cancelled)
@@ -150,7 +151,7 @@ func TestResumeStartsWhereTheJournalSays(t *testing.T) {
 		t.Fatal(err)
 	}
 	ran := 0
-	m.SetProvisionRun(func(ctx context.Context, token provision.Secret) (provision.Result, error) {
+	m.SetProvisionRun(func(ctx context.Context, token provision.Secret, _ func(provision.Progress)) (provision.Result, error) {
 		ran++
 		// The runner reads the journal from disk: this asserts what it would see.
 		loaded, err := provision.Load(dir)
@@ -189,7 +190,7 @@ func TestTheTokenReachesTheRunnerOnceAndIsNotKept(t *testing.T) {
 	m.stateDir = dir
 	var seen int
 	var carried string
-	m.SetProvisionRun(func(ctx context.Context, token provision.Secret) (provision.Result, error) {
+	m.SetProvisionRun(func(ctx context.Context, token provision.Secret, _ func(provision.Progress)) (provision.Result, error) {
 		seen++
 		carried = token.Raw()
 		return provision.Result{Journal: provision.NewJournal()}, nil
@@ -228,5 +229,76 @@ func TestNoRunnerIsSaidOutLoud(t *testing.T) {
 	}
 	if err := m.TokenSinkCheck(provision.NewSecret(fakeToken())); err == nil {
 		t.Fatal("the token sink accepted a token it could not place")
+	}
+}
+
+// A progress event may refine the running row and nothing else: counts and statuses
+// are the journal's, so an event cannot report the install finished while the record
+// says two steps are done (swarm-111v's second acceptance clause, in the screen).
+func TestAProgressEventCannotContradictTheJournal(t *testing.T) {
+	m := provModel(t, journalAt(2, provision.Running, fixedNow()), false, false)
+	m.provEvents = make(chan provision.Progress, 4)
+	m.provRunning = true
+	// A lying event: it claims every step is done.
+	m, _ = press(t, m, provProgressMsg{progress: provision.Progress{
+		Step: provision.SDKService, Done: 7, Total: 7, Detail: "installing the muse sdk",
+	}})
+	body := squash(plain(strings.Join(m.provisionFrame(), "\n")))
+	if !strings.Contains(body, "2/7") {
+		t.Fatalf("the event moved the count away from the journal:\n%s", body)
+	}
+	if strings.Contains(body, "7/7") {
+		t.Fatalf("the screen shows a completion the journal does not have:\n%s", body)
+	}
+	// The rows after the running one are still hollow: no step was marked done.
+	if status := m.provJournal.Status(provision.Finalize); status == provision.Done {
+		t.Fatal("the event marked a step done")
+	}
+	// The detail it carried IS shown: an event may say more.
+	if !strings.Contains(body, "installing the muse sdk") {
+		t.Fatalf("the event's detail was dropped:\n%s", body)
+	}
+}
+
+// Done < 0 is the heartbeat: no denominator exists, so no bar is drawn for it.
+func TestTheHeartbeatDrawsNoBar(t *testing.T) {
+	m := provModel(t, journalAt(2, provision.Running, fixedNow()), false, false)
+	m.provEvents = make(chan provision.Progress, 4)
+	m.provRunning = true
+	m, _ = press(t, m, provProgressMsg{progress: provision.Progress{
+		Step: provision.SDKService, Done: -1, Total: 0,
+		Detail: "Working - the installer doesn't report progress.",
+	}})
+	body := plain(strings.Join(m.provisionFrame(), "\n"))
+	if !strings.Contains(squash(body), "the installer doesn't report progress") {
+		t.Fatalf("the heartbeat sentence is not drawn:\n%s", body)
+	}
+	// The overall phase bar is the journal's and stays; what must not appear is a
+	// determinate bar for the RUNNING step, which has no denominator.
+	for _, row := range strings.Split(body, "\n") {
+		if strings.Contains(row, "installer doesn't report progress") && strings.Contains(row, "#") {
+			t.Fatalf("the heartbeat row draws a bar it has no number for: %q", row)
+		}
+		if strings.Contains(row, "0/0") {
+			t.Fatalf("the heartbeat drew a zero denominator: %q", row)
+		}
+	}
+}
+
+// A step that reports its own denominator may show it, and the overall count still
+// comes from the journal.
+func TestAStepDenominatorDoesNotMoveThePhaseCount(t *testing.T) {
+	m := provModel(t, journalAt(2, provision.Running, fixedNow()), false, false)
+	m.provEvents = make(chan provision.Progress, 4)
+	m.provRunning = true
+	m, _ = press(t, m, provProgressMsg{progress: provision.Progress{
+		Step: provision.SDKService, Done: 410, Total: 900, Detail: "downloading musegadget",
+	}})
+	body := squash(plain(strings.Join(m.provisionFrame(), "\n")))
+	if !strings.Contains(body, "2/7") {
+		t.Fatalf("the phase count is not the journal's:\n%s", body)
+	}
+	if !strings.Contains(body, "410/900") {
+		t.Fatalf("the step's own denominator is not shown:\n%s", body)
 	}
 }

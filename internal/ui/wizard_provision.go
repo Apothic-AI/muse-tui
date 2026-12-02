@@ -44,6 +44,9 @@ type ProvisionScreen struct {
 	// yet: a stop that cannot be confirmed is said, never assumed.
 	StillRunning bool
 	CancelMsg    string
+	// Event is the last progress emission, nil before the first one. It refines the
+	// running row's detail and never the counts.
+	Event *provision.Progress
 }
 
 // WizardProvisionScreen is S2 in progress: a determinate progress row from the
@@ -66,8 +69,26 @@ func WizardProvisionScreen(t Tokens, g Glyphs, mo Motion, width int, s Provision
 		// changed, which is why this is slow.
 		w.SlowOverride = "this is one large download"
 	}
-	body := []string{
-		g.ProgressBar(done, total, 10) + "  " + itoaPlain(done) + "/" + itoaPlain(total) + " - " + running,
+	detail := running
+	bar := g.ProgressBar(done, total, 10) + "  " + itoaPlain(done) + "/" + itoaPlain(total)
+	if s.Event != nil {
+		switch {
+		case s.Event.Detail != "":
+			detail = s.Event.Detail
+		}
+		if s.Event.Done > 0 && s.Event.Total > 0 && s.Event.Done < s.Event.Total {
+			// A step's own denominator is shown only while that step is still short of
+			// its own total: an event claiming D == T claims the step finished, and a
+			// step finishes when the JOURNAL says so, not when a byte counter does.
+			bar += "  " + itoaPlain(s.Event.Done) + "/" + itoaPlain(s.Event.Total)
+		}
+	}
+	body := []string{bar + " - " + detail}
+	if s.Event != nil && s.Event.Done < 0 {
+		// Done < 0 is the mechanics' heartbeat: no denominator exists, so nothing here
+		// draws a bar for it. A bar may only measure something the reader wants to be
+		// closer to, and "unknown" is not that.
+		body = append(body, g.Text(GlyphWorking)+" "+s.Event.Detail)
 	}
 	body = append(body, provisionRows(t, g, s.Journal)...)
 	footer := "nothing to do - this finishes on its own " + g.Text(GlyphSep) + " esc stops it " + g.Text(GlyphSep) + " logs: ~/.local/state/muse/logs/"
@@ -289,6 +310,12 @@ func (m *Model) provTick() {
 	if m.wizard == nil || m.wizard.step != wizard.Provision {
 		return
 	}
+	if m.provRunning {
+		// The runner is emitting: its detail arrives as events, so the journal is read
+		// only when a run finishes. Polling it as well would be a second reader of the
+		// same fact, and the slower one would win the frame.
+		return
+	}
 	before, _ := m.provJournal.Progress()
 	m.loadJournal()
 	after, _ := m.provJournal.Progress()
@@ -309,6 +336,7 @@ func (m Model) provisionFrame() []string {
 		Mock:         m.pairingMock(),
 		Viewer:       !m.provRunnerAvailable(),
 		StillRunning: m.provStopped && m.provRunning,
+		Event:        m.provEvent,
 		// Mock is the developer path: the design says an install must never block it,
 		// so the line appears whenever this launch can still use mock.
 		MockPath:  m.pairingMock(),
@@ -382,7 +410,7 @@ func (m *Model) handleProvisionKey(msg tea.KeyMsg) (bool, tea.Cmd) {
 // The wizard supplies the context so cancel can reach a running step; it does not
 // build the runner, because the step table belongs to provisioning and a second
 // table would be a second install path.
-type ProvisionRun func(ctx context.Context, token provision.Secret) (provision.Result, error)
+type ProvisionRun func(ctx context.Context, token provision.Secret, onProgress func(provision.Progress)) (provision.Result, error)
 
 // SetProvisionRun installs the runner. Nil leaves S2 a viewer, which the screen
 // says out loud rather than drawing a progress bar that cannot move.
@@ -411,13 +439,56 @@ func (m *Model) startProvisionRun(token provision.Secret) tea.Cmd {
 	m.provRunning = true
 	m.provStopped = false
 	m.provFailure = nil
+	m.provEvent = nil
 	m.motion = m.motion.With(SignalClock, SignalPulse)
 	run := m.provisionRun
+	// Buffered so the callback never blocks: the mechanics promise that a blocking
+	// consumer must not stall the install, and the way to keep that promise here is
+	// to drop an event rather than wait for the render.
+	events := make(chan provision.Progress, 8)
+	m.provEvents = events
+	progress := func(p provision.Progress) {
+		select {
+		case events <- p:
+		default:
+		}
+	}
 	return func() tea.Msg {
 		defer cancel()
-		result, err := run(ctx, token)
+		result, err := run(ctx, token, progress)
 		return provDoneMsg{result: result, err: err}
 	}
+}
+
+// provProgressMsg is one visible change from the runner.
+type provProgressMsg struct{ progress provision.Progress }
+
+// waitProvisionEvent reads one event. It is re-issued after every event, so the
+// screen follows the run without polling the journal for the running detail.
+func (m Model) waitProvisionEvent() tea.Cmd {
+	events := m.provEvents
+	if events == nil {
+		return nil
+	}
+	return func() tea.Msg {
+		p, ok := <-events
+		if !ok {
+			return nil
+		}
+		return provProgressMsg{progress: p}
+	}
+}
+
+// applyProvisionProgress keeps the running detail current WITHOUT touching the
+// counts: the journal is the only place a step becomes done, so an event can say
+// more but it can never say "finished" on its own.
+func (m *Model) applyProvisionProgress(p provision.Progress) {
+	if !m.provRunning {
+		return
+	}
+	event := p
+	m.provEvent = &event
+	m.refreshWizard()
 }
 
 // applyProvision records what a finished run left behind.

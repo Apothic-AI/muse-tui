@@ -8,7 +8,7 @@
 
 
 
-  [38;5;252m  [1;38;5;203m✗ the reply stopped after 128 characters[0m [38;5;245m·[0m [38;5;252mpress r to send the hello again[0m [38;5;245m·[0m[0m
-  [38;5;252m  [38;5;245mnothing was verified and the partial text is still in the chat[0m[0m
-
+  [38;5;252m  [1;38;5;203m✗ 128 characters arrived before the stream stopped[0m [38;5;245m·[0m [38;5;252mpress r to send the[0m
+  [38;5;252mhello[0m
+  [38;5;252m  again[0m [38;5;245m·[0m [38;5;245mnothing was verified and the partial text is still in the chat[0m[0m
   [38;5;245mr tries again · esc leaves the chat open in the shell[0m

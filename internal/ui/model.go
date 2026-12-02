@@ -197,6 +197,10 @@ type Model struct {
 	provisionRun ProvisionRun
 	provCancel   context.CancelFunc
 	provRunning  bool
+	// The runner's emissions (swarm-h8tp, seam swarm-111v): a channel it writes to
+	// without blocking, and the last event, which refines the running row's detail.
+	provEvents chan provision.Progress
+	provEvent  *provision.Progress
 	// tokenCmd carries the command a token handoff started (swarm-h8tp): the sink
 	// cannot return a tea.Cmd, so the field holds it until submitToken returns.
 	tokenCmd tea.Cmd
@@ -657,6 +661,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case provDoneMsg:
 		m.applyProvision(msg)
 		return m, nil
+	case provProgressMsg:
+		m.applyProvisionProgress(msg.progress)
+		return m, m.waitProvisionEvent()
 	case pairStartMsg:
 		if msg.err != nil {
 			m.setPairOutcome(provision.PairServiceUnreachable)

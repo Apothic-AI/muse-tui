@@ -201,8 +201,11 @@ func SentenceFor(outcome VerifyOutcome, chars int) VerifyWords {
 			Kept: "nothing was verified",
 		}
 	case VerifyDropped:
+		// "arrived", not "of the reply": the count is of the text that reached the
+		// screen, which can include a thought the core sent before the answer. The
+		// number and the sentence have to name the same thing (swarm-v869).
 		return VerifyWords{
-			What: "the reply stopped after " + itoa(chars) + " characters", Failure: true,
+			What: itoa(chars) + " characters arrived before the stream stopped", Failure: true,
 			Do:   "press r to send the hello again",
 			Kept: "nothing was verified and the partial text is still in the chat",
 		}
