@@ -1,0 +1,307 @@
+// Package release builds the layout the resolver looks for FIRST: a TUI binary
+// with a runnable core beside it at <exedir>/core/current.
+//
+// The reading half has existed since swarm-erj.35 and is tested; the writing half
+// did not exist, so every first run in a built tree was a developer flag
+// (--core ../muse-core/run.sh) or a fixture that hand-placed a fake core at the
+// bundled path. This package closes that gap (swarm-m9aa).
+//
+// The tree it produces:
+//
+//	<root>/muse-tui                 the binary
+//	<root>/core/<version>-<sha8>/   the artifact: wheel, manifest.json,
+//	                                bin/muse-core, lib/ (the installed wheel)
+//	<root>/core/current -> <version>-<sha8>
+//
+// Two decisions are recorded here rather than left to whoever reads the code:
+//
+//   - The interpreter is the SYSTEM python3, not a shipped venv. A venv carries
+//     bin/python as a symlink to the machine that built it, which is a path outside
+//     the tree and exactly what the self-containment guard forbids. The wheel's
+//     dependencies are installed into lib/ at BUILD time, so the first run needs no
+//     network; the cost, stated rather than bundled quietly, is that the host must
+//     have python3 >= 3.10. No 40 MB venv travels with the app.
+//   - The version directory name ends in the first eight hex digits of the artifact
+//     sha256. That is a real identity for the bytes inside, and the resolver never
+//     parses it: it reads current/manifest.json.
+package release
+
+import (
+	"context"
+	_ "embed"
+	"encoding/json"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+)
+
+// Launcher is bin/muse-core. It is embedded from launcher.sh so the script is a
+// file a shell can be tested against, not a string literal nobody can lint.
+//
+//go:embed launcher.sh
+var Launcher string
+
+// Layout constants. EntryPoint and CurrentLink are the resolver's, not this
+// package's invention: a test asserts they equal lifecycle's, because a release
+// tree that disagrees with its reader is a tree nobody can spawn.
+// newlineByte is the line separator this file uses in string handling. It is a
+// named byte rather than a literal so the tooling that wrote this file cannot
+// silently turn an escape into a real newline inside a Go string.
+var newlineByte = byte(10)
+
+const (
+	BinaryName   = "muse-tui"
+	CoreDir      = "core"
+	CurrentLink  = "current"
+	EntryPoint   = "bin/muse-core"
+	LibDir       = "lib"
+	ManifestName = "manifest.json"
+)
+
+// Options is one build.
+type Options struct {
+	// ModuleDir is the muse-tui module (contains main.go).
+	ModuleDir string
+	// CoreDir is the muse-core checkout (contains scripts/build_artifact.py).
+	CoreDir string
+	// OutDir is where the release tree is written.
+	OutDir string
+	// Python is the interpreter used to BUILD. Empty means python3.
+	Python string
+}
+
+// Manifest is what build_artifact.py writes beside the wheel.
+type Manifest struct {
+	Version        string   `json:"version"`
+	Artifact       string   `json:"artifact"`
+	ArtifactSHA256 string   `json:"artifact_sha256"`
+	CoreProtocol   int      `json:"core_protocol"`
+	RequiresPython string   `json:"requires_python"`
+	Dependencies   []string `json:"dependencies"`
+}
+
+// Tree describes what was built, including the sizes a report must state.
+type Tree struct {
+	Root           string
+	Binary         string
+	VersionDir     string
+	Version        string
+	Artifact       string
+	ArtifactSHA256 string
+	CoreProtocol   int
+	RequiresPython string
+	Dependencies   []string
+	// BuildPython is the python major.minor the dependencies were installed for;
+	// the launcher refuses to run under a different one.
+	BuildPython string
+	LibBytes    int64
+	TotalBytes  int64
+}
+
+// Build produces the tree. Every failure is one sentence naming the step.
+func Build(ctx context.Context, o Options) (Tree, error) {
+	if o.ModuleDir == "" || o.CoreDir == "" || o.OutDir == "" {
+		return Tree{}, fmt.Errorf("release: ModuleDir, CoreDir and OutDir are all required")
+	}
+	if o.Python == "" {
+		o.Python = "python3"
+	}
+	module, err := filepath.Abs(o.ModuleDir)
+	if err != nil {
+		return Tree{}, fmt.Errorf("release: module directory %q: %v", o.ModuleDir, err)
+	}
+	core, err := filepath.Abs(o.CoreDir)
+	if err != nil {
+		return Tree{}, fmt.Errorf("release: core directory %q: %v", o.CoreDir, err)
+	}
+	root, err := filepath.Abs(o.OutDir)
+	if err != nil {
+		return Tree{}, fmt.Errorf("release: output directory %q: %v", o.OutDir, err)
+	}
+	if err := os.MkdirAll(root, 0o755); err != nil {
+		return Tree{}, fmt.Errorf("release: cannot create %s: %v", root, err)
+	}
+
+	binary := filepath.Join(root, BinaryName)
+	if out, err := run(ctx, module, "go", "build", "-trimpath", "-o", binary, "."); err != nil {
+		return Tree{}, fmt.Errorf("release: go build failed: %v: %s", err, firstLine(out))
+	}
+
+	dist := filepath.Join(root, ".dist")
+	m, err := buildArtifact(ctx, o.Python, core, dist)
+	if err != nil {
+		return Tree{}, err
+	}
+	sha8 := m.ArtifactSHA256
+	if len(sha8) > 8 {
+		sha8 = sha8[:8]
+	}
+	if sha8 == "" {
+		return Tree{}, fmt.Errorf("release: the artifact manifest carried no artifact_sha256, so the version directory cannot be named")
+	}
+	versionDir := filepath.Join(root, CoreDir, m.Version+"-"+sha8)
+	if err := os.MkdirAll(filepath.Join(versionDir, filepath.Dir(EntryPoint)), 0o755); err != nil {
+		return Tree{}, fmt.Errorf("release: cannot create %s: %v", versionDir, err)
+	}
+
+	// The wheel travels with the tree: it is what a later verification and a
+	// rollback compare against, and manifest.json is what the resolver reads.
+	wheel := filepath.Join(dist, m.Artifact)
+	if err := copyFile(wheel, filepath.Join(versionDir, m.Artifact), 0o644); err != nil {
+		return Tree{}, err
+	}
+	manifestBytes, err := json.MarshalIndent(m, "", "  ")
+	if err != nil {
+		return Tree{}, fmt.Errorf("release: cannot encode the manifest: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(versionDir, ManifestName), append(manifestBytes, newlineByte), 0o644); err != nil {
+		return Tree{}, fmt.Errorf("release: cannot write %s: %v", versionDir, err)
+	}
+
+	// The python minor the dependencies were installed FOR. It is recorded beside
+	// the launcher and checked by it, because a mismatched interpreter otherwise
+	// fails as an ImportError inside a shared object, which tells a user nothing.
+	buildPython, err := pythonMinor(ctx, o.Python, root)
+	if err != nil {
+		return Tree{}, err
+	}
+	if err := os.WriteFile(filepath.Join(versionDir, "python-version"), []byte(buildPython+string(newlineByte)), 0o644); err != nil {
+		return Tree{}, fmt.Errorf("release: cannot record the build interpreter in %s: %v", versionDir, err)
+	}
+
+	lib := filepath.Join(versionDir, LibDir)
+	if out, err := run(ctx, root, o.Python, "-m", "pip", "install",
+		"--quiet", "--disable-pip-version-check", "--no-warn-script-location",
+		"--target", lib, wheel); err != nil {
+		return Tree{}, fmt.Errorf("release: installing the wheel's dependencies into %s failed: %v: %s", lib, err, firstLine(out))
+	}
+	// pip installs console scripts under lib/bin, and each carries the BUILD
+	// interpreter's absolute path in its shebang. The entry point is the launcher
+	// below, so those scripts are removed rather than shipped: a path to the machine
+	// that built the artifact is exactly what the self-containment guard forbids, and
+	// it would break the moment the tree is copied to another host.
+	if err := os.RemoveAll(filepath.Join(lib, "bin")); err != nil {
+		return Tree{}, fmt.Errorf("release: cannot remove the console scripts pip wrote into %s: %v", lib, err)
+	}
+	launcher := filepath.Join(versionDir, EntryPoint)
+	if err := os.WriteFile(launcher, []byte(Launcher), 0o755); err != nil {
+		return Tree{}, fmt.Errorf("release: cannot write the launcher %s: %v", launcher, err)
+	}
+
+	// current is RELATIVE: an absolute link would make the tree non-relocatable and
+	// would point outside itself as soon as the tree moved.
+	current := filepath.Join(root, CoreDir, CurrentLink)
+	_ = os.Remove(current)
+	if err := os.Symlink(filepath.Base(versionDir), current); err != nil {
+		return Tree{}, fmt.Errorf("release: cannot point %s at %s: %v", current, filepath.Base(versionDir), err)
+	}
+	if err := os.RemoveAll(dist); err != nil {
+		return Tree{}, fmt.Errorf("release: cannot remove the staging directory %s: %v", dist, err)
+	}
+
+	t := Tree{
+		Root: root, Binary: binary, VersionDir: versionDir, Version: m.Version,
+		Artifact: m.Artifact, ArtifactSHA256: m.ArtifactSHA256, CoreProtocol: m.CoreProtocol,
+		RequiresPython: m.RequiresPython, Dependencies: m.Dependencies, BuildPython: buildPython,
+	}
+	if t.LibBytes, err = dirBytes(lib); err != nil {
+		return Tree{}, err
+	}
+	if t.TotalBytes, err = dirBytes(root); err != nil {
+		return Tree{}, err
+	}
+	return t, nil
+}
+
+// buildArtifact runs muse-core's own builder and parses the manifest it prints.
+func buildArtifact(ctx context.Context, python, core, dist string) (Manifest, error) {
+	script := filepath.Join(core, "scripts", "build_artifact.py")
+	if _, err := os.Stat(script); err != nil {
+		return Manifest{}, fmt.Errorf("release: no artifact builder at %s: %v", script, err)
+	}
+	out, err := run(ctx, core, python, script, "--dist", dist)
+	if err != nil {
+		return Manifest{}, fmt.Errorf("release: building the core artifact failed: %v: %s", err, firstLine(out))
+	}
+	var m Manifest
+	found := false
+	for _, line := range strings.Split(out, string(newlineByte)) {
+		line = strings.TrimSpace(line)
+		if !strings.HasPrefix(line, "{") {
+			continue
+		}
+		if json.Unmarshal([]byte(line), &m) == nil && m.Version != "" {
+			found = true
+		}
+	}
+	if !found {
+		return Manifest{}, fmt.Errorf("release: the artifact builder printed no manifest JSON: %s", firstLine(out))
+	}
+	if m.Artifact == "" || m.ArtifactSHA256 == "" {
+		return Manifest{}, fmt.Errorf("release: the artifact manifest is missing artifact or artifact_sha256")
+	}
+	return m, nil
+}
+
+// pythonMinor asks the build interpreter what it is, so the tree can state the ABI
+// its compiled dependencies require instead of discovering it at import time.
+func pythonMinor(ctx context.Context, python, dir string) (string, error) {
+	out, err := run(ctx, dir, python, "-c", "import sys;print('%d.%d' % sys.version_info[:2])")
+	if err != nil {
+		return "", fmt.Errorf("release: cannot ask %s for its version: %v: %s", python, err, firstLine(out))
+	}
+	v := strings.TrimSpace(out)
+	if v == "" {
+		return "", fmt.Errorf("release: %s reported no version", python)
+	}
+	return v, nil
+}
+
+func run(ctx context.Context, dir string, name string, args ...string) (string, error) {
+	cmd := exec.CommandContext(ctx, name, args...)
+	cmd.Dir = dir
+	out, err := cmd.CombinedOutput()
+	return string(out), err
+}
+
+func copyFile(from, to string, mode os.FileMode) error {
+	data, err := os.ReadFile(from)
+	if err != nil {
+		return fmt.Errorf("release: cannot read %s: %v", from, err)
+	}
+	if err := os.WriteFile(to, data, mode); err != nil {
+		return fmt.Errorf("release: cannot write %s: %v", to, err)
+	}
+	return nil
+}
+
+func dirBytes(root string) (int64, error) {
+	var total int64
+	err := filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.Type().IsRegular() {
+			info, ierr := d.Info()
+			if ierr != nil {
+				return ierr
+			}
+			total += info.Size()
+		}
+		return nil
+	})
+	if err != nil {
+		return 0, fmt.Errorf("release: measuring %s: %v", root, err)
+	}
+	return total, nil
+}
+
+func firstLine(s string) string {
+	s = strings.TrimSpace(s)
+	if i := strings.IndexByte(s, newlineByte); i >= 0 {
+		return s[:i]
+	}
+	return s
+}
