@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -154,6 +155,10 @@ func main() {
 	}
 
 	switch fault {
+	case "ignore_term":
+		// A core that refuses to die on SIGTERM. The app must escalate, or quitting
+		// leaves a core holding the service socket - the orphan swarm-njji exists for.
+		signal.Ignore(syscall.SIGTERM)
 	case "exit_immediately":
 		os.Exit(1)
 	case "never_exits", "handshake_silent":
