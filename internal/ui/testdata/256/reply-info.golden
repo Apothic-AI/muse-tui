@@ -1,0 +1,6 @@
+# golden tier=256 width=80
+  version       0.1.0
+  node          node-abc (when paired)
+  bluetooth name MuseGadgetA1B2C3
+  paired        no
+  sdk token     48 chars, sha256 1a2b3c4d

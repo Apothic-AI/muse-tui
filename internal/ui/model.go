@@ -772,6 +772,7 @@ func (m Model) runSlash(text string) tea.Cmd {
 /status           Link transport / pairing / registration
 /info             device.info — musegadget identity and pairing state
 /doctor           device.doctor — setup checks and troubleshooting
+/raw <name>       a reply as the core sent it — developer view, not a surface
 /history          newest events for this chat (≤ 50)
 /logs             the core's own stderr tail — diagnostics, not Muse
 /run <cmd>        system.run — run a shell command here
@@ -786,13 +787,15 @@ func (m Model) runSlash(text string) tea.Cmd {
 	case "new":
 		return m.newSessionCmd
 	case "health":
-		return m.ext("_ai.apothic/muse/device/health", nil, "health")
+		return m.extRender(deviceHealthMethod, nil, "health", healthReply)
 	case "status":
-		return m.ext("_ai.apothic/muse/link/status", nil, "link status")
+		return m.extRender(linkStatusMethod, nil, "link status", statusReply)
 	case "info":
-		return m.extRender(deviceInfoMethod, nil, "info", cliRender("info"))
+		return m.extRender(deviceInfoMethod, nil, "info", infoReply)
 	case "doctor":
-		return m.extRender(deviceDoctorMethod, nil, "doctor", cliRender("doctor"))
+		return m.extRender(deviceDoctorMethod, nil, "doctor", doctorReply)
+	case "raw":
+		return m.rawCmd(args)
 	case "logs":
 		return func() tea.Msg {
 			return extResultMsg{
@@ -801,8 +804,8 @@ func (m Model) runSlash(text string) tea.Cmd {
 			}
 		}
 	case "history":
-		return m.ext("_ai.apothic/muse/link/history",
-			map[string]any{"session_id": m.sessionID}, "history")
+		return m.extRender("_ai.apothic/muse/link/history",
+			map[string]any{"session_id": m.sessionID}, "history", historyReply)
 	case "voice":
 		return m.runVoiceCmd(args)
 	case "run":
@@ -1225,9 +1228,30 @@ func humanBytes(n int) string {
 // renderFunc turns an extension reply into transcript text.
 type renderFunc func(map[string]any) (string, error)
 
-// ext calls a Muse extension and renders the JSON result.
+// ext calls a Muse extension this build has no decoder for. It is the honest
+// default the bead asks for: a counted sentence naming /raw, never a payload
+// dumped into the transcript.
 func (m Model) ext(method string, params map[string]any, title string) tea.Cmd {
-	return m.extRender(method, params, title, jsonBody)
+	return m.extRender(method, params, title, unknownReply(method))
+}
+
+// rawCmd implements /raw <name>: the developer escape hatch, and the only place
+// a reply is printed as it arrived. The title says "raw" so a reader can never
+// mistake a developer view for a surface.
+func (m Model) rawCmd(args []string) tea.Cmd {
+	if len(args) == 0 {
+		return func() tea.Msg {
+			return errMsg{fmt.Errorf("usage: /raw <name> - raw reads health, status, info or doctor, " +
+				"or any _ai.apothic/muse/ method that needs no arguments")}
+		}
+	}
+	method, ok := rawMethod(args[0])
+	if !ok {
+		return func() tea.Msg {
+			return errMsg{fmt.Errorf("raw: %q is not a method this shell can call without arguments", args[0])}
+		}
+	}
+	return m.extRender(method, nil, "raw - developer view - "+method, jsonBody)
 }
 
 // sender is the extension seam for this model: the ACP client in the app, a
@@ -1259,7 +1283,10 @@ func extCmd(send sendFunc, method string, params map[string]any, title string, r
 			return errMsg{err}
 		}
 		if failed, reason := failureOf(out); failed {
-			return extResultMsg{title: title, body: reason, failed: true}
+			// Not the bare reason: a failure says what failed, why, what to do and
+			// what was not changed (design-system 8.8), and failureBody builds it
+			// through Notice.Validate so a half-anatomy cannot be drawn.
+			return extResultMsg{title: title, body: failureBody(method, title, reason), failed: true}
 		}
 		body, err := render(out)
 		if err != nil {

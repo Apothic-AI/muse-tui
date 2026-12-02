@@ -6,7 +6,8 @@ import (
 )
 
 // /info and /doctor dispatch to the musegadget CLI passthroughs with no params,
-// and render their output as an exit status plus lines, never raw JSON.
+// and render their output decoded, never raw JSON. What the decoded copy says is
+// pinned in replies_test.go and the reply goldens; this test is the dispatch.
 func TestSlashInfoAndDoctorDispatchParamFree(t *testing.T) {
 	cases := []struct {
 		command string
@@ -48,11 +49,8 @@ func TestSlashInfoAndDoctorDispatchParamFree(t *testing.T) {
 		if res.failed {
 			t.Fatalf("%s: an exit-0 reply must not be marked failed: %q", tc.command, res.body)
 		}
-		if !strings.Contains(res.body, "exit status 0") {
-			t.Fatalf("%s: body must show the exit status, got %q", tc.command, res.body)
-		}
-		if !strings.Contains(res.body, strings.Split(tc.stdout, "\n")[0]) {
-			t.Fatalf("%s: body must show the check lines, got %q", tc.command, res.body)
+		if strings.TrimSpace(res.body) == "" {
+			t.Fatalf("%s: rendered no body at all", tc.command)
 		}
 		if strings.Contains(res.body, `"stdout"`) || strings.Contains(res.body, "{") {
 			t.Fatalf("%s: body must not be raw JSON, got %q", tc.command, res.body)

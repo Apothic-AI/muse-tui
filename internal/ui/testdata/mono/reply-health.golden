@@ -1,0 +1,8 @@
+# golden tier=mono width=80
+  hostname      vici
+  version       muse-core/0.1.0
+  uptime        3d 4h
+  load 1/5/15   0.42 0.51 0.60
+  memory        5.2 GiB free of 15.6 GiB
+  disk          120.4 GB free of 460.0 GB
+  temperature   42.0 C

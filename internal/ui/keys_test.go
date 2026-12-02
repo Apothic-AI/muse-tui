@@ -38,8 +38,16 @@ func TestExtCmdFlagsOKFalse(t *testing.T) {
 	if !res.failed {
 		t.Fatal("a reply with ok:false must be marked failed")
 	}
-	if res.body != "path must be absolute" {
-		t.Fatalf("failure reason = %q, want the one-line error", res.body)
+	// The reason is carried, but never on its own: a failure says what failed,
+	// what to do and what was not changed (design-system 8.8).
+	if !strings.Contains(res.body, "path must be absolute") {
+		t.Fatalf("failure body %q dropped the reason", res.body)
+	}
+	if !strings.Contains(res.body, "nothing was changed") {
+		t.Fatalf("failure body %q does not say what was not changed", res.body)
+	}
+	if res.body == "path must be absolute" {
+		t.Fatalf("a failure body may not be the bare reason")
 	}
 }
 

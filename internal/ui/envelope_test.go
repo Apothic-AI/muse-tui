@@ -197,7 +197,9 @@ func TestCLIRendersPayloadOnlyReply(t *testing.T) {
 	if !ok {
 		t.Fatalf("want extResultMsg, got %T: %#v", msg, msg)
 	}
-	for _, want := range []string{"exit status 0", "  node_id: node-abc"} {
+	// The reply is decoded now (swarm-erj.54): the payload's field becomes a row,
+	// and the envelope's own keys never reach the screen.
+	for _, want := range []string{"node", "node-abc"} {
 		if !strings.Contains(res.body, want) {
 			t.Fatalf("info body %q is missing %q", res.body, want)
 		}

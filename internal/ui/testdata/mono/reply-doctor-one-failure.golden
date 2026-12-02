@@ -1,0 +1,8 @@
+# golden tier=mono width=80
+musegadget 0.1.0
+  fail  Pairing  Cannot read saved pairing.
+  ok    Service  musegadget.service is active.
+  ok    Bluetooth Default controller is powered on.
+  warn  Root CAs The system trust store still trusts a retired root.
+2 of 4 checks pass - 1 warned - 1 failed
+remedy: Run sudo musegadget doctor to read the root-owned state directory.
