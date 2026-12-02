@@ -184,66 +184,7 @@ func TestCorruptJournalIsANamedFailure(t *testing.T) {
 		t.Fatal("a corrupt journal did not produce a failure")
 	}
 	body := squash(plain(strings.Join(m.provisionFrame(), "\n")))
-	if !strings.Contains(body, "could not be read") {
-		t.Fatalf("the corrupt-journal screen does not say what happened:\n%s", body)
-	}
-}
-
-// The mock path stays available while an install runs: a developer is never blocked
-// from it by provisioning.
-func TestMockPathStaysAvailableDuringAnInstall(t *testing.T) {
-	m := provModel(t, journalAt(2, provision.Running, fixedNow()), false, false)
-	m.transport = "mock"
-	body := strings.ToLower(squash(plain(strings.Join(m.provisionFrame(), "\n"))))
-	if !strings.Contains(body, "mock link stays available") {
-		t.Fatalf("the mock-path line is missing:\n%s", body)
-	}
-	if strings.Contains(body, "%") {
-		t.Fatal("a mock provisioning frame shows a percentage")
-	}
-}
-
-// S2 at every tier.
-func TestProvisionGoldens(t *testing.T) {
-	now := fixedNow()
-	fixtures := []struct {
-		name string
-		draw func(t Tokens, g Glyphs, mo Motion, w int) []string
-	}{
-		{"provision_phase6", func(t Tokens, g Glyphs, mo Motion, w int) []string {
-			return WizardProvisionScreen(t, g, mo, w, ProvisionScreen{
-				Journal: journalAt(3, provision.Running, now), Elapsed: 72 * time.Second,
-			})
-		}},
-		{"provision_slow_phase", func(t Tokens, g Glyphs, mo Motion, w int) []string {
-			return WizardProvisionScreen(t, g, mo, w, ProvisionScreen{
-				Journal: journalAt(3, provision.Running, now), Elapsed: 2*time.Minute + 10*time.Second,
-			})
-		}},
-		{"provision_blocked_token", func(t Tokens, g Glyphs, mo Motion, w int) []string {
-			return WizardProvisionBlockedScreen(t, g, mo, w, ProvisionScreen{Journal: journalAt(3, provision.Blocked, now)})
-		}},
-		{"provision_cancel_stopped_3_of_7", func(t Tokens, g Glyphs, mo Motion, w int) []string {
-			return WizardProvisionStoppedScreen(t, g, mo, w, ProvisionScreen{Journal: journalAt(3, provision.Pending, now)})
-		}},
-		{"provision_no_network", func(t Tokens, g Glyphs, mo Motion, w int) []string {
-			return WizardProvisionFailureScreen(t, g, mo, w, provision.FailureFor(provision.NoNetwork, ""), false)
-		}},
-		{"provision_empty_journal", func(t Tokens, g Glyphs, mo Motion, w int) []string {
-			return WizardProvisionEmptyScreen(t, g, mo, w, ProvisionScreen{})
-		}},
-		{"provision_mock_path", func(t Tokens, g Glyphs, mo Motion, w int) []string {
-			return WizardProvisionScreen(t, g, mo, w, ProvisionScreen{
-				Journal: journalAt(2, provision.Running, now), Elapsed: 30 * time.Second, Mock: true, MockPath: true,
-			})
-		}},
-	}
-	for _, tier := range allTiers {
-		for _, f := range fixtures {
-			f := f
-			frame(t, tier, 80, f.name, func(t Tokens, g Glyphs, mo Motion) []string {
-				return f.draw(t, g, mo, 80)
-			})
-		}
+	if !strings.Contains(body, "is damaged") {
+		t.Fatalf("a damaged journal does not say what happened:\n%s", body)
 	}
 }

@@ -20,6 +20,7 @@ package ui
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"time"
 
@@ -228,14 +229,15 @@ func WizardProvisionFailureScreen(t Tokens, g Glyphs, mo Motion, width int, fail
 	if done == "" {
 		done = "press r to try this phase again"
 	}
-	body := []string{
-		failure.Sentence,
-		"The install stopped here. Nothing that was already installed was removed or changed.",
-	}
-	return wizardScreen(t, g, mo, width, wizard.Provision, "The install stopped.", body,
-		wizardNotice(t, g, width, Notice{
-			Class: NoticeFailure, What: failure.Sentence, Do: done, Kept: "nothing that was already installed was changed",
-		}), "r tries again "+g.Text(GlyphSep)+" esc leaves the wizard", mock)
+	// The notice goes in the BODY, not the slot: the slot is three rows and a
+	// two-row sentence plus its remedy is four, so the remedy - the only part a
+	// person can act on - was the row that got clipped.
+	body := wizardNotice(t, g, width, Notice{
+		Class: NoticeFailure, What: failure.Sentence, Do: done,
+		Kept: "nothing that was already installed was changed",
+	})
+	return wizardScreen(t, g, mo, width, wizard.Provision, "The install stopped.", body, nil,
+		"r tries again "+g.Text(GlyphSep)+" esc leaves the wizard", mock)
 }
 
 // WizardProvisionStoppedScreen is cancel: a state, not a failure. It says how far
@@ -294,13 +296,51 @@ func (m *Model) enterProvision() {
 func (m *Model) loadJournal() {
 	journal, err := provision.Load(m.stateDir)
 	if err != nil {
-		m.provFailure = &provision.Failure{
-			Sentence: "The install record could not be read, so this screen cannot say what was done.",
-		}
+		m.provFailure = journalFailure(err)
 		m.provJournal = provision.NewJournal()
 		return
 	}
 	m.provJournal = journal
+}
+
+// journalFailure turns a record the screen cannot use into the sentence its remedy
+// needs (swarm-h8tp, lifecycle's split).
+//
+// Three facts, three sentences, because the safe recovery differs:
+//   - a NEWER record than this build reads means update the app. It must not be
+//     cleared: that can discard a working install's history.
+//   - an OLDER record means the app is newer than the record; starting over is safe
+//     and is a deliberate action, not something this screen does behind the person.
+//   - damage (or a file that exists but cannot be read at all) is neither: the bytes
+//     are not a journal, and nothing here deletes them.
+func journalFailure(err error) *provision.Failure {
+	var mismatch *provision.VersionMismatch
+	if errors.As(err, &mismatch) {
+		if mismatch.Newer {
+			return &provision.Failure{
+				Sentence: "This machine's install record was written by a newer Muse (record version " +
+					itoaPlain(mismatch.Found) + ", this build reads " + itoaPlain(mismatch.Want) + ").",
+				Remedies: []provision.Remedy{{Label: "update the app", Kind: provision.Reinstall}},
+			}
+		}
+		return &provision.Failure{
+			Sentence: "This machine's install record was written by an older Muse (record version " +
+				itoaPlain(mismatch.Found) + ", this build reads " + itoaPlain(mismatch.Want) + ").",
+			Remedies: []provision.Remedy{{Label: "start the install over", Kind: provision.DeleteCacheEntry}},
+		}
+	}
+	if errors.Is(err, provision.ErrJournalDamaged) {
+		return &provision.Failure{
+			Sentence: "The install record is damaged, so this screen cannot say what was done.",
+			Remedies: []provision.Remedy{{Label: "start the install over", Kind: provision.DeleteCacheEntry}},
+		}
+	}
+	// ErrCorrupt without either fact: the file exists and could not be read, which is
+	// neither damage nor a version. Nothing here offers to delete bytes nobody saw.
+	return &provision.Failure{
+		Sentence: "The install record could not be read, so this screen cannot say what was done.",
+		Remedies: []provision.Remedy{{Label: "check that this account can read it", Kind: provision.ShowLog}},
+	}
 }
 
 // provTick keeps the rows current once a second. The journal is the only source, so
