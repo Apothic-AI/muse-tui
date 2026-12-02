@@ -115,6 +115,11 @@ func main() {
 	if dir != "" {
 		_ = os.WriteFile(filepath.Join(dir, "fake-core.pid"), []byte(fmt.Sprint(os.Getpid())), 0o600)
 		_ = os.WriteFile(filepath.Join(dir, "fake-core-environ"), []byte(strings.Join(os.Environ(), "|")), 0o600)
+		// The kernel's copy, not os.Args: a secret smuggled into the spawn would
+		// be here and nowhere else.
+		if cmdline, err := os.ReadFile("/proc/self/cmdline"); err == nil {
+			_ = os.WriteFile(filepath.Join(dir, "fake-core-cmdline"), cmdline, 0o600)
+		}
 	}
 
 	switch fault {
