@@ -35,13 +35,13 @@ func fixture(t *testing.T, sessionID string, entries []chats.Entry) Model {
 	return m
 }
 
-// fixture256 is fixture with the colour tier pinned at launch, the way an
-// explicit --tier 256 would: the process default under `go test` is mono (its
-// stdout is not a terminal), and a golden frame must not depend on that.
-func fixture256(t *testing.T, sessionID string, entries []chats.Entry) Model {
+// fixtureTier is fixture at the tier the caller names. The tier is explicit at every
+// call site because a frame recorded at an ambient tier changes with whoever runs the
+// test: under go test stdout is a pipe, and the process default is mono.
+func fixtureTier(t *testing.T, tier Tier, sessionID string, entries []chats.Entry) Model {
 	t.Helper()
 	return New(nil, Start{
-		SessionID: sessionID, Transport: "mock", Tier: "256",
+		SessionID: sessionID, Transport: "mock", Tier: tier.String(),
 		Chats: chats.Index{Entries: entries},
 	})
 }
@@ -413,7 +413,7 @@ const goldenWide = `✦ muse · quality: 256 · session chat-mai… · link: moc
 › Menu   │                              │enter send · esc cancel · ctrl+n new ·…`
 
 func TestGoldenWideLayout(t *testing.T) {
-	m := sized(t, fixture256(t, "chat-main-1", goldenEntries()), 80, 14)
+	m := sized(t, fixtureTier(t, Tier256, "chat-main-1", goldenEntries()), 80, 14)
 	if got := trimmed(m.View()); got != goldenWide {
 		t.Fatalf("wide layout does not match its golden:\n--- got ---\n%s\n--- want ---\n%s", got, goldenWide)
 	}
@@ -435,7 +435,7 @@ const goldenCollapsed = `✦ muse · quality: 256 · session chat-ma…
 › Menu   │enter send · esc cancel · ctr…`
 
 func TestGoldenCollapsedLayout(t *testing.T) {
-	m := sized(t, fixture256(t, "chat-main-1", goldenEntries()), 40, 12)
+	m := sized(t, fixtureTier(t, Tier256, "chat-main-1", goldenEntries()), 40, 12)
 	if got := trimmed(m.View()); got != goldenCollapsed {
 		t.Fatalf("collapsed layout does not match its golden:\n--- got ---\n%s\n--- want ---\n%s", got, goldenCollapsed)
 	}
@@ -457,7 +457,7 @@ const goldenEmpty = `Search chats…
 `
 
 func TestGoldenEmptyChatList(t *testing.T) {
-	m := sized(t, fixture256(t, "chat-main-1", nil), 80, 14)
+	m := sized(t, fixtureTier(t, Tier256, "chat-main-1", nil), 80, 14)
 	if got := trimmed(m.chatsBlock(ChatsWidth, 12)); got != goldenEmpty {
 		t.Fatalf("empty chats column does not match its golden:\n--- got ---\n%s\n--- want ---\n%s", got, goldenEmpty)
 	}
@@ -479,7 +479,7 @@ const goldenStates = `Search chats…
 `
 
 func TestGoldenRunningAndWaitingMarks(t *testing.T) {
-	m := sized(t, fixture256(t, "chat-side-2", goldenEntries()), 80, 14)
+	m := sized(t, fixtureTier(t, Tier256, "chat-side-2", goldenEntries()), 80, 14)
 	m.working = true
 	// The renderer must draw both state words in one list. Only the active
 	// chat's state is live in this build; the map is what a later bead feeding
@@ -509,7 +509,7 @@ const goldenChatMenu = `Search chats…
     Read the plan`
 
 func TestGoldenChatMenu(t *testing.T) {
-	m := sized(t, fixture256(t, "chat-main-1", goldenEntries()), 80, 14)
+	m := sized(t, fixtureTier(t, Tier256, "chat-main-1", goldenEntries()), 80, 14)
 	m.handleShellKey(teaKey{keyCtrlO})
 	if got := trimmed(m.chatsBlock(ChatsWidth, 16)); got != goldenChatMenu {
 		t.Fatalf("chat menu does not match its golden:\n--- got ---\n%s\n--- want ---\n%s", got, goldenChatMenu)

@@ -49,19 +49,25 @@ func flatten(view string) string {
 	return strings.Join(strings.Fields(b.String()), " ")
 }
 
-// golden compares got with the checked-in fixture, or rewrites it when
-// UPDATE_GOLDEN=1. The fixtures are the panels' layout, so a change to them is a
-// change to the replica and has to be looked at.
-func golden(t *testing.T, name, got string) {
+// legacyGolden is the surfaces family's pre-harness recorder, kept only until the
+// rest of testdata/surfaces/ moves onto frame (swarm-erj.55). It still holds a frame
+// under testdata/surfaces/ and compares with a stripped trailing newline - the
+// layout the harness replaces - but it already reads UPDATE_GOLDEN the harness's
+// way, so "0" is refused here too instead of silently re-recording.
+//
+// TODO(swarm-erj.55): migrate the remaining surfaces frames and delete this function
+// together with testdata/surfaces/.
+func legacyGolden(t *testing.T, name, got string) {
 	t.Helper()
 	path := filepath.Join("testdata", "surfaces", name+".golden")
-	if os.Getenv("UPDATE_GOLDEN") == "1" {
+	if goldenModeNow(t) == goldenWrite {
 		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 			t.Fatalf("golden: %v", err)
 		}
 		if err := os.WriteFile(path, []byte(got+"\n"), 0o644); err != nil {
 			t.Fatalf("golden: %v", err)
 		}
+		fmt.Printf("golden %s: %d lines, legacy layout, rewritten\n", path, strings.Count(got, "\n")+1)
 		return
 	}
 	raw, err := os.ReadFile(path)
@@ -219,10 +225,10 @@ func TestSurfaceGoldens(t *testing.T) {
 		}
 		s := testSurfaces(mockFacts())
 		s.Open(sf.id)
-		golden(t, string(sf.id)+"-unavailable", s.View())
+		legacyGolden(t, string(sf.id)+"-unavailable", s.View())
 
 		s.Supply(sf.id, nil)
-		golden(t, string(sf.id)+"-empty", s.View())
+		legacyGolden(t, string(sf.id)+"-empty", s.View())
 	}
 
 	// Devices: loading (the read is in flight), mock, real and failed. Opening the
@@ -230,26 +236,26 @@ func TestSurfaceGoldens(t *testing.T) {
 	// empty panel.
 	s := testSurfaces(mockFacts())
 	s.Open(SurfaceDevices)
-	golden(t, "devices-loading", s.View())
+	frame(t, TierMono, 72, "devices-loading", func(Tokens, Glyphs, Motion) []string { return lines(s.View()) })
 
 	mockRead := testSurfaces(mockFacts())
 	mockRead.Open(SurfaceDevices)
 	mockRead.Apply(devicesMsg{status: mockStatus(t)})
-	golden(t, "devices-mock", mockRead.View())
+	legacyGolden(t, "devices-mock", mockRead.View())
 
 	realRead := testSurfaces(realFacts())
 	realRead.Open(SurfaceDevices)
 	realRead.Apply(devicesMsg{status: realStatus(t)})
-	golden(t, "devices-real", realRead.View())
+	legacyGolden(t, "devices-real", realRead.View())
 
 	failedRead := testSurfaces(mockFacts())
 	failedRead.Open(SurfaceDevices)
 	failedRead.Apply(devicesMsg{status: failedStatus(t)})
-	golden(t, "devices-error", failedRead.View())
+	frame(t, TierMono, 72, "devices-error", func(Tokens, Glyphs, Motion) []string { return lines(failedRead.View()) })
 
 	settings := testSurfaces(mockFacts())
 	settings.Open(SurfaceSettings)
-	golden(t, "settings", settings.View())
+	legacyGolden(t, "settings", settings.View())
 }
 
 // The Devices panel is the one that must show live truth: transport, pairing,

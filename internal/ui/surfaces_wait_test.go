@@ -19,9 +19,9 @@ import (
 // loadingModel is a sized shell with a Devices source and an open Devices panel,
 // whose read has been issued but deliberately not answered — a stubbed core that
 // never replies.
-func loadingModel(t *testing.T, width, height int) Model {
+func loadingModel(t *testing.T, tier Tier, width, height int) Model {
 	t.Helper()
-	return openDevices(t, sized(t, fixture(t, "chat-main-1", goldenEntries()), width, height))
+	return openDevices(t, sized(t, fixtureTier(t, tier, "chat-main-1", goldenEntries()), width, height))
 }
 
 // openDevices gives m a Devices source and opens the panel, whose read has been
@@ -31,15 +31,6 @@ func openDevices(t *testing.T, m Model) Model {
 	m = withDevices(t, m, devicesSource(t, mockHealth()))
 	m, _ = press(t, m, altKey('d'))
 	return m
-}
-
-// loadingModel256 is loadingModel at the colour tier pinned at launch, which is
-// what a golden frame needs: under `go test` stdout is not a terminal, so the
-// process default is mono, and a golden recorded from that default would change
-// with whoever ran the test.
-func loadingModel256(t *testing.T, width, height int) Model {
-	t.Helper()
-	return openDevices(t, sized(t, fixture256(t, "chat-main-1", goldenEntries()), width, height))
 }
 
 // tickModel advances the app's one clock to at, the way a tick would.
@@ -61,7 +52,7 @@ func panelView(t *testing.T, m Model) string {
 // A read that never answers leaves a loading panel whose elapsed text and marker
 // really move — in mono too, where colour cannot carry the signal.
 func TestLoadingPanelShowsMovingElapsedInMono(t *testing.T) {
-	m := loadingModel(t, 80, 24)
+	m := loadingModel(t, TierMono, 80, 24)
 	m.motion = NewMotion(TierMono, false)
 	if got := m.surfaces.State(SurfaceDevices); got != PanelLoading {
 		t.Fatalf("state = %v, want PanelLoading while the read is out", got)
@@ -122,7 +113,7 @@ func TestEscLeavesALoadingPanelImmediately(t *testing.T) {
 // A read that is merely slow must never be reported as failed: failure is an
 // error, not the passage of time.
 func TestSlowReadThatSucceedsNeverFlashesFailed(t *testing.T) {
-	m := loadingModel(t, 100, 30)
+	m := loadingModel(t, TierMono, 100, 30)
 	start := time.Date(2026, 12, 1, 4, 30, 0, 0, time.UTC)
 	m, _ = tickModel(t, m, start)
 	m, _ = tickModel(t, m, start.Add(45*time.Second)) // well past every slow threshold
@@ -151,7 +142,7 @@ func TestSlowReadThatSucceedsNeverFlashesFailed(t *testing.T) {
 // A failed first read gives the reason and the next step, and still shows no
 // invented rows.
 func TestFailedFirstReadSaysWhatToDoNext(t *testing.T) {
-	m := loadingModel(t, 100, 30)
+	m := loadingModel(t, TierMono, 100, 30)
 	m, _ = press(t, m, devicesMsg{status: DeviceStatus{
 		read:      true,
 		statusErr: errors.New("muse-core closed the connection"),
@@ -179,7 +170,7 @@ func TestFailedFirstReadSaysWhatToDoNext(t *testing.T) {
 // A refresh that fails keeps the values and labels them, and stops claiming to
 // be reading.
 func TestStaleRefreshStopsLoadingAndKeepsValues(t *testing.T) {
-	m := loadingModel(t, 100, 32)
+	m := loadingModel(t, TierMono, 100, 32)
 	m = deliver(t, m, func() tea.Msg { return devicesMsg{status: devicesSourceStatus(t)} })
 
 	m, _ = press(t, m, altKey('d')) // a second read
@@ -215,12 +206,12 @@ func TestNoPanelIsBlankInAnyState(t *testing.T) {
 
 			if sf.id == SurfaceDevices {
 				// Loading, then answered, then a failed first read.
-				m := loadingModel(t, size.w, size.h)
+				m := loadingModel(t, TierMono, size.w, size.h)
 				assertNotBlank(t, size.w, SurfaceDevices, "loading", m.View())
 				m = deliver(t, m, func() tea.Msg { return devicesMsg{status: devicesSourceStatus(t)} })
 				assertNotBlank(t, size.w, SurfaceDevices, "ready", m.View())
 
-				failed := loadingModel(t, size.w, size.h)
+				failed := loadingModel(t, TierMono, size.w, size.h)
 				failed, _ = press(t, failed, devicesMsg{status: DeviceStatus{
 					read: true, statusErr: errors.New("no answer"), healthErr: errors.New("no answer"),
 				}})
@@ -268,6 +259,8 @@ func devicesSourceStatus(t *testing.T) DeviceStatus {
 // The loading panel has a golden frame of its own: the shell around it must not
 // change when a wait is added.
 func TestGoldenDevicesLoadingInTheShell(t *testing.T) {
-	m := loadingModel256(t, 100, 28)
-	golden(t, "shell-devices-loading", trimmed(m.View()))
+	m := loadingModel(t, Tier256, 100, 28)
+	frame(t, Tier256, 100, "shell-devices-loading", func(Tokens, Glyphs, Motion) []string {
+		return lines(trimmed(m.View()))
+	})
 }
