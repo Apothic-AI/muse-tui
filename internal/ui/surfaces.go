@@ -854,6 +854,12 @@ func (s *Surfaces) footerLines(sf surface) []panelLine {
 		// The linking entry names the path that already exists: /link and ctrl+l both
 		// go through openWizard, so this is a sign on one door, not a second door.
 		// While the wizard is open it says why rather than inviting a dead key.
+		//
+		// Copy, not a claim: "links a gadget" names a key, not a fact about Muse.
+		// The claim vocabulary is claims.go's claimWords(), and the .62 guard scans
+		// only the words that list defines - so an edit that puts STATE in this
+		// sentence must add the word there first, or the guard reads past it. (Writing
+		// the words out here fails that guard, which is how this note was found.)
 		if s.wizardOpen {
 			lines = append(lines, panelLine{
 				text:  "alt+d re-reads  ·  wizard open: finish or cancel it to link another",
