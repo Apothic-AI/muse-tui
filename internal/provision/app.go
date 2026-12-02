@@ -55,6 +55,15 @@ type Environment struct {
 	// ExplicitCore is true when --core (or config.toml) named a checkout. That
 	// is authoritative, so P2 adopts nothing.
 	ExplicitCore bool
+	// Token is the SDK token for the privileged steps. It is a Secret, so it
+	// cannot be printed, and RunInstaller puts it in the child's environment.
+	Token Secret
+	// InstallerExec runs the privileged child. Nil means the real one; a test
+	// supplies a recorder so no polkit dialog and no root are involved.
+	InstallerExec Exec
+	// PkexecProbe overrides the "is there a privilege dialog here" question, so
+	// a test can describe a machine with no agent.
+	PkexecProbe func() bool
 	// OfflineProbe overrides the bounded network probe, so a test can be
 	// offline in fact without a network namespace.
 	OfflineProbe func() bool
@@ -376,7 +385,7 @@ func (e Environment) steps(resolve func() error, note *string) map[Step]StepFunc
 			}
 			return resolve()
 		},
-		SDKService: func(ctx context.Context, report Report) error { return e.skipUnlessLive() },
+		SDKService: func(ctx context.Context, report Report) error { return e.installService(ctx, report) },
 		SDKToken:   func(ctx context.Context, report Report) error { return e.skipUnlessLive() },
 		Pairing:    func(ctx context.Context, report Report) error { return e.skipUnlessLive() },
 		Verify:     func(ctx context.Context, report Report) error { return e.skipUnlessLive() },
@@ -386,6 +395,67 @@ func (e Environment) steps(resolve func() error, note *string) map[Step]StepFunc
 			return nil
 		},
 	}
+}
+
+// installService is P3: the SDK service, through the privilege dialog.
+//
+// Mock performs nothing real and records that as a skip, because a mock run that
+// installed a system service would be the most expensive kind of lie. A live run
+// verifies the installer's pinned digest BEFORE the privileged child exists, and
+// passes the token through the child's environment only.
+func (e Environment) installService(ctx context.Context, report Report) error {
+	if e.Mock {
+		// Mock needs P2 alone (provisioning.md 4.1), and it must not touch the
+		// system: this is the clause that keeps a mock run free of side effects.
+		return ErrSkipped
+	}
+	installer, err := e.installer()
+	if err != nil {
+		return err
+	}
+	if !e.pkexecAvailable() {
+		// No agent on this machine. A sentence and a copyable fallback, not a
+		// spawn of a command that is not there.
+		return fmt.Errorf("%w: there is no privilege dialog on this machine", ErrPrivilege)
+	}
+	report(0, 0, "Installing the Muse SDK (this can take a few minutes)")
+	// The error is already classified by RunInstaller, so nothing here can turn
+	// a refusal into a retry: one attempt, then the sentence.
+	return installer.RunInstaller(ctx, Privilege{
+		Prefix: PkexecPrefix(),
+		Token:  e.Token,
+	})
+}
+
+// installer finds the pinned installer a release ships beside the binary.
+//
+// The pin travels with it as a sibling .sha256 file rather than a constant in
+// this source: a release re-pins the installer by replacing two files, and no
+// rebuild is needed to change a digest that no Go code can verify.
+func (e Environment) installer() (SDKInstaller, error) {
+	if e.ExeDir == "" {
+		return SDKInstaller{}, fmt.Errorf("%w: no installer ships with this build", ErrService)
+	}
+	path := filepath.Join(e.ExeDir, "install.sh")
+	pinPath := path + ".sha256"
+	pin, err := os.ReadFile(pinPath)
+	if err != nil {
+		return SDKInstaller{}, fmt.Errorf("%w: the installer has no pinned digest", ErrChecksum)
+	}
+	digest := strings.TrimSpace(string(pin))
+	if field := strings.Fields(digest); len(field) > 0 {
+		digest = field[0] // `sha256sum` files carry the file name too
+	}
+	return SDKInstaller{Path: path, SHA256: digest, Exec: e.InstallerExec}, nil
+}
+
+// pkexecAvailable is a field so a test can say what a machine with no agent
+// looks like without pretending the machine has one.
+func (e Environment) pkexecAvailable() bool {
+	if e.PkexecProbe != nil {
+		return e.PkexecProbe()
+	}
+	return PkexecAvailable()
 }
 
 // bundledCore is the core shipped beside this binary, when there is one.

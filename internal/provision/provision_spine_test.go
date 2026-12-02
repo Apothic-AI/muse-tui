@@ -16,6 +16,8 @@ package provision
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -1373,5 +1375,185 @@ func TestAdoptionFailureStillRunsTheBundledCopyAndSaysSo(t *testing.T) {
 		if strings.Contains(launch.Note, leak) {
 			t.Fatalf("the note leaks %q: %q", leak, launch.Note)
 		}
+	}
+}
+
+// -- P3 at launch: the privileged install (swarm-erj.48 wiring) ------------
+
+// pinnedInstaller writes a release-shaped installer beside an exedir: the
+// script, and its digest in a sibling .sha256 file the app reads.
+func pinnedInstaller(t *testing.T, exeDir, body string) string {
+	t.Helper()
+	if err := os.MkdirAll(exeDir, 0o700); err != nil {
+		t.Fatalf("mkdir exedir: %v", err)
+	}
+	path := filepath.Join(exeDir, "install.sh")
+	if err := os.WriteFile(path, []byte(body), 0o700); err != nil {
+		t.Fatalf("write installer: %v", err)
+	}
+	digest := sha256.Sum256([]byte(body))
+	pin := hex.EncodeToString(digest[:]) + "  install.sh\n" // sha256sum format
+	if err := os.WriteFile(path+".sha256", []byte(pin), 0o600); err != nil {
+		t.Fatalf("write pin: %v", err)
+	}
+	return path
+}
+
+func TestP3InMockPerformsNothingReal(t *testing.T) {
+	// The clause that keeps a mock run free of side effects: a mock P3 that ran
+	// the installer would install a system service on a developer's machine.
+	// The fake Exec would record it, so a single recorded call fails this test.
+	env := launchEnv(t, true)
+	env.ExeDir = filepath.Join(t.TempDir(), "app")
+	pinnedInstaller(t, env.ExeDir, "#!/bin/sh\nexit 0\n")
+	recorder := &recordingExec{}
+	env.InstallerExec = recorder
+	env.PkexecProbe = func() bool { return true }
+
+	var out strings.Builder
+	launch := Provision(context.Background(), env, NoInstaller{},
+		func() error { return nil }, &out)
+
+	if launch.Fatal {
+		t.Fatalf("a mock run stopped at P3:\n%s", out.String())
+	}
+	if len(recorder.argv) != 0 {
+		t.Fatalf("mock P3 executed the installer: %v", recorder.argv)
+	}
+	journal, err := Load(env.StateRoot)
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	if got := journal.Status(SDKService); got != Skipped {
+		t.Fatalf("P3 in mock = %q, want skipped", got)
+	}
+}
+
+func TestP3RunsThePinnedInstallerWithTheTokenOutOfArgv(t *testing.T) {
+	env := launchEnv(t, false)
+	env.ExeDir = filepath.Join(t.TempDir(), "app")
+	path := pinnedInstaller(t, env.ExeDir, "#!/bin/sh\nexit 0\n")
+	recorder := &recordingExec{}
+	env.InstallerExec = recorder
+	env.PkexecProbe = func() bool { return true }
+	env.Token = NewSecret(token())
+
+	var out strings.Builder
+	launch := Provision(context.Background(), env, NoInstaller{},
+		func() error { return nil }, &out)
+
+	if launch.Fatal {
+		t.Fatalf("a live P3 with a pinned installer stopped:\n%s", out.String())
+	}
+	if len(recorder.argv) != 1 {
+		t.Fatalf("the installer ran %d times, want 1", len(recorder.argv))
+	}
+	argv, childEnv := recorder.last()
+	if argv[0] != "pkexec" || argv[1] != path {
+		t.Fatalf("argv = %v, want [pkexec %s]", argv, path)
+	}
+	for _, arg := range argv {
+		if strings.Contains(arg, token()) {
+			t.Fatalf("the token is in argv: %v", argv)
+		}
+	}
+	if childEnv["MUSEGADGET_SDK_TOKEN"] != token() {
+		t.Fatalf("the child's environment carries %q, want the token", childEnv["MUSEGADGET_SDK_TOKEN"])
+	}
+	journal, err := Load(env.StateRoot)
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	if got := journal.Status(SDKService); got != Done {
+		t.Fatalf("P3 = %q, want done", got)
+	}
+}
+
+func TestP3WithAnUnpinnedInstallerAbortsBeforeTheChildExists(t *testing.T) {
+	env := launchEnv(t, false)
+	env.ExeDir = filepath.Join(t.TempDir(), "app")
+	pinnedInstaller(t, env.ExeDir, "#!/bin/sh\nexit 0\n")
+	// Corrupt the pin: the bytes no longer match what the release recorded.
+	if err := os.WriteFile(filepath.Join(env.ExeDir, "install.sh.sha256"),
+		[]byte(strings.Repeat("0", 64)), 0o600); err != nil {
+		t.Fatalf("write pin: %v", err)
+	}
+	recorder := &recordingExec{}
+	env.InstallerExec = recorder
+	env.PkexecProbe = func() bool { return true }
+
+	var out strings.Builder
+	launch := Provision(context.Background(), env, NoInstaller{},
+		func() error { return nil }, &out)
+
+	if !launch.Fatal {
+		t.Fatal("an installer with a wrong digest did not stop the run")
+	}
+	if len(recorder.argv) != 0 {
+		t.Fatal("the installer ran before its digest was checked")
+	}
+	if !strings.Contains(out.String(), "The downloaded copy of muse-core is damaged.") {
+		t.Fatalf("the run did not say the download is damaged:\n%s", out.String())
+	}
+}
+
+func TestP3RefusalIsOneAttemptAndAResumableSentence(t *testing.T) {
+	// A dismissed dialog stops the run once, says what it needs, and leaves the
+	// journal resumable at P3 - it does not loop, and it does not lose P2.
+	env := launchEnv(t, false)
+	env.ExeDir = filepath.Join(t.TempDir(), "app")
+	pinnedInstaller(t, env.ExeDir, "#!/bin/sh\nexit 0\n")
+	recorder := &recordingExec{code: ExitNotAuthorized}
+	env.InstallerExec = recorder
+	env.PkexecProbe = func() bool { return true }
+
+	var out strings.Builder
+	launch := Provision(context.Background(), env, NoInstaller{},
+		func() error { return nil }, &out)
+
+	if !launch.Fatal {
+		t.Fatal("a refused privilege dialog did not stop the run")
+	}
+	if len(recorder.argv) != 1 {
+		t.Fatalf("the installer was attempted %d times, want exactly 1", len(recorder.argv))
+	}
+	if !strings.Contains(out.String(), "Setup needs administrator permission to install the Muse SDK.") {
+		t.Fatalf("the refusal sentence is absent:\n%s", out.String())
+	}
+	if strings.Contains(out.String(), "[ask again] [ask again]") {
+		t.Fatalf("the sentence was printed twice:\n%s", out.String())
+	}
+	journal, err := Load(env.StateRoot)
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	if got := journal.Status(CoreArtifact); got != Done {
+		t.Fatalf("P2 = %q after a P3 refusal, want done (it must not be lost)", got)
+	}
+	if next, _ := journal.Next(); next != SDKService {
+		t.Fatalf("resume point = %q, want P3", next)
+	}
+}
+
+func TestP3WithNoPrivilegeDialogIsASentenceNotASpawn(t *testing.T) {
+	env := launchEnv(t, false)
+	env.ExeDir = filepath.Join(t.TempDir(), "app")
+	pinnedInstaller(t, env.ExeDir, "#!/bin/sh\nexit 0\n")
+	recorder := &recordingExec{}
+	env.InstallerExec = recorder
+	env.PkexecProbe = func() bool { return false } // a machine with no agent
+
+	var out strings.Builder
+	launch := Provision(context.Background(), env, NoInstaller{},
+		func() error { return nil }, &out)
+
+	if !launch.Fatal {
+		t.Fatal("a machine with no privilege dialog did not stop")
+	}
+	if len(recorder.argv) != 0 {
+		t.Fatal("something was spawned on a machine with no privilege dialog")
+	}
+	if !strings.Contains(out.String(), "administrator permission") {
+		t.Fatalf("the sentence does not name what is needed:\n%s", out.String())
 	}
 }

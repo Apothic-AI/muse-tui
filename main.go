@@ -213,6 +213,10 @@ func main() {
 		ExeDir:       exeDir(),
 		Mock:         wantTransport == "mock",
 		ExplicitCore: override != "",
+		// The token is not accepted on the command line and is not read from a
+		// file: P4's paste is the wizard's (swarm-erj.58/.60). Until it exists a
+		// live run simply has no token, which P3 handles (it does not need one).
+		Token: provision.Secret{},
 	}, provision.NewInstaller(roots.Data), resolveCore, os.Stderr)
 	if launch.Fatal {
 		// Provision already printed the sentence and its actions, so there is
