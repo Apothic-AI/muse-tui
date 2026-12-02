@@ -158,6 +158,17 @@ func TestVerificationIsTrustedForSevenDaysAndNotAfter(t *testing.T) {
 // of one machine's clock; beyond it the record cannot have come from this clock doing
 // that check. The boundary is asserted in both directions, to the nanosecond.
 func TestAFutureVerificationIsNotFresh(t *testing.T) {
+	// The tolerance is written here as a NUMBER, not read from the product, and then
+	// compared once. A clause that reads the boundary cannot notice the boundary
+	// moving: widening VerifiedFutureTolerance to a week would keep every case below
+	// green while the promise silently swallowed a copied record from last Tuesday.
+	// The number has to move deliberately, in the open, and in two files.
+	const tolerance = 60 * time.Second
+	if VerifiedFutureTolerance != tolerance {
+		t.Fatalf("VerifiedFutureTolerance is %s, and this clause asserts the ruling of %s: "+
+			"widening it is a product decision, so the number here has to move with it",
+			VerifiedFutureTolerance, tolerance)
+	}
 	base := at(3)
 	// The record is stamped `base`; `now` is the clock reading it. A clock EARLIER than
 	// the record is what makes the record future-dated.
@@ -168,8 +179,8 @@ func TestAFutureVerificationIsNotFresh(t *testing.T) {
 		issue string
 	}{
 		{"a day in the future", base.Add(-24 * time.Hour), false, "in the future"},
-		{"one nanosecond past the tolerance", base.Add(-VerifiedFutureTolerance - time.Nanosecond), false, "in the future"},
-		{"exactly the tolerance ahead", base.Add(-VerifiedFutureTolerance), true, ""},
+		{"one nanosecond past the tolerance", base.Add(-tolerance - time.Nanosecond), false, "in the future"},
+		{"exactly the tolerance ahead", base.Add(-tolerance), true, ""},
 		{"a second ahead (clock slew)", base.Add(-time.Second), true, ""},
 	}
 	for _, c := range cases {
