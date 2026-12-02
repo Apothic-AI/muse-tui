@@ -53,8 +53,19 @@ func freshDoc(verifiedAt *time.Time, transport, mode string) Document {
 // TestVerificationIsTrustedForSevenDaysAndNotAfter walks both sides of the boundary the
 // promise is stated over, then checks that the demotion is explained and recorded.
 func TestVerificationIsTrustedForSevenDaysAndNotAfter(t *testing.T) {
+	// The window is written here as a NUMBER, not read from the product, and compared
+	// once - the same shape as the future tolerance below, for the same reason: a
+	// clause that reads the boundary cannot notice the boundary moving. This one is the
+	// promise the whole file exists for, and its own name says "SevenDays", so reading
+	// the constant made the file contradict itself.
+	const sevenDays = 7 * 24 * time.Hour
+	if VerifiedFreshFor != sevenDays {
+		t.Fatalf("VerifiedFreshFor is %s, and this clause asserts the promise of %s: "+
+			"changing the window is a product decision, so the number here has to move with it",
+			VerifiedFreshFor, sevenDays)
+	}
 	base := at(3)
-	stale := base.Add(VerifiedFreshFor + time.Nanosecond)
+	stale := base.Add(sevenDays + time.Nanosecond)
 
 	// The boundary, in nanoseconds: the window is "at most seven days", so exactly
 	// seven days is inside it and a nanosecond past is not.
@@ -63,8 +74,8 @@ func TestVerificationIsTrustedForSevenDaysAndNotAfter(t *testing.T) {
 		now  time.Time
 		want bool
 	}{
-		{"one nanosecond inside the window", base.Add(VerifiedFreshFor - time.Nanosecond), true},
-		{"exactly seven days", base.Add(VerifiedFreshFor), true},
+		{"one nanosecond inside the window", base.Add(sevenDays - time.Nanosecond), true},
+		{"exactly seven days", base.Add(sevenDays), true},
 		{"one nanosecond past seven days", stale, false},
 	}
 	for _, c := range cases {
