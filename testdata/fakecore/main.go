@@ -290,4 +290,13 @@ func main() {
 				"error": map[string]any{"code": -32601, "message": "fake core does not implement " + r.Method}})
 		}
 	}
+	// ignore_term is an OBSTRUCTION, not just a signal handler: a core that only
+	// ignored SIGTERM would still die on stdin EOF when the app exits, and a clause
+	// written against it would pass without ever exercising a teardown. So it outlives
+	// its input too: only a signal it cannot ignore removes it.
+	if fault == "ignore_term" {
+		for {
+			time.Sleep(time.Minute)
+		}
+	}
 }

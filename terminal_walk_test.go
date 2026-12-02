@@ -48,9 +48,15 @@ const (
 // mockTerminalRun starts the real program on a pty against the scripted core, in mock
 // Link, and returns it once the composer is on screen.
 func mockTerminalRun(t *testing.T) (*terminal, string) {
+	return mockTerminalRunWithFault(t, "mock_ok")
+}
+
+// mockTerminalRunWithFault is the same run against a double with a chosen fault, so a
+// clause can put an obstruction in the way and still assert the same promise.
+func mockTerminalRunWithFault(t *testing.T, fault string) (*terminal, string) {
 	t.Helper()
 	program := buildProgram(t)
-	core := buildCoreDouble(t, "mock_ok")
+	core := buildCoreDouble(t, fault)
 	stateDir := t.TempDir()
 	argv := []string{program, "--mock", "--tier", "mono", "--state-dir", stateDir, "--core", core}
 	tm := startTerminal(t, argv, terminalEnv(stateDir), terminalCols, terminalRows)
@@ -271,4 +277,53 @@ func survivorsMentioning(t *testing.T, needle string) []string {
 		}
 	}
 	return found
+}
+
+// TestTerminalQuitsPastACoreThatTrapsTerm asserts the PROMISE, not the policy: a core
+// that refuses to die on SIGTERM must still be gone after the app quits, with the same
+// exit status as always.
+//
+// Deliberately not asserted: HOW. The app sends SIGTERM to the core's process group and
+// escalates to SIGKILL after its grace, and that is a policy - a clause written against
+// the grace would fail for a legitimate change of it. What the person is promised is
+// that quitting leaves nothing running, so that is what this measures: the obstruction
+// is named here, and only its outcome is judged.
+func TestTerminalQuitsPastACoreThatTrapsTerm(t *testing.T) {
+	tm, stateDir := mockTerminalRunWithFault(t, "ignore_term")
+
+	// A turn first: the obstruction only means something if the core was really there.
+	tm.send("hello Muse\r")
+	tm.waitFor("[mock core] heard you", terminalBound)
+	corePid := waitForCorePid(t, stateDir, terminalBound)
+	if corePid == "" {
+		t.Fatalf("the core double never wrote its pid; state tree:\n%s", treeOf(stateDir))
+	}
+	if _, err := os.Stat("/proc/" + corePid); err != nil {
+		t.Fatalf("the core (pid %s) was already gone before the quit", corePid)
+	}
+
+	tm.send("\x03")
+	if code := tm.waitExit(terminalBound); code != 0 {
+		t.Fatalf("quitting past a core that traps TERM exited %d, want 0; terminal tail:\n%s", code, tm.tail())
+	}
+	// The promise: gone, within a wait long enough to include the app's own grace and
+	// short enough that "it would have gone eventually" cannot pass.
+	gone := false
+	for deadline := time.Now().Add(15 * time.Second); time.Now().Before(deadline); {
+		if _, err := os.Stat("/proc/" + corePid); err != nil {
+			gone = true
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if !gone {
+		cmdline := ""
+		if raw, err := os.ReadFile("/proc/" + corePid + "/cmdline"); err == nil {
+			cmdline = strings.ReplaceAll(string(raw), "\x00", " ")
+		}
+		t.Fatalf("a core that traps SIGTERM survived the app's exit (pid %s): %s", corePid, cmdline)
+	}
+	if survivors := survivorsMentioning(t, stateDir); len(survivors) > 0 {
+		t.Fatalf("the app exited and left %d process(es) holding this run's state root:\n%s", len(survivors), strings.Join(survivors, "\n"))
+	}
 }
