@@ -40,6 +40,9 @@ const (
 	TokenRejected
 	// TrustStoreRefused: the installer exited 78 on CA certificates.
 	TrustStoreRefused
+	// JournalUnusable: the install record on disk cannot be used. It is a class of
+	// its own because the remedy acts on the record, not on the machine's setup.
+	JournalUnusable
 	// classCount bounds the table; keep it last.
 	classCount
 )
@@ -69,6 +72,12 @@ const (
 	Reinstall
 	DeleteCacheEntry
 	FlipToPrevious
+	// ResetJournal archives the install record so the next run starts from
+	// nothing while the record itself survives (swarm-ca6x). It is deliberately
+	// NOT DeleteCacheEntry: that one removes a download cache entry, and offering
+	// it as "start the install over" on a damaged journal would leave the record
+	// in place and the person pressing a button that did nothing (rule 10).
+	ResetJournal
 	kindCount
 )
 
@@ -76,6 +85,61 @@ const (
 type Remedy struct {
 	Label string
 	Kind  Kind
+}
+
+// KindLabel is the ONE set of words for an action, so a call site cannot type a
+// label that disagrees with the kind (rule 10: a remedy's label and its kind are
+// two facts, and only one of them was tested). A screen chooses a KIND and takes
+// the words from here.
+//
+// Where a class gives class-specific advice on the same action ("free space"
+// rather than "retry"), that advice belongs in the class's SENTENCE - the action
+// itself keeps its own name, because the button performs the action whatever the
+// class had to say about it.
+func KindLabel(kind Kind) string {
+	switch kind {
+	case Retry:
+		return "retry"
+	case AskAgain:
+		return "ask again"
+	case DownloadAgain:
+		return "download again"
+	case Repair:
+		return "repair"
+	case ShowLog:
+		return "show log"
+	case Quit:
+		return "quit"
+	case ReopenPaste:
+		return "paste again"
+	case DeleteStateCopy:
+		return "delete it"
+	case StartService:
+		return "start it"
+	case ContinueInMock:
+		return "continue in mock"
+	case Reinstall:
+		return "reinstall"
+	case DeleteCacheEntry:
+		return "delete the download"
+	case FlipToPrevious:
+		return "repair"
+	case ResetJournal:
+		// The words a person sees for archiving the record, and they say what
+		// happens: the install starts over, and the old record is kept.
+		return "start the install over"
+	}
+	return ""
+}
+
+// RemedyFor is the action with its canonical label. ok is false for a kind this
+// build does not know, which is an error a caller must not paper over.
+func RemedyFor(kind Kind) (Remedy, bool) {
+	label := KindLabel(kind)
+	if label == "" {
+		return Remedy{}, false
+	}
+	return Remedy{Label: label, Kind: kind}, true
 }
 
 // Failure is a class, its one sentence, and the actions offered with it.
@@ -122,6 +186,14 @@ func FailureFor(class Class, detail string) Failure {
 	case TokenRejected:
 		return failure(class, "That token isn't a Muse SDK token (it should start with mgst_ and be 48 characters).",
 			Remedy{"paste again", ReopenPaste})
+	case JournalUnusable:
+		// The detail is the reason in words (journalFailureFor builds it); with no
+		// detail the sentence stays true without naming a cause.
+		sentence := "This machine's install record can't be used, so this screen can't say what was done."
+		if why := strings.TrimSpace(detail); why != "" {
+			sentence = "This machine's install record can't be used: " + why + "."
+		}
+		return Failure{Class: JournalUnusable, Sentence: sentence}
 	}
 	return Failure{Class: class, Sentence: "Setup stopped unexpectedly.",
 		Remedies: []Remedy{{"quit", Quit}}}
@@ -129,6 +201,67 @@ func FailureFor(class Class, detail string) Failure {
 
 func failure(class Class, sentence string, remedies ...Remedy) Failure {
 	return Failure{Class: class, Sentence: sentence, Remedies: remedies}
+}
+
+// JournalFailureFor turns a record this build cannot use into the sentence its
+// remedy needs (swarm-h8tp split, wired by swarm-ca6x). The catalogue owns the
+// words AND the action, so a screen chooses nothing here but how to draw it: the
+// label in each remedy is KindLabel's, by construction rather than by typing
+// (rule 10).
+//
+// The four facts are separate because the safe recovery differs:
+//   - a NEWER record than this build reads: update the app. Nothing here clears
+//     it - clearing a newer record can discard a working install's history - so
+//     the action is to leave rather than to repair.
+//   - an OLDER record: starting over is safe, and archiving keeps the evidence.
+//   - damage: neither version fact; the bytes are not a journal. Archive it and
+//     start over, which is what "start the install over" means.
+//   - unreadable: the bytes were never seen, so nothing is archived and nothing
+//     is deleted. The action shows the log, which is all this half can do.
+func JournalFailureFor(err error) (Failure, bool) {
+	var mismatch *VersionMismatch
+	if errors.As(err, &mismatch) {
+		which := "older"
+		sentence := fmt.Sprintf("This machine's install record was written by an older Muse (record version %d, this build reads %d).", mismatch.Found, mismatch.Want)
+		if mismatch.Newer {
+			which = "newer"
+			sentence = fmt.Sprintf("This machine's install record was written by a newer Muse (record version %d, this build reads %d). Update the app to use it.", mismatch.Found, mismatch.Want)
+		}
+		f := Failure{Class: JournalUnusable, Sentence: sentence}
+		kind := ResetJournal
+		if which == "newer" {
+			// Deliberately no repairing action: this build must not discard a
+			// record it does not understand, so the only action is to leave the
+			// decision to the person after they update.
+			kind = Quit
+		}
+		f.Remedies = []Remedy{mustRemedy(kind)}
+		return f, true
+	}
+	if errors.Is(err, ErrJournalDamaged) {
+		return Failure{Class: JournalUnusable,
+			Sentence: "This machine's install record is damaged, so this screen can't say what was done. Starting over keeps the damaged record.",
+			Remedies: []Remedy{mustRemedy(ResetJournal)},
+		}, true
+	}
+	if errors.Is(err, ErrCorrupt) {
+		// No action: the bytes were never seen, so there is nothing to archive,
+		// reset or delete, and no button this build can honestly offer. The
+		// screen names the path (provision.Path) because a path is a fact, not a
+		// sentence it has to write.
+		return Failure{Class: JournalUnusable,
+			Sentence: "This machine's install record couldn't be read, so this screen can't say what was done. Its contents were never seen.",
+		}, true
+	}
+	return Failure{}, false
+}
+
+func mustRemedy(kind Kind) Remedy {
+	r, ok := RemedyFor(kind)
+	if !ok {
+		panic("provision: remedy kind " + fmt.Sprint(int(kind)) + " has no words")
+	}
+	return r
 }
 
 // serviceSentence quotes the unit journal's first line, or says it had none.
@@ -236,6 +369,7 @@ type Remedies interface {
 	Reinstall(ctx Context) error
 	DeleteCacheEntry(ctx Context) error
 	FlipToPrevious(ctx Context) error
+	ResetJournal() error
 }
 
 // Context is what a remedy may need: the journal to amend, the step it was
@@ -277,6 +411,8 @@ func Apply(kind Kind, hand Remedies, ctx Context) error {
 		return hand.DeleteCacheEntry(ctx)
 	case FlipToPrevious:
 		return hand.FlipToPrevious(ctx)
+	case ResetJournal:
+		return hand.ResetJournal()
 	}
 	return fmt.Errorf("provision: action %d is not wired", int(kind))
 }
@@ -289,7 +425,11 @@ func Validate() error {
 		if strings.TrimSpace(f.Sentence) == "" {
 			return fmt.Errorf("provision: class %d has no sentence", int(class))
 		}
-		if len(f.Remedies) == 0 {
+		// JournalUnusable is the one class that may offer NO action: when the
+		// record cannot be read there is nothing this build can honestly do to
+		// it, and inventing a button would be the defect rule 10 exists for.
+		// Every other class stops a run the person can move, so it must say how.
+		if len(f.Remedies) == 0 && class != JournalUnusable {
 			return fmt.Errorf("provision: class %d has no action", int(class))
 		}
 		for _, r := range f.Remedies {

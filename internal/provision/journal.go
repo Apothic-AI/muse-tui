@@ -369,3 +369,45 @@ func Save(stateRoot string, journal Journal) error {
 	}
 	return os.Rename(name, Path(stateRoot))
 }
+
+// ArchiveJournal moves the journal aside so the next launch starts from nothing,
+// KEEPING the record: the file is renamed to a timestamped .reset sibling and
+// never unlinked (swarm-ca6x). The install record is the evidence of what was
+// done on this machine, and a person pressing "start the install over" should
+// still be able to read what it said.
+//
+// The archived name is unique and an existing archive is never overwritten: two
+// resets on one machine must leave two records, not one. A machine with no
+// journal is not an error - there is nothing to set aside - so the result names
+// no file and the caller does not have to special-case it.
+func ArchiveJournal(stateRoot string) (string, error) {
+	src := Path(stateRoot)
+	if _, err := os.Stat(src); errors.Is(err, os.ErrNotExist) {
+		return "", nil
+	} else if err != nil {
+		return "", err
+	}
+	stamp := time.Now().UTC().Format("20060102T150405Z")
+	for attempt := 0; attempt < 1000; attempt++ {
+		name := JournalName + "." + stamp
+		if attempt > 0 {
+			name += fmt.Sprintf("-%d", attempt)
+		}
+		dst := filepath.Join(stateRoot, name+".reset")
+		if _, err := os.Lstat(dst); err == nil {
+			continue // never overwrite an earlier record
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return "", err
+		}
+		if err := os.Rename(src, dst); err != nil {
+			// The journal vanished between the stat and the rename: somebody else
+			// already set it aside, which is the outcome we wanted anyway.
+			if errors.Is(err, os.ErrNotExist) {
+				return "", nil
+			}
+			return "", err
+		}
+		return dst, nil
+	}
+	return "", fmt.Errorf("provision: no free name to archive the journal under in %s", stateRoot)
+}

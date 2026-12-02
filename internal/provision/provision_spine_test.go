@@ -398,8 +398,14 @@ func TestEveryClassOffersAtLeastOneActionAndEveryActionIsApplyable(t *testing.T)
 	hand := &recordingHand{}
 	for class := Class(0); class < classCount; class++ {
 		failure := FailureFor(class, "")
+		// JournalUnusable is the one class allowed to offer nothing: an unreadable
+		// record has no honest action, and the assertion below is what keeps that
+		// exception from spreading to a class that only LOOKS hopeless.
 		if len(failure.Remedies) == 0 {
-			t.Fatalf("class %d offers no action", int(class))
+			if class != JournalUnusable {
+				t.Fatalf("class %d offers no action", int(class))
+			}
+			continue
 		}
 		for _, remedy := range failure.Remedies {
 			if strings.TrimSpace(remedy.Label) == "" {
@@ -992,6 +998,7 @@ func (h *recordingHand) DeleteCacheEntry(ctx Context) error {
 	return h.note(DeleteCacheEntry)
 }
 func (h *recordingHand) FlipToPrevious(ctx Context) error { return h.note(FlipToPrevious) }
+func (h *recordingHand) ResetJournal() error              { return h.note(ResetJournal) }
 
 func kindName(kind Kind) string {
 	for name, k := range kindNames {
@@ -1010,6 +1017,7 @@ var kindNames = map[string]Kind{
 	"start service": StartService, "continue in mock": ContinueInMock,
 	"reinstall": Reinstall, "delete cache entry": DeleteCacheEntry,
 	"flip to previous": FlipToPrevious,
+	"reset journal":    ResetJournal,
 }
 
 // fakeContext is the journal a remedy may amend, backed by a temp root.
@@ -1995,3 +2003,243 @@ func TestAnUnreadableJournalIsNotCalledDamaged(t *testing.T) {
 		t.Fatalf("an unreadable journal was reported as a content fact: %v", err)
 	}
 }
+
+// -- the reset archives the record (swarm-ca6x, ruled: evidence survives the button) --
+
+func TestTheResetArchivesTheRecordAndChangesNothingElse(t *testing.T) {
+	// Rule 10 demands an EFFECT test, not a label test: press the action and
+	// assert what the sentence promised. "start the install over" promises a
+	// fresh start and a readable record; it does not promise a clean directory.
+	root := stateRoot(t)
+	record := []byte(`{"version": 1, "records": [{"step": "P1 preflight", "status": "done"}]}`)
+	if err := os.WriteFile(Path(root), record, 0o600); err != nil {
+		t.Fatalf("seed journal: %v", err)
+	}
+	other := filepath.Join(root, "something-else")
+	if err := os.WriteFile(other, []byte("not mine to touch"), 0o600); err != nil {
+		t.Fatalf("seed other: %v", err)
+	}
+	before, err := os.ReadDir(root)
+	if err != nil {
+		t.Fatalf("readdir: %v", err)
+	}
+
+	archived, err := ArchiveJournal(root)
+	if err != nil {
+		t.Fatalf("ArchiveJournal: %v", err)
+	}
+	if archived == "" {
+		t.Fatal("the reset named no archived file")
+	}
+
+	// What the sentence promised, part one: the install starts over.
+	if _, err := os.Stat(Path(root)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the journal is still at its old path (%v), so the next run would read it again", err)
+	}
+	loaded, err := Load(root)
+	if err != nil {
+		t.Fatalf("Load after a reset: %v", err)
+	}
+	if step, more := loaded.Next(); !more || step != Preflight {
+		t.Fatalf("after a reset the run resumes at %q, want a fresh start", step)
+	}
+
+	// Part two: the record survives, byte for byte, and is readable.
+	kept, err := os.ReadFile(archived)
+	if err != nil {
+		t.Fatalf("read the archived record: %v", err)
+	}
+	if !bytes.Equal(kept, record) {
+		t.Fatalf("the archived record changed:\ngot  %q\nwant %q", kept, record)
+	}
+	if info, err := os.Stat(archived); err != nil {
+		t.Fatalf("stat archived: %v", err)
+	} else if perm := info.Mode().Perm(); perm != 0o600 {
+		t.Fatalf("archived mode = %#o, want 0600", perm)
+	}
+	if !strings.HasSuffix(archived, ".reset") {
+		t.Fatalf("the archive is named %q, want a .reset suffix a person can recognise", archived)
+	}
+
+	// Part three: nothing else in the directory moved, and nothing was added
+	// beyond the one archive. The ruler asked for byte-identical, so compare.
+	after, err := os.ReadDir(root)
+	if err != nil {
+		t.Fatalf("readdir after: %v", err)
+	}
+	if len(after) != len(before) {
+		t.Fatalf("the directory went from %d entries to %d, want the same count", len(before), len(after))
+	}
+	untouched, err := os.ReadFile(other)
+	if err != nil {
+		t.Fatalf("read other: %v", err)
+	}
+	if string(untouched) != "not mine to touch" {
+		t.Fatalf("a neighbouring file changed: %q", untouched)
+	}
+}
+
+func TestASecondResetNeverOverwritesTheFirstRecord(t *testing.T) {
+	// Two resets on one machine must leave two records: an archive that silently
+	// replaced the previous one would destroy exactly the evidence the ruling
+	// exists to keep.
+	root := stateRoot(t)
+	first := []byte(`{"version": 1, "records": [{"step": "P1 preflight", "status": "failed"}]}`)
+	second := []byte(`{"version": 1, "records": [{"step": "P2 core artifact", "status": "failed"}]}`)
+
+	if err := os.WriteFile(Path(root), first, 0o600); err != nil {
+		t.Fatalf("seed first: %v", err)
+	}
+	firstArchive, err := ArchiveJournal(root)
+	if err != nil {
+		t.Fatalf("first archive: %v", err)
+	}
+	if err := os.WriteFile(Path(root), second, 0o600); err != nil {
+		t.Fatalf("seed second: %v", err)
+	}
+	secondArchive, err := ArchiveJournal(root)
+	if err != nil {
+		t.Fatalf("second archive: %v", err)
+	}
+	if firstArchive == secondArchive {
+		t.Fatalf("both resets wrote %q, so the first record was lost", firstArchive)
+	}
+	for path, want := range map[string][]byte{firstArchive: first, secondArchive: second} {
+		got, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatalf("read %s: %v", path, err)
+		}
+		if !bytes.Equal(got, want) {
+			t.Fatalf("%s holds %q, want %q", path, got, want)
+		}
+	}
+}
+
+func TestAResetOnAMachineWithNoRecordIsNotAnError(t *testing.T) {
+	// Nothing to set aside is not a failure: a person can press the remedy twice,
+	// or press it on a machine whose record somebody else already archived.
+	root := stateRoot(t)
+	archived, err := ArchiveJournal(root)
+	if err != nil {
+		t.Fatalf("ArchiveJournal on an empty root: %v", err)
+	}
+	if archived != "" {
+		t.Fatalf("a reset with no record named %q", archived)
+	}
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		t.Fatalf("readdir: %v", err)
+	}
+	if len(entries) != 0 {
+		t.Fatalf("a reset with no record created %d entries", len(entries))
+	}
+}
+
+// -- catalogue: every action has one set of words (rule 10) --
+
+func TestEveryKindHasOneSetOfWords(t *testing.T) {
+	// A kind with no label is an action the screen would have to describe itself,
+	// which is how a label and a kind came to disagree on main. A new kind cannot
+	// be added without words.
+	seen := map[string]Kind{}
+	for kind := Kind(0); kind < kindCount; kind++ {
+		label := KindLabel(kind)
+		if strings.TrimSpace(label) == "" {
+			t.Errorf("kind %d has no label", int(kind))
+			continue
+		}
+		remedy, ok := RemedyFor(kind)
+		if !ok {
+			t.Errorf("kind %q has no canonical remedy", label)
+			continue
+		}
+		if remedy.Label != label || remedy.Kind != kind {
+			t.Errorf("RemedyFor(%q) = %+v, want its own label and kind", label, remedy)
+		}
+		// Two kinds may share words only when they perform the same act
+		// (Repair and FlipToPrevious both mean "repair"); otherwise the words
+		// stop naming an action.
+		if other, ok := seen[label]; ok && !sameAct(other, kind) {
+			t.Errorf("kinds %d and %d share the label %q but are different acts", int(other), int(kind), label)
+		}
+		seen[label] = kind
+	}
+}
+
+// sameAct says whether two kinds are deliberately the same act under two names.
+func sameAct(a, b Kind) bool {
+	pair := func(x, y Kind) bool {
+		return (a == x && b == y) || (a == y && b == x)
+	}
+	return pair(Repair, FlipToPrevious)
+}
+
+func TestApplyReachesTheHandForEveryOfferedKind(t *testing.T) {
+	// Every kind the catalogue offers must have a case in Apply: an unhandled
+	// kind is where a "wired" claim becomes a silent no-op.
+	for kind := Kind(0); kind < kindCount; kind++ {
+		hand := &recordingHand{}
+		ctx := &fakeContext{}
+		if err := Apply(kind, hand, ctx); err != nil {
+			t.Errorf("Apply(%s) = %v, want the hand to be reached", KindLabel(kind), err)
+			continue
+		}
+		if len(hand.seen) == 0 || hand.seen[len(hand.seen)-1] != kind {
+			t.Errorf("Apply(%s) did not reach the hand (seen %v)", KindLabel(kind), hand.seen)
+		}
+	}
+}
+
+func TestTheJournalFactsCarryCatalogueWordsAndKinds(t *testing.T) {
+	// The screen's job is choosing how to draw; it must not have to type the
+	// words or pick the action, because that is how they came to disagree.
+	cases := []struct {
+		name     string
+		err      error
+		sentence string
+		kind     Kind
+	}{
+		{"newer", versionErr(2), "newer Muse", Quit},
+		{"older", versionErr(0), "older Muse", ResetJournal},
+		{"damaged", damagedErr(), "damaged", ResetJournal},
+		{"unreadable", fmt.Errorf("%w: permission denied", ErrCorrupt), "couldn't be read", Kind(-1)},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			failure, ok := JournalFailureFor(c.err)
+			if !ok {
+				t.Fatalf("JournalFailureFor(%v) did not recognise the fact", c.err)
+			}
+			if !strings.Contains(failure.Sentence, c.sentence) {
+				t.Fatalf("sentence %q does not say %q", failure.Sentence, c.sentence)
+			}
+			if c.kind < 0 {
+				// The unreadable fact offers NO action: nothing can honestly be
+				// offered for bytes nobody saw, and a button here is the defect
+				// rule 10 exists for.
+				if len(failure.Remedies) != 0 {
+					t.Fatalf("the unreadable fact offers %v, want nothing", failure.Remedies)
+				}
+				return
+			}
+			if len(failure.Remedies) != 1 {
+				t.Fatalf("remedies = %v, want exactly one for this fact", failure.Remedies)
+			}
+			got := failure.Remedies[0]
+			if got.Kind != c.kind {
+				t.Fatalf("action = %s, want %s", KindLabel(got.Kind), KindLabel(c.kind))
+			}
+			if got.Label != KindLabel(got.Kind) {
+				t.Fatalf("label %q disagrees with its kind %s", got.Label, KindLabel(got.Kind))
+			}
+		})
+	}
+}
+
+func versionErr(found int) error {
+	journal := Journal{Version: found, Records: nil}
+	_ = journal
+	return versionError(found)
+}
+
+func damagedErr() error { return damagedError("it names no version") }
