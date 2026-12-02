@@ -15,6 +15,7 @@ package provision
 // test asserts that an action is *wired* without performing one.
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -1832,5 +1833,165 @@ func TestANilProgressSubscriberIsAllowed(t *testing.T) {
 	if launch := Provision(context.Background(), env, NoInstaller{},
 		func() error { return nil }, io.Discard); launch.Fatal {
 		t.Fatalf("a launch with no subscriber failed: %s", launch.Message)
+	}
+}
+
+// -- which fact a bad journal is (swarm-h8tp, ruled by the leader) --
+
+func TestAVersionMismatchNamesBothNumbersAndTheDirection(t *testing.T) {
+	// Item 1: the sentence a person reads carries both numbers - a bug report
+	// without them is unactionable - and the direction, because "update the app"
+	// and "start over" are different remedies. The direction is ALSO a bool, so
+	// the screen picks a remedy without parsing prose.
+	cases := []struct {
+		name   string
+		body   string
+		found  int
+		newer  bool
+		remedy string
+	}{
+		{"a newer app wrote it", `{"version": 2, "records": []}`, 2, true, "a newer Muse"},
+		{"a newer app with steps this build never heard of",
+			`{"version": 2, "records": [{"step": "P8 migration"}]}`, 2, true, "a newer Muse"},
+		{"a newer app with a status this build never heard of",
+			`{"version": 2, "records": [{"step": "P1 preflight", "status": "superseded"}]}`, 2, true, "a newer Muse"},
+		{"an older app wrote it", `{"version": 0, "records": []}`, 0, false, "an older Muse"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			root := stateRoot(t)
+			if err := os.WriteFile(Path(root), []byte(c.body), 0o600); err != nil {
+				t.Fatalf("write: %v", err)
+			}
+			_, err := Load(root)
+
+			if !errors.Is(err, ErrJournalVersion) {
+				t.Fatalf("Load error = %v, want ErrJournalVersion", err)
+			}
+			// Item 2: the version case must NOT be reachable as damage.
+			if errors.Is(err, ErrJournalDamaged) {
+				t.Fatalf("a version mismatch was reported as damage: %v", err)
+			}
+			// The umbrella still works for a caller that has not learned the split.
+			if !errors.Is(err, ErrCorrupt) {
+				t.Fatalf("a version mismatch no longer matches ErrCorrupt: %v", err)
+			}
+			var mismatch *VersionMismatch
+			if !errors.As(err, &mismatch) {
+				t.Fatalf("no VersionMismatch in %v", err)
+			}
+			if mismatch.Found != c.found || mismatch.Want != journalVersion || mismatch.Newer != c.newer {
+				t.Fatalf("mismatch = %+v, want found %d want %d newer %v",
+					*mismatch, c.found, journalVersion, c.newer)
+			}
+			for _, want := range []string{fmt.Sprintf("version %d", c.found), fmt.Sprintf("this build reads %d", journalVersion), c.remedy} {
+				if !strings.Contains(err.Error(), want) {
+					t.Fatalf("the sentence does not carry %q: %v", want, err)
+				}
+			}
+		})
+	}
+}
+
+func TestAJournalThatIsActuallyBrokenSaysDamagedAndNotVersion(t *testing.T) {
+	cases := []struct{ name, body, want string }{
+		{"not json at all", `{ records: what`, "damaged"},
+		{"json but not an object", `[1, 2, 3]`, "damaged"},
+		{"no version", `{"records": []}`, "names no version"},
+		{"a step this build does not know at THIS version", `{"version": 1, "records": [{"step": "P9 invented"}]}`, "P9 invented"},
+		{"the same step twice", `{"version": 1, "records": [{"step": "P1 preflight", "status": "done"}, {"step": "P1 preflight", "status": "pending"}]}`, "twice"},
+		{"a status this build does not know at THIS version", `{"version": 1, "records": [{"step": "P1 preflight", "status": "confused"}]}`, "confused"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			root := stateRoot(t)
+			if err := os.WriteFile(Path(root), []byte(c.body), 0o600); err != nil {
+				t.Fatalf("write: %v", err)
+			}
+			_, err := Load(root)
+
+			if !errors.Is(err, ErrJournalDamaged) {
+				t.Fatalf("Load error = %v, want ErrJournalDamaged", err)
+			}
+			// Item 2, the other direction: damage must not be reachable as a version
+			// mismatch, or the screen would offer "update the app" for a broken file.
+			if errors.Is(err, ErrJournalVersion) {
+				t.Fatalf("damage was reported as a version mismatch: %v", err)
+			}
+			if !errors.Is(err, ErrCorrupt) {
+				t.Fatalf("damage no longer matches ErrCorrupt: %v", err)
+			}
+			var mismatch *VersionMismatch
+			if errors.As(err, &mismatch) {
+				t.Fatalf("damage carried a version fact: %+v", *mismatch)
+			}
+			if !strings.Contains(err.Error(), c.want) {
+				t.Fatalf("the message does not say %q: %v", c.want, err)
+			}
+		})
+	}
+}
+
+func TestATruncatedJournalIsDamagedAndTheRunNeverStartsFresh(t *testing.T) {
+	// Item 3, measured where it matters. Asserting "the loaded journal looks
+	// empty" would be no evidence at all - a zero value looks like a first run
+	// too - so the proof is that the RUN stops before any step executes and the
+	// file on disk is not rewritten into something a resume would trust.
+	root := stateRoot(t)
+	full := Journal{Version: journalVersion, Records: []Record{
+		{Step: Preflight, Status: Done, StartedAt: "2026-12-02T05:00:00Z", Detail: "ok"},
+	}}
+	if err := Save(root, full); err != nil {
+		t.Fatalf("save: %v", err)
+	}
+	raw, err := os.ReadFile(Path(root))
+	if err != nil {
+		t.Fatalf("read: %v", err)
+	}
+	if err := os.WriteFile(Path(root), raw[:len(raw)/2], 0o600); err != nil {
+		t.Fatalf("truncate: %v", err)
+	}
+
+	_, err = Load(root)
+	if !errors.Is(err, ErrJournalDamaged) {
+		t.Fatalf("a truncated journal came back as %v, want ErrJournalDamaged", err)
+	}
+	if errors.Is(err, ErrJournalVersion) {
+		t.Fatalf("a truncated journal was reported as a version mismatch: %v", err)
+	}
+
+	before, err := os.ReadFile(Path(root))
+	if err != nil {
+		t.Fatalf("read before: %v", err)
+	}
+	result, err := Runner{StateRoot: root}.Run(context.Background())
+	if !errors.Is(err, ErrJournalDamaged) {
+		t.Fatalf("the launch error = %v, want ErrJournalDamaged", err)
+	}
+	if result.Complete {
+		t.Fatal("a run over a damaged journal reported itself complete")
+	}
+	after, err := os.ReadFile(Path(root))
+	if err != nil {
+		t.Fatalf("read after: %v", err)
+	}
+	if !bytes.Equal(before, after) {
+		t.Fatalf("the run rewrote a damaged journal:\nbefore %q\nafter  %q", before, after)
+	}
+}
+
+func TestAnUnreadableJournalIsNotCalledDamaged(t *testing.T) {
+	// A file that cannot be READ tells us nothing about its contents: calling it
+	// damaged would claim knowledge of bytes nobody saw.
+	root := stateRoot(t)
+	if err := os.Mkdir(Path(root), 0o700); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	_, err := Load(root)
+	if !errors.Is(err, ErrCorrupt) {
+		t.Fatalf("Load error = %v, want ErrCorrupt", err)
+	}
+	if errors.Is(err, ErrJournalDamaged) || errors.Is(err, ErrJournalVersion) {
+		t.Fatalf("an unreadable journal was reported as a content fact: %v", err)
 	}
 }

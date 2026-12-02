@@ -30,7 +30,86 @@ const JournalName = "provision.json"
 // It is deliberately never swallowed: a journal that is silently replaced
 // takes the record of which steps already ran with it, and the next launch
 // re-downloads or re-pairs work that was already done.
+//
+// ErrCorrupt is the UMBRELLA, not the answer. errors.Is matches it for both
+// facts below, so a caller that only knows "this record cannot be trusted" keeps
+// working. A caller that can say more asks for the specific fact, because the
+// remedies differ: a record from a newer Muse means update the app (and it must
+// NOT be auto-cleared, because clearing a newer record can discard a working
+// install's history), while a damaged record means re-provision (swarm-h8tp,
+// ruled by the leader). ErrCorrupt is returned directly only when the file
+// exists but cannot be READ at all (a permission or I/O error), which is neither
+// a version fact nor damage.
 var ErrCorrupt = errors.New("provision: the provisioning journal is unreadable")
+
+// ErrJournalVersion: this build and the journal do not speak the same version.
+// The records may be perfectly good - the two sides just disagree about their
+// shape. It is a VERSION fact, not damage, and the remedy follows from which
+// side is newer: a record from a newer Muse means update the app (and it must
+// NOT be auto-cleared, because clearing a newer record can discard the history
+// of a working install), while an older one means this build cannot tell whether
+// the older records mean what it expects.
+var ErrJournalVersion = errors.New("provision: the journal is a different version of the format")
+
+// ErrJournalDamaged: the bytes are not a journal. Never silently replaced.
+var ErrJournalDamaged = errors.New("provision: the provisioning journal is damaged")
+
+// VersionMismatch is the version fact in machine-readable form, so a screen picks
+// the remedy from a bool instead of parsing a sentence. Newer true means the file
+// came from a newer Muse: update the app, and never auto-clear.
+type VersionMismatch struct {
+	Found int  // the version the journal says
+	Want  int  // the version this build speaks
+	Newer bool // Found > Want
+}
+
+// Error names BOTH numbers: a person forwarding a bug report needs them, and the
+// direction is part of the sentence so the two remedies read differently.
+func (v *VersionMismatch) Error() string {
+	direction := "an older Muse wrote it"
+	if v.Newer {
+		direction = "a newer Muse wrote it"
+	}
+	return fmt.Sprintf("it says version %d, this build reads %d, and %s", v.Found, v.Want, direction)
+}
+
+// journalError is one specific journal fact that ALSO matches ErrCorrupt, so the
+// umbrella keeps working without the sentence repeating itself.
+type journalError struct {
+	fact  error // ErrJournalVersion or ErrJournalDamaged
+	why   string
+	cause error // the VersionMismatch, for errors.As; nil for damage
+}
+
+// Error composes the umbrella's plain noun with the specific reason. The reason
+// comes from why, or from the cause when the cause IS the reason (a version
+// disagreement has nothing to say beyond its two numbers).
+func (e *journalError) Error() string {
+	reason := e.why
+	if reason == "" && e.cause != nil {
+		reason = e.cause.Error()
+	}
+	if reason == "" {
+		return e.fact.Error()
+	}
+	return e.fact.Error() + ": " + reason
+}
+func (e *journalError) Unwrap() []error {
+	if e.cause != nil {
+		return []error{e.fact, e.cause}
+	}
+	return []error{e.fact}
+}
+func (e *journalError) Is(target error) bool { return target == ErrCorrupt }
+
+func versionError(found int) error {
+	return &journalError{
+		fact:  ErrJournalVersion,
+		cause: &VersionMismatch{Found: found, Want: journalVersion, Newer: found > journalVersion},
+	}
+}
+
+func damagedError(why string) error { return &journalError{fact: ErrJournalDamaged, why: why} }
 
 // Step names one phase of provisioning.
 type Step string
@@ -197,8 +276,10 @@ func Path(stateRoot string) string { return filepath.Join(stateRoot, JournalName
 
 // Load reads the journal, or returns a fresh one when there is no file yet.
 //
-// A file that exists but is not a journal is ErrCorrupt, never a fresh one:
+// A file that exists but is not a journal is an error, never a fresh one:
 // treating damage as first run is how a resumed install forgets what it did.
+// The error names which fact it is - newer, older, or damaged - and all of them
+// still match ErrCorrupt.
 func Load(stateRoot string) (Journal, error) {
 	raw, err := os.ReadFile(Path(stateRoot))
 	if errors.Is(err, os.ErrNotExist) {
@@ -217,20 +298,23 @@ func Load(stateRoot string) (Journal, error) {
 func decode(raw []byte) (Journal, error) {
 	var top map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &top); err != nil {
-		return NewJournal(), fmt.Errorf("%w: %v", ErrCorrupt, err)
+		return NewJournal(), damagedError(err.Error())
 	}
 	var journal Journal
 	if err := json.Unmarshal(top["version"], &journal.Version); err != nil {
-		return NewJournal(), fmt.Errorf("%w: no version", ErrCorrupt)
+		return NewJournal(), damagedError("it names no version")
 	}
 	if err := json.Unmarshal(top["complete"], &journal.Complete); err != nil && top["complete"] != nil {
-		return NewJournal(), fmt.Errorf("%w: bad complete", ErrCorrupt)
+		return NewJournal(), damagedError("its complete flag is not true or false")
 	}
 	if err := json.Unmarshal(top["records"], &journal.Records); err != nil {
-		return NewJournal(), fmt.Errorf("%w: no records", ErrCorrupt)
+		return NewJournal(), damagedError("it lists no records")
 	}
+	// The version is decided BEFORE any record is examined: a newer journal is
+	// expected to hold steps and statuses this build has never heard of, and
+	// reporting it as damage would tell a person to throw away a good record.
 	if journal.Version != journalVersion {
-		return NewJournal(), fmt.Errorf("%w: version %d, want %d", ErrCorrupt, journal.Version, journalVersion)
+		return NewJournal(), versionError(journal.Version)
 	}
 	known := map[Step]bool{}
 	for _, step := range Steps {
@@ -239,16 +323,16 @@ func decode(raw []byte) (Journal, error) {
 	seen := map[Step]bool{}
 	for _, rec := range journal.Records {
 		if !known[rec.Step] {
-			return NewJournal(), fmt.Errorf("%w: unknown step %q", ErrCorrupt, rec.Step)
+			return NewJournal(), damagedError(fmt.Sprintf("it names a step this build does not know: %q", rec.Step))
 		}
 		if seen[rec.Step] {
-			return NewJournal(), fmt.Errorf("%w: duplicate step %q", ErrCorrupt, rec.Step)
+			return NewJournal(), damagedError(fmt.Sprintf("it names the step %q twice", rec.Step))
 		}
 		seen[rec.Step] = true
 		switch rec.Status {
 		case Pending, Running, Done, Skipped, Failed, Blocked:
 		default:
-			return NewJournal(), fmt.Errorf("%w: unknown status %q", ErrCorrupt, rec.Status)
+			return NewJournal(), damagedError(fmt.Sprintf("it gives a status this build does not know: %q", rec.Status))
 		}
 	}
 	return journal, nil
