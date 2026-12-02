@@ -314,6 +314,22 @@ type Refusal struct {
 func (r *Refusal) Error() string { return r.Sentence }
 func (r *Refusal) Unwrap() error { return r.Err }
 
+// RefusalFromOutput is the launcher's refusal as an error, for any caller that
+// runs a core and reads what it said. It is exported because there are two such
+// callers - resolution and installation - and one of them reporting an exit code
+// where the other reports the sentence is the same seam bug this rule exists for
+// (swarm-9q32).
+//
+// It returns nil when the output holds no sentence, so a caller can fall back to
+// its own description of the failed check rather than inventing words.
+func RefusalFromOutput(out []byte, err error) error {
+	sentence := lastSentence(out)
+	if sentence == "" {
+		return nil
+	}
+	return &Refusal{Sentence: sentence, Err: err}
+}
+
 // lastSentence is the launcher's own account of a refusal: the last non-empty
 // line it printed. The launcher writes its sentence to stderr after any earlier
 // noise, so the last line is the one that states the reason.
@@ -344,8 +360,8 @@ func probe(path string, extra []string, home string) (string, error) {
 		if ctx.Err() != nil {
 			return "", fmt.Errorf("no answer in %s", handshakeTimeout)
 		}
-		if refused := lastSentence(out); refused != "" {
-			return "", &Refusal{Sentence: refused, Err: err}
+		if refused := RefusalFromOutput(out, err); refused != nil {
+			return "", refused
 		}
 		return "", err
 	}

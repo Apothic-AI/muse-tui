@@ -2199,7 +2199,7 @@ func TestTheJournalFactsCarryCatalogueWordsAndKinds(t *testing.T) {
 		sentence string
 		kind     Kind
 	}{
-		{"newer", versionErr(2), "newer Muse", Quit},
+		{"newer", versionErr(2), "newer Muse", ResetJournal},
 		{"older", versionErr(0), "older Muse", ResetJournal},
 		{"damaged", damagedErr(), "damaged", ResetJournal},
 		{"unreadable", fmt.Errorf("%w: permission denied", ErrCorrupt), "couldn't be read", Kind(-1)},
@@ -2231,6 +2231,16 @@ func TestTheJournalFactsCarryCatalogueWordsAndKinds(t *testing.T) {
 			}
 			if got.Label != KindLabel(got.Kind) {
 				t.Fatalf("label %q disagrees with its kind %s", got.Label, KindLabel(got.Kind))
+			}
+			if !sentenceNamesAction(failure.Sentence, got.Kind) {
+				t.Fatalf("the sentence does not name the action %q it offers:\n%s",
+					got.Label, failure.Sentence)
+			}
+			// And it must not name a mechanism this build does not have: there is
+			// no in-app update path, so the sentence says "install", not "update".
+			if strings.Contains(failure.Sentence, "Update the app") {
+				t.Fatalf("the sentence names an update path this build does not have:\n%s",
+					failure.Sentence)
 			}
 		})
 	}
@@ -2286,4 +2296,21 @@ func TestTheUnreadableFactNamesTheFileSoTheScreenTypesNothing(t *testing.T) {
 	if len(damaged.Remedies) != 1 || damaged.Remedies[0].Kind != ResetJournal {
 		t.Fatalf("the damaged record lost its reset: %v", damaged.Remedies)
 	}
+}
+
+// sentenceNamesAction says whether the sentence a person reads mentions the action
+// offered with it. A button the sentence never mentions is a button nobody agreed
+// to, and it is how "start the install over" came to be wired to a cache delete.
+func sentenceNamesAction(sentence string, kind Kind) bool {
+	marker := map[Kind]string{
+		ResetJournal: "start",
+		ShowLog:      "log",
+		Quit:         "quit",
+		Retry:        "retry",
+	}
+	want, ok := marker[kind]
+	if !ok {
+		return true // no marker defined for this act; the label check still applies
+	}
+	return strings.Contains(strings.ToLower(sentence), want)
 }

@@ -20,7 +20,6 @@ package ui
 
 import (
 	"context"
-	"errors"
 	"strings"
 	"time"
 
@@ -333,25 +332,16 @@ func (m *Model) loadJournal() {
 
 // journalFailure turns a record the screen cannot use into the sentence its remedy
 // needs. The words and the action come from ONE catalogue entry point,
-// provision.JournalFailureFor, so nothing here types a label or parses a detail
-// string to decide which recovery is safe (swarm-x1n2, after ca6x's scan).
+// provision.JournalFailureFor, so nothing here types a label, words a sentence or
+// parses a detail string to decide which recovery is safe (swarm-x1n2, after ca6x's
+// scan).
 //
-// One deliberate exception: the NEWER case keeps its own prose and offers no button.
-// The catalogue's sentence there tells the person to update the app, and this build
-// has no update path - a sentence naming a mechanism the app does not have is the
-// same class of defect as a button whose kind disagrees with its label (the leader's
-// ruling on .58's newer-record copy). Install the newer Muse, or start this machine's
-// setup over, is what a person can actually do today.
+// This used to carry one exception: the NEWER case kept its own prose, because the
+// catalogue's sentence told the person to update the app and this build has no update
+// path. The catalogue now names the two options that exist and offers the archive it
+// names, so the exception is gone - and it went in the same commit that took their
+// sentence, which is the rule for a capability and the copy describing it.
 func journalFailure(err error) *provision.Failure {
-	var mismatch *provision.VersionMismatch
-	if errors.As(err, &mismatch) && mismatch.Newer {
-		failure := provision.Failure{
-			Sentence: "This machine's install record was written by a newer Muse (record version " +
-				itoaPlain(mismatch.Found) + ", this build reads " + itoaPlain(mismatch.Want) +
-				"). Install the newer Muse, or start this machine's setup over.",
-		}
-		return &failure
-	}
 	if failure, ok := provision.JournalFailureFor(err); ok {
 		return &failure
 	}

@@ -241,22 +241,20 @@ func failure(class Class, sentence string, remedies ...Remedy) Failure {
 func JournalFailureFor(err error) (Failure, bool) {
 	var mismatch *VersionMismatch
 	if errors.As(err, &mismatch) {
-		which := "older"
-		sentence := fmt.Sprintf("This machine's install record was written by an older Muse (record version %d, this build reads %d).", mismatch.Found, mismatch.Want)
+		sentence := fmt.Sprintf("This machine's install record was written by an older Muse (record version %d, this build reads %d). Start this machine's setup over; starting over keeps the record.", mismatch.Found, mismatch.Want)
 		if mismatch.Newer {
-			which = "newer"
-			sentence = fmt.Sprintf("This machine's install record was written by a newer Muse (record version %d, this build reads %d). Update the app to use it.", mismatch.Found, mismatch.Want)
+			// "Install the newer Muse", not "update the app": this build has no
+			// update path, and naming a mechanism the app does not have is the
+			// same defect as a remedy whose label disagrees with its kind. Both
+			// options are the person's to take outside the app or through it, and
+			// the second one is offered as a button because the sentence names it.
+			sentence = fmt.Sprintf("This machine's install record was written by a newer Muse (record version %d, this build reads %d). Install the newer Muse, or start this machine's setup over; starting over keeps the record.", mismatch.Found, mismatch.Want)
 		}
-		f := Failure{Class: JournalUnusable, Sentence: sentence}
-		kind := ResetJournal
-		if which == "newer" {
-			// Deliberately no repairing action: this build must not discard a
-			// record it does not understand, so the only action is to leave the
-			// decision to the person after they update.
-			kind = Quit
-		}
-		f.Remedies = []Remedy{mustRemedy(kind)}
-		return f, true
+		// ResetJournal in both directions, and never automatically: starting over
+		// ARCHIVES the record rather than clearing it, so a newer record's history
+		// survives even when a person deliberately chooses to start over.
+		return Failure{Class: JournalUnusable, Sentence: sentence,
+			Remedies: []Remedy{mustRemedy(ResetJournal)}}, true
 	}
 	if errors.Is(err, ErrJournalDamaged) {
 		return Failure{Class: JournalUnusable,

@@ -1,6 +1,7 @@
 package coreinstall
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -67,10 +68,41 @@ exit 78
 	if err == nil {
 		t.Fatal("a launcher that refuses at runtime passed verification")
 	}
-	// And the refusal's own sentence survives into the error: it is the only
-	// detail a person can act on.
+	// The refusal's own sentence survives into the error: it is the only detail a
+	// person can act on.
 	if !strings.Contains(err.Error(), "built for python 3.14") {
 		t.Fatalf("the verifier dropped the launcher's sentence: %v", err)
+	}
+	if !strings.Contains(err.Error(), "reinstall") {
+		t.Fatalf("the actionable half of the sentence was dropped: %v", err)
+	}
+	// AND IT DOES NOT LEAD WITH THE EXIT CODE. Shell measured this on the adoption
+	// path: the sentence arrived, but wrapped in "(exit status 78)" - so the first
+	// thing a person read was the part they cannot act on (swarm-9q32).
+	if strings.Contains(err.Error(), "exit status 78") {
+		t.Fatalf("the verifier reports an exit code in front of the sentence: %v", err)
+	}
+	// The typed refusal is reachable, so a caller can tell "it refused and said
+	// why" from "it failed silently" without reading the string.
+	var refusal *lifecycle.Refusal
+	if !errors.As(err, &refusal) {
+		t.Fatalf("the verifier's refusal is not a *lifecycle.Refusal: %v", err)
+	}
+	if refusal.Sentence == "" {
+		t.Fatal("the refusal carries no sentence")
+	}
+}
+
+func TestASilentVerifierFailureStillSaysWhichCheckFailed(t *testing.T) {
+	// No sentence to quote: fall back to the check and the code, because a silent
+	// exit with nothing said would leave a person nowhere.
+	dir := launcherTree(t, "#!/bin/sh\nexit 3\n")
+	_, err := VerifyDir(dir)
+	if err == nil {
+		t.Fatal("a silently dying launcher passed verification")
+	}
+	if !strings.Contains(err.Error(), "--version failed") {
+		t.Fatalf("a silent exit was not described as a failed check: %v", err)
 	}
 }
 

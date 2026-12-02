@@ -111,20 +111,38 @@ func mustLoadError(t *testing.T, dir string) error {
 	return err
 }
 
-// A newer record: the leader's ruling - no "update the app" while this build has no
-// update path, and no button, because no kind's effect is what the sentence names.
-func TestANewerRecordNamesOnlyWhatExists(t *testing.T) {
-	m, _ := recordScreen(t, validRecord(99))
+// A newer record now comes from the catalogue like the other three facts: it names
+// the two options that exist (install the newer Muse, or start this machine's setup
+// over), offers the archive it names, and never says "update the app" - this build has
+// no update path. The screen's own override for this case was deleted in the same
+// commit that took the catalogue's sentence.
+func TestANewerRecordUsesTheCataloguesSentenceAndAction(t *testing.T) {
+	m, dir := recordScreen(t, validRecord(99))
+	catalogue, ok := provision.JournalFailureFor(mustLoadError(t, dir))
+	if !ok {
+		t.Fatal("the catalogue did not recognise a newer record")
+	}
 	body := recordPlain(m)
 	for _, want := range []string{"newer Muse", "record version 99", "this build reads 1", "Install the newer Muse"} {
 		if !strings.Contains(body, want) {
 			t.Fatalf("the frame does not say %q:\n%s", want, body)
 		}
 	}
-	for _, unwanted := range []string{"Update the app", "update the app", "enter starts the install over"} {
-		if strings.Contains(body, unwanted) {
-			t.Fatalf("the frame promises %q, which this build cannot do:\n%s", unwanted, body)
-		}
+	if !strings.Contains(body, fragment(catalogue.Sentence)) {
+		t.Fatalf("the frame does not carry the catalogue's sentence %q:\n%s", catalogue.Sentence, body)
+	}
+	if strings.Contains(body, "Update the app") || strings.Contains(body, "update the app") {
+		t.Fatalf("the frame promises an update path this build does not have:\n%s", body)
+	}
+	// The sentence names starting over, so the archive it names is offered and bound.
+	if len(catalogue.Remedies) != 1 || catalogue.Remedies[0].Kind != provision.ResetJournal {
+		t.Fatalf("the newer record does not offer exactly the archive: %+v", catalogue.Remedies)
+	}
+	if !strings.Contains(body, catalogue.Remedies[0].Label) {
+		t.Fatalf("the frame does not show the catalogue's label %q:\n%s", catalogue.Remedies[0].Label, body)
+	}
+	if !strings.Contains(body, "enter starts over") {
+		t.Fatalf("the footer does not name the key for the archive:\n%s", body)
 	}
 }
 
@@ -208,7 +226,7 @@ func TestTheResetActionArchivesAndReloads(t *testing.T) {
 // only action this screen performs. Pointing the damaged flow at the cache-entry kind
 // (the pre-ca6x wiring) fails HERE, and the message names the disagreement.
 func TestEveryJournalRemedyKindMatchesTheScreensAction(t *testing.T) {
-	for _, content := range []string{validRecord(0), "{not json"} {
+	for _, content := range []string{validRecord(0), "{not json", validRecord(99)} {
 		m, dir := recordScreen(t, content)
 		catalogue, ok := provision.JournalFailureFor(mustLoadError(t, dir))
 		if !ok {
@@ -289,7 +307,8 @@ func recordFixtures() []wizardFixture {
 			return WizardProvisionFailureScreen(t, g, mo, w, f, "", false)
 		}},
 		{"provision_record_newer", func(t Tokens, g Glyphs, mo Motion, w int) []string {
-			return WizardProvisionFailureScreen(t, g, mo, w, newerRecordFailure(99, 1), "", false)
+			f, _ := provision.JournalFailureFor(&provision.VersionMismatch{Found: 99, Want: 1, Newer: true})
+			return WizardProvisionFailureScreen(t, g, mo, w, f, "", false)
 		}},
 		{"provision_record_unreadable", func(t Tokens, g Glyphs, mo Motion, w int) []string {
 			f, _ := provision.JournalFailureFor(provision.ErrCorrupt)
@@ -308,13 +327,6 @@ func TestWizardRecordGoldens(t *testing.T) {
 			})
 		}
 	}
-}
-
-// newerRecordFailure is the screen's newer-record fact, built the way the model
-// builds it (the catalogue's newer branch tells a person to update an app this build
-// has no update path for, so the screen words it itself - the leader's ruling).
-func newerRecordFailure(found, want int) provision.Failure {
-	return *journalFailure(&provision.VersionMismatch{Found: found, Want: want, Newer: true})
 }
 
 // The path is never broken mid-token at any width, and the sentence survives as far

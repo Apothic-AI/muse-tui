@@ -69,6 +69,13 @@ func VerifyDirIn(dir string, env []string) (VersionInfo, error) {
 	command.Env = env
 	output, err := command.CombinedOutput()
 	if err != nil {
+		// The launcher that refuses says why, and that sentence is the whole of
+		// what a person can act on. Wrapping it in "(exit status 78)" puts the
+		// unactionable part first, which is the defect this bead fixed in the
+		// resolver and left here (swarm-9q32, found by shell).
+		if refusal := lifecycle.RefusalFromOutput(output, err); refusal != nil {
+			return VersionInfo{}, fmt.Errorf("%s could not start: %w", exe, refusal)
+		}
 		return VersionInfo{}, fmt.Errorf("%s --version failed: %w (output: %s)",
 			exe, err, strings.TrimSpace(string(output)))
 	}
