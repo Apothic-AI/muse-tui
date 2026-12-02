@@ -38,11 +38,15 @@ import (
 //     rail alone; the conversation takes the rest.
 //   - width < RailOnlyFrom: the rail collapses too, leaving the conversation
 //     at least one column. Nothing here can produce a zero-width pane.
+//
+// The numbers themselves are defined in tokens.go (swarm-erj.70). These are
+// re-exports, kept because the shell's own code and its tests read them by these
+// names; there is exactly one definition and it is the token file's.
 const (
-	RailWidth       = 9
-	ChatsWidth      = 30
-	FullFrom        = 80
-	RailOnlyFrom    = 24
+	RailWidth       = ThresholdRailWidth
+	ChatsWidth      = ThresholdChatsWidth
+	FullFrom        = ThresholdFullFrom
+	RailOnlyFrom    = ThresholdRailOnlyFrom
 	minConversation = 1
 )
 

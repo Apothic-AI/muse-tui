@@ -12,6 +12,7 @@ package ui
 import (
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -138,10 +139,11 @@ func TestTierDoesNotChangeVisibleWidth(t *testing.T) {
 	}
 }
 
-// TestThresholdsAreAdoptedFromShell pins the single source of truth for layout
-// breakpoints: the shell's exported constants, surfaced here as the token names
-// the design system uses. If someone changes the shell's numbers, this fails and
-// the design record has to be updated on purpose.
+// TestThresholdsAreAdoptedFromShell is now an IDENTITY check, not an adoption
+// check: after swarm-erj.70 the token file defines the layout numbers and shell.go
+// re-exports them, so this asserts that the re-export still points at the token
+// file's values. The adopted numbers are pinned underneath, so a change to any of
+// them has to be a conscious edit to the design record rather than a quiet drift.
 func TestThresholdsAreAdoptedFromShell(t *testing.T) {
 	check := func(name string, got, shell, adopted int) {
 		t.Helper()
@@ -158,8 +160,11 @@ func TestThresholdsAreAdoptedFromShell(t *testing.T) {
 	check("chats width", ThresholdChatsWidth, ChatsWidth, 30)
 }
 
-// TestStateRolesMatchShellPalette ties the two colour tables together: the state
-// roles that theme.go already carries must read theme.go's values, not a copy.
+// TestStateRolesMatchShellPalette ties the role table to the palette values.
+//
+// There is no longer a separate theme.go (swarm-erj.70 folded the chrome palette
+// into tokens.go), so this is an identity check over one file's own table: it fails
+// if a role stops reading the palette it claims to read.
 func TestStateRolesMatchShellPalette(t *testing.T) {
 	dark := NewTokens(Tier256, Dark)
 	light := NewTokens(Tier256, Light)
@@ -187,17 +192,15 @@ func TestStateRolesMatchShellPalette(t *testing.T) {
 }
 
 // TestNoColourLiteralsOutsideTokens is the anti-drift guard: a colour number may
-// only be written in tokens.go. The two exceptions are named, owned by other
-// lanes this tranche, and carried by a migration bead — an allowlist with a bead
-// id, not a silent skip.
+// only be written in tokens.go.
+//
+// After swarm-erj.70 there is no theme.go at all - the chrome palette lives in
+// tokens.go with the state roles - and the surfaces lane has migrated its styles
+// too, so the allowlist is now EMPTY: every colour number outside tokens.go fails
+// this test. The map stays so the next exception has to be written down with its
+// reason rather than added as a silent skip.
 func TestNoColourLiteralsOutsideTokens(t *testing.T) {
-	migrating := map[string]string{
-		// The shell's palette data table (chrome steps). Folds into tokens.go
-		// when the shell lane is free; see the migration sub-bead.
-		"theme.go": "shell chrome palette, migration filed",
-		// Stray styles in the surfaces file, owned by the surfaces bead.
-		"surfaces.go": "surfaces styles, migration filed",
-	}
+	migrating := map[string]string{}
 	literal := "lipgloss.Color("
 	entries, err := os.ReadDir(".")
 	if err != nil {
@@ -298,5 +301,41 @@ func TestGoldenChromeAtFourTiers(t *testing.T) {
 			}
 			return lines
 		})
+	}
+}
+
+// TestShellReExportsTheTokens makes the alias structural rather than numeric.
+//
+// The identity check above compares VALUES, so it cannot tell an alias from a copy
+// whose number happens to match - setting shell.go's FullFrom back to a literal 80
+// left it green. This reads the file instead: shell.go must assign each of these
+// names to the token file's constant and must contain no numeric assignment for
+// them. That is the same shape as the claim-word guard, and for the same reason: a
+// property that only holds while two numbers agree is not a property.
+func TestShellReExportsTheTokens(t *testing.T) {
+	src, err := os.ReadFile("shell.go")
+	if err != nil {
+		t.Fatalf("read shell.go: %v", err)
+	}
+	text := string(src)
+	for _, pair := range []struct{ shell, token string }{
+		{"RailWidth", "ThresholdRailWidth"},
+		{"ChatsWidth", "ThresholdChatsWidth"},
+		{"FullFrom", "ThresholdFullFrom"},
+		{"RailOnlyFrom", "ThresholdRailOnlyFrom"},
+	} {
+		// gofmt aligns the run of constants, so the separator can be more than one
+		// space: the check is about the assignment, not about the padding.
+		alias := regexp.MustCompile(`(?m)^\s*` + pair.shell + `\s*=\s*` + pair.token + `\s*$`)
+		if !alias.MatchString(text) {
+			t.Errorf("shell.go does not re-export %s from %s", pair.shell, pair.token)
+		}
+		for _, bad := range []string{pair.shell + " = 1", pair.shell + " = 2", pair.shell + " = 3",
+			pair.shell + " = 4", pair.shell + " = 5", pair.shell + " = 6", pair.shell + " = 7",
+			pair.shell + " = 8", pair.shell + " = 9", pair.shell + " = 0"} {
+			if strings.Contains(text, bad) {
+				t.Errorf("shell.go assigns %s a numeric literal; the value belongs in tokens.go", pair.shell)
+			}
+		}
 	}
 }

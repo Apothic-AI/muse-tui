@@ -219,8 +219,9 @@ func (r Role) String() string {
 	return "ink"
 }
 
-// stateInk is the part of the state palette that theme.go does not carry yet.
-// theme.go (the shell's palette) has chrome steps plus Running, Waiting and
+// stateInk is the part of the state palette the chrome palette does not carry.
+// The chrome palette (below, in this file since swarm-erj.70) has chrome steps plus
+// Running, Waiting and
 // Accent; the design system also needs error, restored, mock and an accent
 // background. Those live here, beside the chrome values, in the same 256-colour
 // space. When the shell palette is folded into this file, these move with it.
@@ -234,7 +235,7 @@ type stateInk struct {
 var (
 	// darkStateInk keeps the title bar's existing 53 so the chrome looks the
 	// same as it did before roles existed; the rest are the design system's
-	// picks, measured against theme.go's 232/234/236 surface steps.
+	// picks, measured against the chrome palette's 232/234/236 surface steps.
 	darkStateInk  = stateInk{accentSoft: "53", error: "203", restored: "109", mock: "108"}
 	lightStateInk = stateInk{accentSoft: "225", error: "160", restored: "31", mock: "65"}
 )
@@ -358,8 +359,8 @@ func (t Tokens) Colour(r Role) lipgloss.TerminalColor {
 	}
 }
 
-// colour256 is the palette lookup. Chrome roles read theme.go's fields; the
-// state roles theme.go lacks read stateInk.
+// colour256 is the palette lookup. Chrome roles read the Palette's fields; the
+// state roles the palette lacks read stateInk. Both tables are in this file.
 func (t Tokens) colour256(r Role) lipgloss.Color {
 	p := t.palette
 	switch r {
@@ -533,20 +534,25 @@ func borderFor(tier Tier) lipgloss.Border {
 	return lipgloss.RoundedBorder()
 }
 
-// Layout thresholds.
+// Layout thresholds, and this is where they are DEFINED (swarm-erj.70).
 //
-// These are aliases, not new numbers: shell.go owns the layout split and its
-// exported constants are the single source of truth while that file is being
-// reworked (swarm-erj.30). The design doc's 120/100/80/60 were proposals; the
-// shell adopted 80 for the full layout and 24 for rail-only, and a second set of
-// breakpoints is how a layout drifts. TestThresholdsAreAdoptedFromShell pins the
-// values, so changing the shell's numbers fails here and forces a conscious
-// decision instead of a quiet drift.
+// They used to be aliases onto shell.go's constants, which made the token file a
+// second reader of a number it claimed to own. The values moved here and shell.go
+// re-exports them, so there is one definition and one place to change it; the
+// names the design system uses (Threshold*) stay exported so the doc's vocabulary
+// does not move with the code.
+//
+// The design doc's 120/100/80/60 were proposals: the shell adopted 80 for the full
+// layout and 24 for rail-only, and these are the adopted values.
 const (
-	ThresholdRailOnlyFrom = RailOnlyFrom // 24: below this the rail collapses too
-	ThresholdFullFrom     = FullFrom     // 80: rail + chats column + conversation
-	ThresholdRailWidth    = RailWidth    // 9: the rail's own columns
-	ThresholdChatsWidth   = ChatsWidth   // 30: the chats column's own columns
+	// ThresholdRailOnlyFrom: 24, below which the rail collapses too.
+	ThresholdRailOnlyFrom = 24
+	// ThresholdFullFrom: 80, rail + chats column + conversation.
+	ThresholdFullFrom = 80
+	// ThresholdRailWidth: the rail's own columns (9).
+	ThresholdRailWidth = 9
+	// ThresholdChatsWidth: the chats column's own columns (30).
+	ThresholdChatsWidth = 30
 )
 
 // Motion vocabulary: the cadences docs/design/waiting-states.md section 2 names.
