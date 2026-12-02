@@ -19,11 +19,13 @@ func main() {
 	module := flag.String("module", ".", "muse-tui module directory")
 	core := flag.String("core", "../muse-core", "muse-core checkout")
 	out := flag.String("out", "dist/release", "output tree")
-	python := flag.String("python", "python3", "interpreter used to build (the release runs on the system python3)")
+	python := flag.String("python", "", "interpreter used to build; empty means the one the runtime pins (python3 on /usr/bin:/bin)")
+	foreign := flag.Bool("allow-foreign-python", false, "build for an interpreter the runtime does not use (the tree will refuse to run here)")
 	flag.Parse()
 
 	t, err := release.Build(context.Background(), release.Options{
 		ModuleDir: *module, CoreDir: *core, OutDir: *out, Python: *python,
+		AllowForeignPython: *foreign,
 	})
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
@@ -35,6 +37,8 @@ func main() {
 	printlnf("artifact:     %s (version %s, protocol %d)", t.Artifact, t.Version, t.CoreProtocol)
 	printlnf("artifact sha: %s", t.ArtifactSHA256)
 	printlnf("core lib/:    %s, python %s", mebibytes(t.LibBytes), t.RequiresPython)
+	printlnf("built for:    python %s", t.BuildPython)
+	printlnf("runtime pins: %s - the child looks this up, not the builder's PATH", t.RuntimePython)
 	printlnf("dependencies: %v", t.Dependencies)
 	printlnf("total:        %s", mebibytes(t.TotalBytes))
 }

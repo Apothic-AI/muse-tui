@@ -15,12 +15,19 @@
 //
 // Two decisions are recorded here rather than left to whoever reads the code:
 //
+//   - The interpreter the build installs for is the one the RUNTIME pins (python3
+//     on lifecycle.FixedPATH), never the one on the builder's PATH. A tree built
+//     with the builder's python is a tree this machine can refuse to run: measured,
+//     a default build on a mise host shipped a core whose launcher exited 78 under
+//     the runtime PATH (swarm-gmh0).
+//
 //   - The interpreter is the SYSTEM python3, not a shipped venv. A venv carries
 //     bin/python as a symlink to the machine that built it, which is a path outside
 //     the tree and exactly what the self-containment guard forbids. The wheel's
 //     dependencies are installed into lib/ at BUILD time, so the first run needs no
 //     network; the cost, stated rather than bundled quietly, is that the host must
 //     have python3 >= 3.10. No 40 MB venv travels with the app.
+//
 //   - The version directory name ends in the first eight hex digits of the artifact
 //     sha256. That is a real identity for the bytes inside, and the resolver never
 //     parses it: it reads current/manifest.json.
@@ -36,6 +43,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+
+	"github.com/Apothic-AI/muse-tui/internal/lifecycle"
 	"strings"
 )
 
@@ -70,8 +79,13 @@ type Options struct {
 	CoreDir string
 	// OutDir is where the release tree is written.
 	OutDir string
-	// Python is the interpreter used to BUILD. Empty means python3.
+	// Python is the interpreter used to BUILD. Empty means the one the runtime
+	// pins: python3 on lifecycle.FixedPATH, which is what the child will look up.
 	Python string
+	// AllowForeignPython permits a build whose interpreter differs from the runtime
+	// one. It exists for building a target series you are not running; such a tree
+	// refuses to run here, by design, so the caller has to say so out loud.
+	AllowForeignPython bool
 }
 
 // builderFacts are the keys THIS PACKAGE needs to read, decoded from the builder's
@@ -115,8 +129,11 @@ type Tree struct {
 	// rather than composed.
 	SourceCommit   string
 	ManifestSHA256 string
-	LibBytes       int64
-	TotalBytes     int64
+	// RuntimePython is the interpreter the child will look up, resolved through
+	// lifecycle.FixedPATH. "It built" and "it runs" name the same interpreter.
+	RuntimePython string
+	LibBytes      int64
+	TotalBytes    int64
 }
 
 // Build produces the tree. Every failure is one sentence naming the step.
@@ -124,8 +141,12 @@ func Build(ctx context.Context, o Options) (Tree, error) {
 	if o.ModuleDir == "" || o.CoreDir == "" || o.OutDir == "" {
 		return Tree{}, fmt.Errorf("release: ModuleDir, CoreDir and OutDir are all required")
 	}
+	runtimePython, rerr := RuntimePython()
+	if rerr != nil && o.Python == "" {
+		return Tree{}, rerr
+	}
 	if o.Python == "" {
-		o.Python = "python3"
+		o.Python = runtimePython
 	}
 	module, err := filepath.Abs(o.ModuleDir)
 	if err != nil {
@@ -197,6 +218,21 @@ func Build(ctx context.Context, o Options) (Tree, error) {
 	if err != nil {
 		return Tree{}, err
 	}
+	// Refuse BEFORE installing dependencies: a tree built for a python the runtime does
+	// not use is a tree this machine refuses to run, and finding that out after a full
+	// pip install wastes the one thing the message needs - attention.
+	if runtimePython != "" && !o.AllowForeignPython {
+		want, werr := pythonMinor(ctx, runtimePython, root)
+		if werr != nil {
+			return Tree{}, werr
+		}
+		if want != buildPython {
+			return Tree{}, fmt.Errorf(
+				"release: this build installs for python %s (%s), but the runtime runs the core with %s, which is python %s. "+
+					"Build with -python %s, or pass -allow-foreign-python to build for another series deliberately",
+				buildPython, o.Python, runtimePython, want, runtimePython)
+		}
+	}
 	if err := os.WriteFile(filepath.Join(versionDir, "python-version"), []byte(buildPython+string(newlineByte)), 0o644); err != nil {
 		return Tree{}, fmt.Errorf("release: cannot record the build interpreter in %s: %v", versionDir, err)
 	}
@@ -236,7 +272,9 @@ func Build(ctx context.Context, o Options) (Tree, error) {
 		Artifact: facts.Artifact, ArtifactSHA256: facts.ArtifactSHA256, CoreProtocol: facts.CoreProtocol,
 		RequiresPython: facts.RequiresPython, Dependencies: facts.Dependencies, BuildPython: buildPython,
 		SourceCommit: facts.SourceCommit, ManifestSHA256: manifestSum(manifestBytes),
+		RuntimePython: runtimePython,
 	}
+
 	if t.LibBytes, err = dirBytes(lib); err != nil {
 		return Tree{}, err
 	}
@@ -282,6 +320,23 @@ func manifestSum(raw []byte) string {
 
 // pythonMinor asks the build interpreter what it is, so the tree can state the ABI
 // its compiled dependencies require instead of discovering it at import time.
+// RuntimePython is the python3 the child will actually find: resolved through
+// lifecycle.FixedPATH, never through this process's PATH. The release build and the
+// runtime must agree on one interpreter, or a tree ships that this machine refuses.
+func RuntimePython() (string, error) {
+	for _, dir := range filepath.SplitList(lifecycle.FixedPATH) {
+		candidate := filepath.Join(dir, "python3")
+		info, err := os.Stat(candidate)
+		if err != nil || !info.Mode().IsRegular() || info.Mode()&0o111 == 0 {
+			continue
+		}
+		return candidate, nil
+	}
+	return "", fmt.Errorf(
+		"release: no executable python3 on the runtime PATH %s, so a tree built here would refuse to run; install python3 there, or pass -python explicitly with -allow-foreign-python",
+		lifecycle.FixedPATH)
+}
+
 func pythonMinor(ctx context.Context, python, dir string) (string, error) {
 	out, err := run(ctx, dir, python, "-c", "import sys;print('%d.%d' % sys.version_info[:2])")
 	if err != nil {
