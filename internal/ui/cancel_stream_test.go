@@ -133,7 +133,7 @@ func TestCancelledStreamCountsWhatArrived(t *testing.T) {
 	}
 	counted := m.verifyChars
 	outcome := m.verifyOutcome
-	t.Logf("esc pressed: delivered=%d counted=%d outcome=%q", delivered, counted, outcome)
+	t.Logf("esc pressed: delivered=%d counted=%d outcome=%q frame=%q", delivered, counted, outcome, flatScreen(m.verifyFrame()))
 
 	// 1. Positive artifact, and the count is the stream's: exactly what arrived.
 	if counted == 0 {
@@ -144,6 +144,17 @@ func TestCancelledStreamCountsWhatArrived(t *testing.T) {
 	}
 	if outcome != wizard.VerifyDropped {
 		t.Fatalf("esc during a live turn left the outcome at %q, want %q", outcome, wizard.VerifyDropped)
+	}
+	// The arrived characters themselves, not only the sentence counting them: a count
+	// naming text the screen does not draw is a number the reader cannot act on. This
+	// is swarm-9x62's fix, asserted here at the moment the count first appears.
+	drawn := flatScreen(m.verifyFrame())
+	arrived := strings.TrimSpace(m.pending)
+	if arrived == "" {
+		t.Fatalf("the model holds no arrived text, so this clause cannot check that the frame draws it")
+	}
+	if !strings.Contains(drawn, strings.Join(strings.Fields(arrived), " ")) {
+		t.Errorf("the frame does not draw the text it counted (%q characters); frame:\n%s", arrived, drawn)
 	}
 
 	// 2. The core was really told, and really stopped. Both records are the core's.
@@ -213,7 +224,12 @@ func TestCancelledStreamCountsWhatArrived(t *testing.T) {
 	}
 	next, _ = m.Update(turnTickMsg{})
 	m = next.(Model)
-	t.Logf("after the cancelled turn: counted=%d sent=%d outcome=%q", m.verifyChars, sent, m.verifyOutcome)
+	// MEASURED, NOT ASSERTED - and reported to the bead rather than papered over: once
+	// the cancelled turn returns, the model moves pending into the chat and clears it,
+	// so the frame stops drawing the characters its own notice counts. That is the same
+	// defect class 9x62 fixed, one event later, and it belongs to the frame's owner.
+	t.Logf("after the cancelled turn: counted=%d sent=%d outcome=%q arrived_on_screen=%v", m.verifyChars, sent, m.verifyOutcome,
+		strings.Contains(flatScreen(m.verifyFrame()), strings.Join(strings.Fields(arrived), " ")))
 	if m.verifyChars != counted {
 		t.Errorf("the count moved from %d to %d after the cancel returned: runes were counted after the stream stopped", counted, m.verifyChars)
 	}

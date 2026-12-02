@@ -235,9 +235,14 @@ func main() {
 						if cancelled.Load() {
 							break
 						}
-						update("agent_message_chunk", streamPiece)
+						// Count what is about to go on the wire, BEFORE writing it. A counter
+						// incremented after the write can lag what the reader already holds -
+						// the determinism gate caught exactly that, one run in four: the model
+						// had 16 runes while the cancel was recorded at 8, and the clause
+						// failed on a race in the instrument rather than in the product.
 						sent += len([]rune(streamPiece))
 						streamSent.Store(int64(sent))
+						update("agent_message_chunk", streamPiece)
 						note(dir, "fake-core-chunks.log", fmt.Sprint(sent))
 					}
 					stop := "end_turn"
