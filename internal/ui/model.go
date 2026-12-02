@@ -332,7 +332,15 @@ func restoredLines(history []acp.Update, t Tokens, g Glyphs) []string {
 // animation timer: an idle app has nothing to animate, and the engine schedules
 // its first tick when a wait actually begins.
 func (m Model) Init() tea.Cmd {
-	return tea.Batch(m.waitUpdate, m.waitRequest)
+	cmds := []tea.Cmd{m.waitUpdate, m.waitRequest}
+	if m.surfaces != nil {
+		// Ask the core which of its surfaces this channel can read, so the
+		// panels state the core's answer instead of this build's memory of it.
+		if capability := m.surfaces.Capability(); capability != nil {
+			cmds = append(cmds, capability)
+		}
+	}
+	return tea.Batch(cmds...)
 }
 
 func (m Model) waitUpdate() tea.Msg {
@@ -600,6 +608,23 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.input.Placeholder = "type yes to overwrite - anything else cancels"
 		m.messages = append(m.messages, m.styles.warn.Render(m.glyphsFor().Text(GlyphAttention)+" file.write needs confirmation")+"  "+overwriteQuestion(plan))
 		m.render()
+		return m, nil
+	case capabilitiesMsg:
+		// The core answered (or did not) what the Link can read. The panels say so
+		// from here on; nothing in the conversation changes.
+		if m.surfaces != nil {
+			m.surfaces.Apply(msg)
+			m.render()
+		}
+		return m, nil
+	case surfaceReadMsg:
+		// A read this build issued because the core advertised it came back
+		// (or did not). The panel states which; it draws no rows from a reply it
+		// has no renderer for.
+		if m.surfaces != nil {
+			m.surfaces.Apply(msg)
+			m.render()
+		}
 		return m, nil
 	case devicesMsg:
 		// The Devices panel asked for a live read; the panel keeps the last good

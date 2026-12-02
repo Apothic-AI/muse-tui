@@ -1,0 +1,70 @@
+{
+  "checked": "musegadget Linux SDK Link paths/events and service socket ops, 2026-12-01",
+  "ok": true,
+  "surfaces": {
+    "chats": {
+      "supported": true,
+      "via": [
+        "ai.apothic/muse/link/send",
+        "ai.apothic/muse/link/ask",
+        "ai.apothic/muse/link/exists",
+        "ai.apothic/muse/link/history",
+        "ai.apothic/muse/link/events"
+      ]
+    },
+    "devices": {
+      "supported": true,
+      "via": [
+        "ai.apothic/muse/link/status",
+        "ai.apothic/muse/device/health",
+        "ai.apothic/muse/device/info",
+        "ai.apothic/muse/device/doctor",
+        "ai.apothic/muse/device/pair",
+        "ai.apothic/muse/device/unpair",
+        "ai.apothic/muse/device/run",
+        "ai.apothic/muse/device/system_run",
+        "ai.apothic/muse/device/file_read",
+        "ai.apothic/muse/device/file_write",
+        "ai.apothic/muse/device/guide"
+      ]
+    },
+    "feed": {
+      "evidence": "checked the SDK's Link paths (/v1/noise, /api/gadget/control, /chat/stream, /chat/subscribe, /api/gadget/me, /voice/tts-stream, /api/voice/tts-stream, /voice/calls/media-endpoint, /voice/calls/join, /voice/realtime, /voice/end-call), its chat events (agent.status, task.status, delta.message_start, delta.text_append, delta.message_done) and the service socket's ops (message, subscribe_chat, muse_name): none names this surface",
+      "reason": "the Link has no feed read: the daily briefing is a Muse-app surface, not a chat the gadget can subscribe to or a path the Link client calls",
+      "supported": false,
+      "would_close_it": "Muse would have to expose the surface over the gadget Link (an upstream ask on the SDK's protocol), or the app would need a sanctioned app-side source; a plausible-looking empty list is not a substitute"
+    },
+    "goals": {
+      "evidence": "checked the SDK's Link paths (/v1/noise, /api/gadget/control, /chat/stream, /chat/subscribe, /api/gadget/me, /voice/tts-stream, /api/voice/tts-stream, /voice/calls/media-endpoint, /voice/calls/join, /voice/realtime, /voice/end-call), its chat events (agent.status, task.status, delta.message_start, delta.text_append, delta.message_done) and the service socket's ops (message, subscribe_chat, muse_name): none names this surface",
+      "reason": "the Link has no goals read: goal state and progress are not in the chat events and not on a path the Link client knows",
+      "supported": false,
+      "would_close_it": "Muse would have to expose the surface over the gadget Link (an upstream ask on the SDK's protocol), or the app would need a sanctioned app-side source; a plausible-looking empty list is not a substitute"
+    },
+    "ideas": {
+      "evidence": "checked the SDK's Link paths (/v1/noise, /api/gadget/control, /chat/stream, /chat/subscribe, /api/gadget/me, /voice/tts-stream, /api/voice/tts-stream, /voice/calls/media-endpoint, /voice/calls/join, /voice/realtime, /voice/end-call), its chat events (agent.status, task.status, delta.message_start, delta.text_append, delta.message_done) and the service socket's ops (message, subscribe_chat, muse_name): none names this surface",
+      "reason": "the Link has no ideas read: nothing in the chat event stream carries a captured idea, and no Link path lists them",
+      "supported": false,
+      "would_close_it": "Muse would have to expose the surface over the gadget Link (an upstream ask on the SDK's protocol), or the app would need a sanctioned app-side source; a plausible-looking empty list is not a substitute"
+    },
+    "library": {
+      "evidence": "checked the SDK's Link paths (/v1/noise, /api/gadget/control, /chat/stream, /chat/subscribe, /api/gadget/me, /voice/tts-stream, /api/voice/tts-stream, /voice/calls/media-endpoint, /voice/calls/join, /voice/realtime, /voice/end-call), its chat events (agent.status, task.status, delta.message_start, delta.text_append, delta.message_done) and the service socket's ops (message, subscribe_chat, muse_name): none names this surface",
+      "reason": "the Link has no library read: files and artifacts Muse keeps are not exposed by any path the Link client uses",
+      "supported": false,
+      "would_close_it": "Muse would have to expose the surface over the gadget Link (an upstream ask on the SDK's protocol), or the app would need a sanctioned app-side source; a plausible-looking empty list is not a substitute"
+    },
+    "settings": {
+      "supported": true,
+      "via": [
+        "ai.apothic/muse/link/status",
+        "ai.apothic/muse/core/ping",
+        "ai.apothic/muse/core/surfaces"
+      ]
+    },
+    "spaces": {
+      "evidence": "checked the SDK's Link paths (/v1/noise, /api/gadget/control, /chat/stream, /chat/subscribe, /api/gadget/me, /voice/tts-stream, /api/voice/tts-stream, /voice/calls/media-endpoint, /voice/calls/join, /voice/realtime, /voice/end-call), its chat events (agent.status, task.status, delta.message_start, delta.text_append, delta.message_done) and the service socket's ops (message, subscribe_chat, muse_name): none names this surface",
+      "reason": "the Link has no spaces read and no pinned-space state: a chat is addressed by session id, and nothing lists a space or its pinning",
+      "supported": false,
+      "would_close_it": "Muse would have to expose the surface over the gadget Link (an upstream ask on the SDK's protocol), or the app would need a sanctioned app-side source; a plausible-looking empty list is not a substitute"
+    }
+  }
+}

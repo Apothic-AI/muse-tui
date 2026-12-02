@@ -292,6 +292,19 @@ type Surfaces struct {
 	// with, and the app's one motion engine, which supplies the elapsed time a
 	// loading panel shows. It is set on every render by the shell.
 	chrome chrome
+
+	// capabilities is the core's own answer to "can this channel read that
+	// panel", and checked is the sentence saying when the core verified it. They
+	// are recorded rather than assumed: an empty map means no core answered, which
+	// the panels state, and is not the same as a core that answered "nothing is
+	// readable".
+	capabilities map[SurfaceID]capabilityEntry
+	checked      string
+
+	// answered records a surface the core advertised a read for and this build
+	// read: the method and whether it answered. The panel states the answer; it
+	// does not draw rows from a shape this build has no renderer for.
+	answered map[SurfaceID]surfaceAnswer
 }
 
 // chrome is what a panel needs to draw a wait in the app's own grammar.
@@ -327,6 +340,7 @@ func NewSurfaces(width, height int, facts SessionFacts, send sendFunc) *Surfaces
 		items:    make(map[SurfaceID][]SurfaceItem),
 		supplied: make(map[SurfaceID]bool),
 		loading:  make(map[SurfaceID]bool),
+		answered: make(map[SurfaceID]surfaceAnswer),
 		themeNote: "not switchable in this build — light, dark and system themes are the " +
 			"shell's work (swarm-erj.30)",
 	}
@@ -388,6 +402,13 @@ func (s *Surfaces) Open(id SurfaceID) tea.Cmd {
 		// that is the difference between a wait and an empty panel.
 		s.beginLoad(id)
 		return devicesCmd(s.send)
+	}
+	// A surface the core advertised a read for opens the same way: marked as
+	// reading from the keystroke, then read. So the day one of the five gains a
+	// method, the panel is a wait and not a blank, with no edit here.
+	if method, ok := s.readMethod(id); ok {
+		s.beginLoad(id)
+		return readCmd(s.send, id, method)
 	}
 	return nil
 }
@@ -480,6 +501,20 @@ func (s *Surfaces) Apply(msg tea.Msg) bool {
 	case devicesMsg:
 		s.devices = keepLastGood(s.devices, m.status)
 		s.endLoad(SurfaceDevices)
+		return true
+	case capabilitiesMsg:
+		// No answer is recorded as no answer, not as an answer of "nothing is
+		// readable": the panels then keep drawing this build's own copy.
+		if m.err == nil && len(m.capabilities) > 0 {
+			s.capabilities, s.checked = m.capabilities, m.checked
+		}
+		return true
+	case surfaceReadMsg:
+		if s.answered == nil {
+			s.answered = make(map[SurfaceID]surfaceAnswer)
+		}
+		s.answered[m.id] = surfaceAnswer{method: m.method, err: m.err}
+		s.endLoad(m.id)
 		return true
 	}
 	return false
@@ -639,11 +674,22 @@ func (s *Surfaces) bodyLines(sf surface) []panelLine {
 	}
 
 	var lines []panelLine
+	// An advertised read that came back is stated before any state word: what the
+	// core answered outranks what this build guessed it could read.
+	if answer, ok := s.answered[sf.id]; ok {
+		return append(lines, answeredLines(sf, answer)...)
+	}
 	switch s.State(sf.id) {
 	case PanelLoading:
-		lines = append(lines, s.loadingLines(sf.title+" from muse-core", false)...)
+		detail := sf.title + " from muse-core"
+		if method, ok := s.readMethod(sf.id); ok {
+			// An advertised read names the method it is running: the reader can
+			// then tell which request is stuck, not just that something is.
+			detail = method
+		}
+		lines = append(lines, s.loadingLines(detail, false)...)
 	case PanelUnavailable:
-		lines = append(lines, gapLines(sf)...)
+		lines = append(lines, s.gapLines(sf)...)
 	case PanelEmpty:
 		lines = append(lines, panelLine{text: "", style: muted})
 		lines = append(lines, panelLine{text: sf.empty, style: muted})
@@ -702,10 +748,16 @@ func headerLines(sf surface, width int) []panelLine {
 	}
 }
 
-// gapLines is the whole answer for a surface the channel cannot supply: the
-// sentence naming the gap, the bead that would close it, and a statement that no
-// rows are drawn. Nothing here stands in for content.
-func gapLines(sf surface) []panelLine {
+// staticGapLines is this build's own copy of the answer for a surface the channel
+// cannot supply: the sentence naming the gap, the bead that would close it, and a
+// statement that no rows are drawn. Nothing here stands in for content.
+//
+// It is the fallback, drawn only when no core answered the capability question
+// (Capability returned nothing). When a core does answer, Surfaces.gapLines draws
+// the core's sentence instead, because the core is the half that can see the
+// SDK; this text is the same discovery written down here (swarm-erj.75), so the
+// two agreeing is a regression test, not a coincidence.
+func staticGapLines(sf surface) []panelLine {
 	lines := []panelLine{
 		{text: "", style: muted},
 		{text: "⚠  unavailable over Link", style: warnStyle},
