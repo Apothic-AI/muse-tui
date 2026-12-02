@@ -49,8 +49,8 @@ func guardFrames() map[wizardKeysStep][][]string {
 			Facts: wizard.RegistrationFacts{Transport: "real", Detail: "Cannot read the saved pairing."},
 		}))...),
 		keysVerify: append(append(one(WizardVerifyScreen(tok, g, mo, 80, time.Second, "hello", false)),
-			one(WizardVerifyOutcomeScreen(tok, g, mo, 80, wizard.VerifyNoReply, 0, now, false))...),
-			one(WizardVerifyOutcomeScreen(tok, g, mo, 80, wizard.VerifySaysNotPaired, 12, now, false))...),
+			one(WizardVerifyOutcomeScreen(tok, g, mo, 80, wizard.VerifyNoReply, 0, now, verifyAttempt{}, false))...),
+			one(WizardVerifyOutcomeScreen(tok, g, mo, 80, wizard.VerifySaysNotPaired, 12, now, verifyAttempt{}, false))...),
 		keysDone: one(WizardDoneFrame(tok, g, mo, 80, wizard.LevelLinked, "homelink-a1b2c3", false)),
 	}
 }

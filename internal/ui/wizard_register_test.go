@@ -39,7 +39,7 @@ func TestMockFramesCannotDrawTheVerifiedMark(t *testing.T) {
 		wizard.VerifyOk, wizard.VerifyNoReply, wizard.VerifySaysNotPaired,
 		wizard.VerifyDropped, wizard.VerifyEmpty, wizard.VerifyFactsLost,
 	} {
-		mock := plain(strings.Join(WizardVerifyOutcomeScreen(tok, g, mo, 80, outcome, 12, fixedNow(), true), "\n"))
+		mock := plain(strings.Join(WizardVerifyOutcomeScreen(tok, g, mo, 80, outcome, 12, fixedNow(), verifyAttempt{}, true), "\n"))
 		noVerifiedMark(t, "mock verify "+string(outcome), mock)
 	}
 	// Every registration phase, including the ready one.
@@ -54,7 +54,7 @@ func TestMockFramesCannotDrawTheVerifiedMark(t *testing.T) {
 	}
 
 	// Anti-vacuity: the real success frame does carry it.
-	real := plain(strings.Join(WizardVerifyOutcomeScreen(tok, g, mo, 80, wizard.VerifyOk, 12, fixedNow(), false), "\n"))
+	real := plain(strings.Join(WizardVerifyOutcomeScreen(tok, g, mo, 80, wizard.VerifyOk, 12, fixedNow(), verifyAttempt{}, false), "\n"))
 	if !strings.Contains(real, g.Text(GlyphVerified)) {
 		t.Fatalf("the real verified frame does not draw the mark, so the guard proves nothing:\n%s", real)
 	}
@@ -140,7 +140,7 @@ func TestRegisterTimeoutIsAVisibleSentence(t *testing.T) {
 // A reply that says it is not paired is drawn as a failure with the next action.
 func TestAReplySayingNotPairedIsDrawnAsFailure(t *testing.T) {
 	tok, g, mo := NewTokens(TierMono, Dark), GlyphsFor(TierMono), NewMotion(TierMono, false)
-	body := plain(strings.Join(WizardVerifyOutcomeScreen(tok, g, mo, 80, wizard.VerifySaysNotPaired, 0, fixedNow(), false), "\n"))
+	body := plain(strings.Join(WizardVerifyOutcomeScreen(tok, g, mo, 80, wizard.VerifySaysNotPaired, 0, fixedNow(), verifyAttempt{}, false), "\n"))
 	if !strings.Contains(strings.ToLower(body), "not paired") {
 		t.Fatalf("the failure does not say what Muse said:\n%s", body)
 	}
@@ -154,12 +154,18 @@ func TestAReplySayingNotPairedIsDrawnAsFailure(t *testing.T) {
 func TestVerifySuccessCarriesTheEvidence(t *testing.T) {
 	tok, g, mo := NewTokens(TierMono, Dark), GlyphsFor(TierMono), NewMotion(TierMono, false)
 	at := fixedNow()
-	body := plain(strings.Join(WizardVerifyOutcomeScreen(tok, g, mo, 80, wizard.VerifyOk, 12, at, false), "\n"))
+	// The evidence is the attempt itself (swarm-9x62): the message that was sent and
+	// the reply that came back, next to the stamp.
+	body := plain(strings.Join(WizardVerifyOutcomeScreen(tok, g, mo, 80, wizard.VerifyOk, 12, at,
+		verifyAttempt{Hello: attemptHello(), Arrived: "hello back"}, false), "\n"))
 	if !strings.Contains(body, "09:00 UTC") {
 		t.Fatalf("the success screen does not carry the timestamp:\n%s", body)
 	}
-	if !strings.Contains(body, "real link") {
-		t.Fatalf("the success screen does not say which link:\n%s", body)
+	if !strings.Contains(body, attemptHello()) {
+		t.Fatalf("the success screen does not draw the message it sent:\n%s", body)
+	}
+	if !strings.Contains(body, "hello back") {
+		t.Fatalf("the success screen does not draw the reply:\n%s", body)
 	}
 }
 
@@ -212,22 +218,22 @@ func TestRegisterVerifyGoldens(t *testing.T) {
 			return WizardVerifyScreen(t, g, mo, w, 3*time.Second, "Muse heard: hello Muse", false)
 		}},
 		{"wizard_verify_ok", func(t Tokens, g Glyphs, mo Motion, w int) []string {
-			return WizardVerifyOutcomeScreen(t, g, mo, w, wizard.VerifyOk, 34, fixedNow(), false)
+			return WizardVerifyOutcomeScreen(t, g, mo, w, wizard.VerifyOk, 34, fixedNow(), verifyAttempt{}, false)
 		}},
 		{"wizard_verify_still_waiting", func(t Tokens, g Glyphs, mo Motion, w int) []string {
-			return WizardVerifyOutcomeScreen(t, g, mo, w, wizard.VerifyStillWaiting, 0, fixedNow(), false)
+			return WizardVerifyOutcomeScreen(t, g, mo, w, wizard.VerifyStillWaiting, 0, fixedNow(), verifyAttempt{}, false)
 		}},
 		{"wizard_verify_no_reply", func(t Tokens, g Glyphs, mo Motion, w int) []string {
-			return WizardVerifyOutcomeScreen(t, g, mo, w, wizard.VerifyNoReply, 0, fixedNow(), false)
+			return WizardVerifyOutcomeScreen(t, g, mo, w, wizard.VerifyNoReply, 0, fixedNow(), verifyAttempt{}, false)
 		}},
 		{"wizard_verify_dropped", func(t Tokens, g Glyphs, mo Motion, w int) []string {
-			return WizardVerifyOutcomeScreen(t, g, mo, w, wizard.VerifyDropped, 128, fixedNow(), false)
+			return WizardVerifyOutcomeScreen(t, g, mo, w, wizard.VerifyDropped, 128, fixedNow(), verifyAttempt{}, false)
 		}},
 		{"wizard_verify_not_paired", func(t Tokens, g Glyphs, mo Motion, w int) []string {
-			return WizardVerifyOutcomeScreen(t, g, mo, w, wizard.VerifySaysNotPaired, 24, fixedNow(), false)
+			return WizardVerifyOutcomeScreen(t, g, mo, w, wizard.VerifySaysNotPaired, 24, fixedNow(), verifyAttempt{}, false)
 		}},
 		{"wizard_verify_rehearsal", func(t Tokens, g Glyphs, mo Motion, w int) []string {
-			return WizardVerifyOutcomeScreen(t, g, mo, w, wizard.VerifyOk, 12, fixedNow(), true)
+			return WizardVerifyOutcomeScreen(t, g, mo, w, wizard.VerifyOk, 12, fixedNow(), verifyAttempt{}, true)
 		}},
 	}
 	for _, tier := range allTiers {
@@ -300,5 +306,56 @@ func TestABoundExpiryIsWaitingAndALateReplyStillCounts(t *testing.T) {
 	m, _ = press(t, m, promptDoneMsg{stopReason: "end_turn"})
 	if m.verifyOutcome != wizard.VerifyOk {
 		t.Fatalf("a late reply was judged %q, want verified", m.verifyOutcome)
+	}
+}
+
+// The frame keeps the promises its sentence makes (swarm-9x62).
+//
+// The guard is tied to the SENTENCE TABLE, not to a list of outcomes: it asks
+// wizard.SentenceFor what each outcome claims, and then requires the frame to draw
+// what that claim needs. A new outcome added to wizard.VerifyVocabulary is checked
+// without anybody remembering to add it here, and an outcome whose sentence says the
+// attempt is kept while the frame draws none of it fails by name.
+func TestEveryOutcomeDrawsWhatItsSentenceClaims(t *testing.T) {
+	tok, g, mo := NewTokens(TierMono, Dark), GlyphsFor(TierMono), NewMotion(TierMono, false)
+	const arrived = "muse said: the link is up, and this reply is long enough to wrap at eighty columns"
+	vocabulary := wizard.VerifyVocabulary()
+	if len(vocabulary) < 5 {
+		t.Fatalf("the vocabulary has %d outcomes; the guard would pass on an empty set", len(vocabulary))
+	}
+	for _, outcome := range vocabulary {
+		words := wizard.SentenceFor(outcome, len([]rune(arrived)))
+		if strings.TrimSpace(words.What) == "" {
+			t.Fatalf("%s has no sentence, so this guard cannot read its claim", outcome)
+		}
+		frame := plain(strings.Join(WizardVerifyOutcomeScreen(tok, g, mo, 80, outcome, len([]rune(arrived)), fixedNow(),
+			verifyAttempt{Hello: attemptHello(), Arrived: arrived}, false), "\n"))
+		flat := squash(frame)
+		lowered := strings.ToLower(words.What + " " + words.Kept)
+
+		// 1. A sentence that says the attempt is still here has to be next to it.
+		keepsAttempt := strings.Contains(lowered, "attempt is still here") ||
+			strings.Contains(lowered, "still in the chat")
+		if keepsAttempt && !strings.Contains(flat, attemptHello()) {
+			t.Fatalf("%s: the sentence says the attempt is still here and the frame does not draw the message:\n%s", outcome, flat)
+		}
+		if keepsAttempt && !strings.Contains(flat, squash(arrived)) {
+			t.Fatalf("%s: the sentence says the attempt is still here and the frame does not draw what arrived:\n%s", outcome, flat)
+		}
+
+		// 2. A sentence that counts characters has to show some of them.
+		counts := strings.Contains(strings.ToLower(words.What), "characters arrived")
+		if counts {
+			firstLine := strings.Split(arrived, ",")[0]
+			if !strings.Contains(flat, firstLine) {
+				t.Fatalf("%s: the sentence counts characters and the frame shows none of them:\n%s", outcome, flat)
+			}
+		}
+
+		// 3. Every outcome names the message that was sent: verification is of THAT
+		// hello, and a frame that does not say so is a frame about nothing in particular.
+		if !strings.Contains(flat, attemptHello()) {
+			t.Fatalf("%s: the frame does not say which message was sent:\n%s", outcome, flat)
+		}
 	}
 }

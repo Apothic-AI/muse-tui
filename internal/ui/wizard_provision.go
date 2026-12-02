@@ -227,7 +227,9 @@ func WizardProvisionFailureScreen(t Tokens, g Glyphs, mo Motion, width int, fail
 		}
 	}
 	if done == "" {
-		done = "press r to try this phase again"
+		// No action exists for this fact yet: say what the keys that ARE bound do, and
+		// do not dress it as a fix.
+		done = "press r re-reads the record; esc leaves the wizard"
 	}
 	// The notice goes in the BODY, not the slot: the slot is three rows and a
 	// two-row sentence plus its remedy is four, so the remedy - the only part a
@@ -296,7 +298,7 @@ func (m *Model) enterProvision() {
 func (m *Model) loadJournal() {
 	journal, err := provision.Load(m.stateDir)
 	if err != nil {
-		m.provFailure = journalFailure(err)
+		m.provFailure = journalFailure(err, m.stateRootOr())
 		m.provJournal = provision.NewJournal()
 		return
 	}
@@ -313,33 +315,38 @@ func (m *Model) loadJournal() {
 //     and is a deliberate action, not something this screen does behind the person.
 //   - damage (or a file that exists but cannot be read at all) is neither: the bytes
 //     are not a journal, and nothing here deletes them.
-func journalFailure(err error) *provision.Failure {
+func journalFailure(err error, stateRoot string) *provision.Failure {
 	var mismatch *provision.VersionMismatch
 	if errors.As(err, &mismatch) {
 		if mismatch.Newer {
 			return &provision.Failure{
 				Sentence: "This machine's install record was written by a newer Muse (record version " +
-					itoaPlain(mismatch.Found) + ", this build reads " + itoaPlain(mismatch.Want) + ").",
-				Remedies: []provision.Remedy{{Label: "update the app", Kind: provision.Reinstall}},
+					itoaPlain(mismatch.Found) + ", this build reads " + itoaPlain(mismatch.Want) +
+					"). Update the app; nothing on disk has been changed.",
 			}
 		}
+		// No remedy is offered until provision has one that acts on the RECORD.
+		// DeleteCacheEntry deletes a download and leaves the record untouched, which
+		// would be a button that does nothing the person can see (lifecycle caught
+		// this). Starting over is described in words; the action arrives with
+		// provision.ResetJournal.
 		return &provision.Failure{
 			Sentence: "This machine's install record was written by an older Muse (record version " +
-				itoaPlain(mismatch.Found) + ", this build reads " + itoaPlain(mismatch.Want) + ").",
-			Remedies: []provision.Remedy{{Label: "start the install over", Kind: provision.DeleteCacheEntry}},
+				itoaPlain(mismatch.Found) + ", this build reads " + itoaPlain(mismatch.Want) +
+				"). Starting over writes a new record; nothing on disk has been changed yet.",
 		}
 	}
 	if errors.Is(err, provision.ErrJournalDamaged) {
 		return &provision.Failure{
-			Sentence: "The install record is damaged, so this screen cannot say what was done.",
-			Remedies: []provision.Remedy{{Label: "start the install over", Kind: provision.DeleteCacheEntry}},
+			Sentence: "The install record is damaged, so this screen cannot say what was done. " +
+				"Starting over writes a new record; nothing on disk has been changed yet.",
 		}
 	}
 	// ErrCorrupt without either fact: the file exists and could not be read, which is
-	// neither damage nor a version. Nothing here offers to delete bytes nobody saw.
+	// neither damage nor a version. Nothing here offers to delete bytes nobody saw,
+	// and nothing claims to check permissions - the label says what the action does.
 	return &provision.Failure{
-		Sentence: "The install record could not be read, so this screen cannot say what was done.",
-		Remedies: []provision.Remedy{{Label: "check that this account can read it", Kind: provision.ShowLog}},
+		Sentence: "The install record could not be read, so this screen cannot say what was done. It is at " + provision.Path(stateRoot) + ".",
 	}
 }
 
@@ -594,3 +601,12 @@ func (m *Model) recordProvisionDone() {
 // provRunnerAvailable reports whether this launch can actually drive an install,
 // so the screen can say "this build only shows the record" instead of pretending.
 func (m Model) provRunnerAvailable() bool { return m.provisionRun != nil }
+
+// stateRootOr is the state root this screen read, for a sentence that names the file
+// a person can look at with their own tools.
+func (m Model) stateRootOr() string {
+	if m.stateDir != "" {
+		return m.stateDir
+	}
+	return "the app state directory"
+}

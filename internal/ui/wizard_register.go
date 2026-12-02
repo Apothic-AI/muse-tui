@@ -172,7 +172,14 @@ func WizardVerifyScreen(t Tokens, g Glyphs, mo Motion, width int, elapsed time.D
 
 // WizardVerifyOutcomeScreen draws what one attempt produced: a success is a
 // stamped fact, a failure is a sentence with the next action.
-func WizardVerifyOutcomeScreen(t Tokens, g Glyphs, mo Motion, width int, outcome wizard.VerifyOutcome, chars int, at time.Time, mock bool) []string {
+// verifyAttempt is what the frame draws of the attempt: the hello that was sent and
+// the text that arrived (empty when nothing did).
+type verifyAttempt struct {
+	Hello   string
+	Arrived string
+}
+
+func WizardVerifyOutcomeScreen(t Tokens, g Glyphs, mo Motion, width int, outcome wizard.VerifyOutcome, chars int, at time.Time, attempt verifyAttempt, mock bool) []string {
 	if mock {
 		// A rehearsal has no Muse to answer, so there is no success screen to reach:
 		// the frame returns the rehearsal sentence before it looks at the outcome.
@@ -180,19 +187,25 @@ func WizardVerifyOutcomeScreen(t Tokens, g Glyphs, mo Motion, width int, outcome
 		return WizardRehearsalDoneFrame(t, g, mo, width)
 	}
 	words := wizard.SentenceFor(outcome, chars)
+	hello := attempt.Hello
+	if hello == "" {
+		hello = attemptHello()
+	}
+	attemptRows := AttemptRows(t, width, hello, attempt.Arrived, 3)
 	if outcome == wizard.VerifyOk {
-		body := []string{
-			words.What + ".",
-			"One message went out on the real link and one reply came back.",
-			"Verified at " + at.UTC().Format("15:04 UTC") + ".",
-		}
+		// The reply is the evidence for the stamp, so the success frame keeps both.
+		body := []string{words.What + "."}
+		body = append(body, attemptRows...)
+		body = append(body, "Verified at "+at.UTC().Format("15:04 UTC")+".")
 		return wizardScreen(t, g, mo, width, wizard.Verify, "Verified.", body,
 			[]string{t.Style(RoleInk).Render(verifiedMark(g, mock) + " " + strings.ToLower(words.What))},
 			"enter to finish the wizard", mock)
 	}
-	body := []string{
-		"One message went out and this is what came back.",
-		"The wizard records nothing as verified until a real reply arrives.",
+	// The attempt first: what the person asked for outranks the app describing itself,
+	// and on a narrow frame the commentary is the part that should go.
+	body := attemptRows
+	if len(body) == 0 {
+		body = []string{"One message went out and nothing came back."}
 	}
 	class := NoticeFailure
 	title := "The link is not verified."
@@ -404,7 +417,14 @@ func (m Model) verifyFrame() []string {
 	t, g, mo := m.tokens(), m.glyphsFor(), m.motionFor()
 	width := m.contentWidthOr(0)
 	if m.verifyOutcome != "" {
-		return WizardVerifyOutcomeScreen(t, g, mo, width, m.verifyOutcome, m.verifyChars, m.verifyAt, m.pairingMock())
+		// The attempt travels with the outcome: a sentence that counts or keeps the
+		// attempt has to be next to the text it is talking about.
+		arrived := m.verifyReply
+		if arrived == "" {
+			arrived = m.pending
+		}
+		return WizardVerifyOutcomeScreen(t, g, mo, width, m.verifyOutcome, m.verifyChars, m.verifyAt,
+			verifyAttempt{Hello: attemptHello(), Arrived: arrived}, m.pairingMock())
 	}
 	reply := m.pending
 	if reply == "" {

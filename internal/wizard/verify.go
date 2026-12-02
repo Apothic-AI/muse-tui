@@ -138,6 +138,19 @@ const (
 	VerifyStillWaiting VerifyOutcome = "still-waiting"
 )
 
+// VerifyVocabulary is every outcome, next to the sentences that describe them.
+//
+// It exists so a caller can iterate the vocabulary instead of remembering it: the
+// guard that keeps a frame's promises tied to its sentence reads THIS list, so an
+// outcome added here without a frame that draws what its sentence claims fails there
+// rather than shipping (swarm-9x62).
+func VerifyVocabulary() []VerifyOutcome {
+	return []VerifyOutcome{
+		VerifyOk, VerifyNoReply, VerifySaysNotPaired, VerifyDropped,
+		VerifyEmpty, VerifyFactsLost, VerifyStillWaiting,
+	}
+}
+
 // VerifyReply is what one attempt produced.
 type VerifyReply struct {
 	Body       string
