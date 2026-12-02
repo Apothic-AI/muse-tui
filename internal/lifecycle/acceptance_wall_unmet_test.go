@@ -16,9 +16,13 @@ package lifecycle
 
 import (
 	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -28,9 +32,17 @@ import (
 
 // TestWallHandshakeProtocolBeatsVersionLine (swarm-erj.38): the core's --version
 // line says protocol 1, its initialize result advertises protocol 2. The
-// handshake is the authoritative claim, so this must be refused with the same
-// one sentence a mismatched version line gets. Today the app runs a full turn
-// against a core speaking a protocol it never checked.
+// handshake is the authoritative claim, so this is refused with the same one
+// sentence a mismatched version line gets.
+//
+// The spawn count is 1, not 0, and 1 is the honest number. A handshake can only
+// be read from a core that was spawned, and the --version probe that precedes it
+// is not counted, because the double returns from that probe before it writes
+// its spawn line. Zero was the wrong assertion: it can only be satisfied by a
+// clause that never reached a core, which would pass for the wrong reason. One
+// is right while a second spawn, or a retry after the refusal, would be wrong.
+// The turn is excluded separately, by the methods the core was actually asked
+// for: initialize, and no session/new or session/prompt after it.
 func TestWallHandshakeProtocolBeatsVersionLine(t *testing.T) {
 	app, cores := wallBinaries(t)
 	st := t.TempDir()
@@ -39,14 +51,40 @@ func TestWallHandshakeProtocolBeatsVersionLine(t *testing.T) {
 		t.Fatalf("hung for %s; output:\n%s", wallClock, r.out)
 	}
 	if r.code == 0 {
-		t.Fatalf("swarm-erj.38 owes this: the app completed a turn against a core whose handshake says protocol 2; output:\n%s", r.out)
+		t.Fatalf("the app completed a turn against a core whose handshake says protocol 2; output:\n%s", r.out)
 	}
 	if !strings.Contains(r.out, "protocol 2") {
 		t.Errorf("the sentence does not name the handshake's protocol:\n%s", r.out)
 	}
-	if got := spawns(t, st); got != 0 {
-		t.Errorf("the core was asked to speak ACP %d times after a handshake mismatch, want 0", got)
+	if got := spawns(t, st); got != 1 {
+		t.Errorf("spawned %d ACP cores for a handshake mismatch, want exactly 1: zero means the clause never read a handshake, more means a retry after a refusal that cannot heal", got)
 	}
+	asked := methods(t, st)
+	if !slices.Contains(asked, "initialize") {
+		t.Fatalf("the core was never asked to initialize, so the handshake was not read: %v", asked)
+	}
+	for _, banned := range []string{"session/new", "session/prompt"} {
+		if slices.Contains(asked, banned) {
+			t.Errorf("the app asked for %s after refusing the handshake: %v", banned, asked)
+		}
+	}
+}
+
+// methods lists the JSON-RPC methods the double was asked for, in order.
+func methods(t *testing.T, stateDir string) []string {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join(stateDir, "mock", "fake-core-methods.log"))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		t.Fatalf("reading the methods log: %v", err)
+	}
+	text := strings.TrimSpace(string(raw))
+	if text == "" {
+		return nil
+	}
+	return strings.Split(text, "\n")
 }
 
 // TestWallSilentHandshakeIsBounded (swarm-erj.38, and .36 for the deadline): a
@@ -132,23 +170,100 @@ func TestLifecycleSecondInstance(t *testing.T) {
 }
 
 // TestWallCorePidRecordWritten (swarm-erj.39): the contract keeps a core.pid in
-// the state root carrying the pid, its start time and the artifact path, so a
-// stale core can be reaped by identity rather than by pattern. Nothing writes
-// one today.
+// the state root carrying the pid, the kernel's start time and the artifact
+// path, so a stale core can be reaped by identity rather than by pattern.
+//
+// The record cannot exist until the child exists, so this polls for it exactly
+// as its sibling polls for tui.lock: an immediate read is a race, and a fixed
+// sleep would be a guess about someone else's timing. What is asserted after the
+// wait is identity, not presence: the recorded pid is the child that was
+// spawned, its start time is what the kernel reports for that pid, and the
+// artifact is the entry point the app was told to use.
 func TestWallCorePidRecordWritten(t *testing.T) {
 	app, cores := wallBinaries(t)
 	st := t.TempDir()
 	holder(t, app, cores["handshake_silent"], st)
 
 	record := filepath.Join(st, "core.pid")
-	raw, err := os.ReadFile(record)
+	var raw []byte
+	for deadline := time.Now().Add(3 * time.Second); time.Now().Before(deadline); {
+		data, err := os.ReadFile(record)
+		if err == nil && len(data) > 0 {
+			raw = data
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if raw == nil {
+		t.Fatalf("no core.pid within 3s of the core being spawned, so a stale core cannot be reaped by identity")
+	}
+
+	var rec struct {
+		Pid      int    `json:"pid"`
+		Start    string `json:"start"`
+		Artifact string `json:"artifact"`
+	}
+	if err := json.Unmarshal(raw, &rec); err != nil {
+		t.Fatalf("core.pid is not the record the contract describes: %v\n%s", err, raw)
+	}
+	if rec.Pid <= 0 {
+		t.Fatalf("core.pid records pid %d: %s", rec.Pid, raw)
+	}
+	if rec.Artifact != cores["handshake_silent"] {
+		t.Errorf("core.pid records artifact %q, want the entry point that was spawned (%q)", rec.Artifact, cores["handshake_silent"])
+	}
+
+	// The two files are written by two processes: the app records the pid after
+	// spawning, the child writes its own pid when it starts. Either may land
+	// first, so this polls for the child's file rather than reading it once -
+	// the same race the record itself has, one layer down.
+	childPID := 0
+	childFile := filepath.Join(st, "mock", "fake-core.pid")
+	for deadline := time.Now().Add(3 * time.Second); time.Now().Before(deadline); {
+		if data, err := os.ReadFile(childFile); err == nil {
+			if n, err := strconv.Atoi(strings.TrimSpace(string(data))); err == nil && n > 0 {
+				childPID = n
+				break
+			}
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if childPID == 0 {
+		t.Fatalf("the double never recorded its own pid within 3s, so the record cannot be checked against it")
+	}
+	if rec.Pid != childPID {
+		t.Errorf("core.pid names pid %d but the core that was spawned is %d", rec.Pid, childPID)
+	}
+	if got := kernelStart(t, childPID); got != rec.Start {
+		t.Errorf("core.pid records start %q but the kernel reports %q for pid %d: a reused pid could not be told from the original", rec.Start, got, childPID)
+	}
+	if info, err := os.Stat(record); err == nil {
+		if got := info.Mode().Perm(); got != 0o600 {
+			t.Errorf("core.pid is %o, want 600", got)
+		}
+	}
+}
+
+// kernelStart reads field 22 of /proc/<pid>/stat: the start time the kernel
+// reports, in clock ticks since boot.
+func kernelStart(t *testing.T, pid int) string {
+	t.Helper()
+	raw, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
 	if err != nil {
-		t.Fatalf("swarm-erj.39 owes this: no core.pid while a core was alive (%v)", err)
+		t.Fatalf("reading the kernel's stat for pid %d: %v", pid, err)
 	}
+	// The command name is parenthesised and may contain spaces, so the fields
+	// after it are counted from the last ')': start time is the 20th of those.
 	text := string(raw)
-	if !strings.Contains(text, "start") {
-		t.Errorf("core.pid has no start time, so a reused pid cannot be told from the original:\n%s", text)
+	i := strings.LastIndex(text, ")")
+	if i < 0 {
+		t.Fatalf("unparsable stat line for pid %d: %q", pid, text)
 	}
+	fields := strings.Fields(text[i+1:])
+	if len(fields) < 20 {
+		t.Fatalf("stat line for pid %d has %d fields after the command name, want at least 20", pid, len(fields))
+	}
+	return fields[19]
 }
 
 // TestLifecycleSIGINTLeavesNoCore (swarm-njji): an interrupt to the app must

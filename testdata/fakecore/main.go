@@ -142,6 +142,10 @@ func main() {
 		if err := json.Unmarshal(sc.Bytes(), &r); err != nil {
 			continue
 		}
+		// Every method the app actually asked for, in order: a wall clause that
+		// says "no session/new was reached" needs the receipt, not an inference
+		// from the exit status.
+		note(dir, "fake-core-methods.log", r.Method)
 		switch r.Method {
 		case "initialize":
 			result(r.ID, map[string]any{

@@ -101,12 +101,30 @@ func TestWallProvisionJournal(t *testing.T) {
 	}
 }
 
-// TestWallOfflineMock is section 5's first rows: with no network, a first run
-// says it cannot reach the internet and offers to retry the same step, instead
-// of reporting a missing core.
+// TestWallOfflineMock is section 5 row 1: offline with nothing installed. The
+// clause asserts that row's sentence and its action - retry the same step - and
+// nothing more.
+//
+// Row 2 ("the app works, but live Muse needs the SDK") is a different state: it
+// needs a core installed AND a live-mode service install pending, which mock
+// mode never reaches, so an outside wall cannot exercise it. It lives in the
+// provisioner's own state tests. Claiming it here by looking for the word "mock"
+// in a row-1 sentence was a defect of this clause and nothing else: the app was
+// right to print only the row-1 sentence, and the assertion was wrong.
 func TestWallOfflineMock(t *testing.T) {
 	app, _ := binaries(t)
-	env, _, _ := emptyRoots(t)
+	env, data, _ := emptyRoots(t)
+
+	// Inside a user namespace the mapped uid is root, so getpwuid answers /root
+	// and the app cannot even create its config root there. That would report an
+	// environment artefact as "offline not detected", so HOME and the XDG roots
+	// are explicit here: a real directory this process can write, wherever the
+	// namespace puts our uid.
+	home := filepath.Join(filepath.Dir(data), "home")
+	if err := os.MkdirAll(home, 0o700); err != nil {
+		t.Fatalf("creating a HOME for the namespace: %v", err)
+	}
+	env = append(env, "HOME="+home)
 
 	r := runOffline(t, app, env, turn("hi")...)
 	t.Logf("took %s, exit %d; output:\n%s", r.took, r.code, r.out)
@@ -116,8 +134,8 @@ func TestWallOfflineMock(t *testing.T) {
 	if !strings.Contains(r.out, "Can't reach the internet to finish setup.") {
 		t.Fatalf("swarm-erj.47 owes this: offline is neither detected nor named; output:\n%s", r.out)
 	}
-	if !strings.Contains(r.out, "mock") {
-		t.Errorf("the offline report does not name the mock transport it can still offer")
+	if !strings.Contains(r.out, "[retry]") {
+		t.Errorf("the offline report offers no retry action, so the person has no way back to the step that failed:\n%s", r.out)
 	}
 }
 
