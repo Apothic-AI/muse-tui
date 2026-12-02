@@ -48,7 +48,13 @@ var parityTiers = []Tier{Tier16, Tier256, TierTruecolor}
 
 // pendingFourTierCoverage is a RATCHET, not an exemption list.
 //
-// TARGET: EMPTY, before v1 signs off. A tier nobody recorded is a tier nobody
+// TARGET REACHED (swarm-erj.71 recorded the last two families): the map is EMPTY.
+// The machinery around it stays, on purpose. An empty map means "nothing is owed";
+// it must never come to mean "nothing is checked", and the next family that needs
+// deferring needs a reviewed home rather than a comment. So the shrink test, the
+// rules test and the value-returning decision below all remain, and
+// TestTheCoverageDetectorStillTripsWithNoDebt fails if an unlisted family ever
+// loses a tier while the list sits empty. A tier nobody recorded is a tier nobody
 // looked at, and the whole point of swift-jrbn was that a believed tier hides real
 // defects (a rounded composer box, a placeholder ellipsis, U+00B7 separators, all
 // of which looked fine). Every entry here is a family whose frames are drawn at
@@ -67,14 +73,10 @@ var parityTiers = []Tier{Tier16, Tier256, TierTruecolor}
 // The owner is required and must name a bead, because "we know" is not
 // attributable and a debt without a debtor is how tolerance creeps in.
 var pendingFourTierCoverage = map[string]string{
-	// The .52 families came off this list when wizard-ux recorded them at 16 and
-	// truecolor (its commit 1717af6). Nothing was left behind to excuse them.
-	//
-	// swarm-erj.71 (surfaces): recorded only at 256 by its own shell test. Checked
-	// rather than assumed before keeping them: origin/main has shell-devices at
-	// 256 only, and zero at mono, 16 or truecolor.
-	"shell-devices-failed":  "swarm-erj.71",
-	"shell-devices-loading": "swarm-erj.71",
+	// The .52 families came off when wizard-ux recorded them at 16 and truecolor
+	// (1717af6). shell-devices-failed and shell-devices-loading came off when
+	// swarm-erj.71 (surfaces) extended its shell test to all four tiers. Nothing was
+	// left behind to excuse either set.
 }
 
 // tierVariantReason reports whether a frame name declares a legitimate per-tier
@@ -228,18 +230,63 @@ func TestEveryTierInvariantFrameIsRecordedAtAllFourTiers(t *testing.T) {
 			t.Logf("%s varies by tier: %s", name, reason)
 			continue
 		}
-		if owner, owed := pendingFourTierCoverage[name]; owed {
+		owner, missing := fourTierGap(name, func(tier Tier) bool {
+			_, err := os.Stat(filepath.Join("testdata", tier.String(), name+".golden"))
+			return err == nil
+		})
+		if owner != "" {
 			// One debt line, not one per missing tier: the debt is per family.
 			t.Logf("DEBT %s: four-tier coverage owed by %s (target: this list empty before v1)", name, owner)
 			continue
 		}
-		for _, tier := range allTiers {
+		for _, tier := range missing {
 			path := filepath.Join("testdata", tier.String(), name+".golden")
-			if _, err := os.Stat(path); err != nil {
-				t.Errorf("%s is not recorded at %s: a tier with no recording is a tier nobody has looked at (%v)",
-					name, tier, err)
-			}
+			_, statErr := os.Stat(path)
+			t.Errorf("%s is not recorded at %s: a tier with no recording is a tier nobody has looked at (%v)",
+				name, tier, statErr)
 		}
+	}
+}
+
+// fourTierGap decides one family's four-tier coverage: who owes it, or which tiers
+// are missing. It returns values rather than calling t.Errorf so the decision can be
+// proved by a test while the debt list is empty — otherwise the only evidence that
+// the detector still trips would be whatever the tree happens to contain today.
+func fourTierGap(name string, recorded func(Tier) bool) (owner string, missing []Tier) {
+	if owner, owed := pendingFourTierCoverage[name]; owed {
+		return owner, nil
+	}
+	for _, tier := range allTiers {
+		if !recorded(tier) {
+			missing = append(missing, tier)
+		}
+	}
+	return "", missing
+}
+
+// TestTheCoverageDetectorStillTripsWithNoDebt is the anti-vacuity check for the
+// emptied ratchet. With nothing owed, an unlisted family that loses a tier must
+// STILL be a failure: an empty list means "nothing is deferred", never "nothing is
+// compared".
+func TestTheCoverageDetectorStillTripsWithNoDebt(t *testing.T) {
+	if len(pendingFourTierCoverage) != 0 {
+		t.Fatalf("this test describes the empty-debt state; the list has %d entries", len(pendingFourTierCoverage))
+	}
+	none := func(Tier) bool { return false }
+	if owner, missing := fourTierGap("status_idle", none); owner != "" || len(missing) != len(allTiers) {
+		t.Fatalf("a family missing every tier was not flagged: owner=%q missing=%v", owner, missing)
+	}
+	onlySixteenMissing := func(tier Tier) bool { return tier != Tier16 }
+	owner, missing := fourTierGap("status_idle", onlySixteenMissing)
+	if owner != "" {
+		t.Fatalf("an unlisted family was treated as owed by %q", owner)
+	}
+	if len(missing) != 1 || missing[0] != Tier16 {
+		t.Fatalf("a family missing only 16 was reported as missing %v", missing)
+	}
+	all := func(Tier) bool { return true }
+	if _, missing := fourTierGap("status_idle", all); len(missing) != 0 {
+		t.Fatalf("a fully recorded family was reported missing %v", missing)
 	}
 }
 
