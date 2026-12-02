@@ -1,0 +1,14 @@
+# golden tier=16 width=80
+[95m✦[0m [37mmuse[0m   [90mlink: unlinked[0m                                 [90mstep 6 of 6 · connecting[0m
+[90m················································································[0m
+  [1;37mThis step: connecting[0m
+  [37mTalking to Muse.[0m
+  [37mRegistering this machine as a Link node.[0m
+  [37mOpening a session.[0m
+  [37mThe node id is recorded only when Muse answers.[0m
+  [37mNothing is removed if this step is cancelled.[0m
+  [37mMock link stops at this line and says so.[0m
+  [37m[95m● ○ ○     [0m  [37mconnecting[0m [90m·[0m [90m5s[0m [90m·[0m [90mnothing to do[0m[0m
+
+
+  [90mesc to go back · ctrl+c to quit[0m

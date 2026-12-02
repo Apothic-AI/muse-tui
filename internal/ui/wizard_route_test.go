@@ -8,8 +8,6 @@ package ui
 // here needs an edit. If someone types a count into a frame, this fails.
 
 import (
-	"path/filepath"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -136,18 +134,31 @@ func TestStepFrameHeightDoesNotDependOnTheStep(t *testing.T) {
 	}
 }
 
-// TestWizardFrameGolden records step 1 and step 6 at mono and 256, so a change to
-// either package is reviewable as a diff of the whole screen.
+// TestWizardFrameGolden records the first and last step at all four tiers, so a
+// change to either package is reviewable as a diff of the whole screen.
+//
+// Recording goes through the one recorder (swarm-51sj), so the tier is in the
+// path, the header states it, and jrbn's coverage/parity/escape assertions see
+// these frames for the first time. The old spelling put the tier in the FILE name
+// inside a flat directory, which the golden guard now refuses.
 func TestWizardFrameGolden(t *testing.T) {
-	for _, tier := range []Tier{TierMono, Tier256} {
-		tok, g, mo := NewTokens(tier, Dark), GlyphsFor(tier), NewMotion(tier, false)
-		for i, id := range []wizard.StepID{wizard.Readiness, wizard.Register} {
-			st, ok := wizard.StepFor(id)
+	steps := []struct {
+		id   wizard.StepID
+		name string
+	}{
+		{wizard.Readiness, "wizard-step-1"},
+		{wizard.Register, "wizard-step-6"},
+	}
+	for _, tier := range allTiers {
+		for _, step := range steps {
+			step, tier := step, tier
+			st, ok := wizard.StepFor(step.id)
 			if !ok {
-				t.Fatalf("%s is not in the route", id)
+				t.Fatalf("%s is not in the route", step.id)
 			}
-			got := strings.Join(seamFrame(tok, g, mo, st, 80), newline)
-			checkGolden(t, filepath.Join("wizard", tier.String()+"-step-"+strconv.Itoa(i+1)+".golden"), got)
+			frame(t, tier, 80, step.name, func(tok Tokens, g Glyphs, mo Motion) []string {
+				return seamFrame(tok, g, mo, st, 80)
+			})
 		}
 	}
 }

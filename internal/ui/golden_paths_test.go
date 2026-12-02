@@ -50,8 +50,10 @@ const fiducialsDir = "fixtures"
 // directory being allowed to grow.
 var legacyGoldenFamilies = map[string]string{
 	"surfaces": "swarm-erj.33/.55/.71 (surfaces owns surfaces.go and its tests)",
-	"wizard":   "swarm-erj.65 (wizard owns the wizard tests)",
 	"width":    "swarm-erj.55 (the recorder bead owns width_test.go)",
+	// wizard/ came off this list when swarm-erj.65 closed: its frames are recorded
+	// at all four tiers through the one recorder, and the stale entry failing here
+	// is what told us to delete it rather than leave an excuse behind.
 }
 
 // expectedGoldenPath is the sentence a stray frame gets: where it should live.
