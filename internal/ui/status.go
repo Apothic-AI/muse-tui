@@ -328,6 +328,25 @@ func (w Wait) segments() []segment {
 	return segs
 }
 
+// Head renders the actor-and-action part alone: the marker and the head
+// segments, with no elapsed time, no slow sentence and no action. A card whose
+// own footer names the keys uses this, so its first row is the same grammar with
+// the segments a card has no room for left out - rather than a second phrasing
+// of the same state that could drift from the status line.
+func (w Wait) Head(t Tokens, g Glyphs, mo Motion, width int) string {
+	sep := " " + t.Style(RoleInkDim).Render(g.Text(GlyphSep)) + " "
+	marker := w.Marker(t, g, mo) + " "
+	parts := make([]string, 0, 2)
+	for _, s := range w.head() {
+		parts = append(parts, t.Style(s.role).Render(s.text))
+	}
+	line := marker + strings.Join(parts, sep)
+	if width > 0 && ansi.StringWidth(line) > width {
+		return ansi.Truncate(line, width, g.Text(GlyphEllipsis))
+	}
+	return line
+}
+
 // Marker is the glyph the line starts with. A running wait pulses; everything
 // else is static, so "still doing something" is never claimed by a stopped
 // process.
@@ -420,8 +439,13 @@ func defaultUnit(given, fallback string) string {
 // ten seconds, whole seconds up to a minute, then minutes. It is exported so a
 // card or a wizard frame shows a duration the same way the status line does.
 func ShortDuration(d time.Duration) string {
-	if d < 0 {
-		d = 0
+	if d <= 0 {
+		return "0s"
+	}
+	if d < 100*time.Millisecond {
+		// A sub-tenth-of-a-second duration is a measurement, not a time: "12ms"
+		// says what happened, and "0.0s" reads as a rounded-away nothing.
+		return fmt.Sprintf("%dms", d.Milliseconds())
 	}
 	switch {
 	case d < 10*time.Second:

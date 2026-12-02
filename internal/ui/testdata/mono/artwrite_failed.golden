@@ -1,0 +1,4 @@
+# golden tier=mono width=80
+ write /etc/hostname
+  /etc/hostname is not writable by this account
+  the file was left as it was

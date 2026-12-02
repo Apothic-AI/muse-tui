@@ -706,8 +706,13 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// The transcript keeps it: a status line is one row and clips, while a
 		// wrapped cause sentence in the scrollback is what makes a failure
 		// diagnosable. The label keeps it from reading as something Muse said.
-		m.messages = append(m.messages, m.styles.err.Render(
-			m.glyphsFor().Text(GlyphFailed)+" error: "+m.err))
+		// A failed turn is a bubble, not a styled string: the gutter says failed
+		// and the body carries the sentence (design-system 8.1). Both sides are
+		// kept here - swarm-erj.69's rule that the model's own tokens decide the
+		// paint, and swarm-erj.52's failed-bubble form - because the bubble
+		// resolves its roles through m.tokens(), which is the same tier-resolved
+		// palette m.styles is built from.
+		m.messages = append(m.messages, m.failedSay(m.err))
 		m.working = false
 		m.motion = m.motion.Settled()
 		m.render()

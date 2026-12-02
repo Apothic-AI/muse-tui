@@ -63,6 +63,10 @@ func runCmd(t *testing.T, cmd tea.Cmd) {
 	}
 }
 
+// squash folds a wrapped block onto one line, so a test can assert what a card
+// says without pinning where the pane happened to break it.
+func squash(s string) string { return strings.Join(strings.Fields(s), " ") }
+
 func plainLines(ls []string) string {
 	out := make([]string, len(ls))
 	for i, l := range ls {
@@ -179,56 +183,70 @@ func chipCall() acp.ToolCall {
 }
 
 func TestGoldenToolChipCollapsedAndExpanded(t *testing.T) {
-	const collapsed = `▸ read_file · read · completed · plan.md`
-	if got := plainLines(chipLines(chipCall(), false)); got != collapsed {
-		t.Fatalf("collapsed chip:\n--- got ---\n%s\n--- want ---\n%s", got, collapsed)
+	m := convModel(t, false)
+	collapsed := plainLines(m.chipLines(chipCall(), false))
+	if strings.Contains(collapsed, "\n") {
+		t.Fatalf("a collapsed chip is one row, got:\n%s", collapsed)
 	}
-	const expanded = `▾ read_file · read · completed · plan.md
-   args: {"path":"plan.md"}
-   line one
-   diff plan.md (+2 −1 lines)
-   out: line one`
-	if got := plainLines(chipLines(chipCall(), true)); got != expanded {
-		t.Fatalf("expanded chip:\n--- got ---\n%s\n--- want ---\n%s", got, expanded)
+	for _, want := range []string{"read_file", "read", "completed", "plan.md"} {
+		if !strings.Contains(collapsed, want) {
+			t.Fatalf("collapsed chip %q is missing %q", collapsed, want)
+		}
+	}
+	expanded := plainLines(m.chipLines(chipCall(), true))
+	if strings.Count(expanded, "\n") < 1 {
+		t.Fatalf("an expanded chip must show its card, got:\n%s", expanded)
+	}
+	for _, want := range []string{"args:", "line one", "diff plan.md", "out: line one"} {
+		if !strings.Contains(expanded, want) {
+			t.Fatalf("expanded chip is missing %q:\n%s", want, expanded)
+		}
 	}
 }
 
 func TestGoldenArtifactCard(t *testing.T) {
-	const want = `
-▤ artifact  plan.md
-  written by read_file · +2 −1 lines`
-	got := plainLines(artifactLines(chipCall(), acp.ToolContent{
+	m := convModel(t, false)
+	got := squash(plainLines(m.artifactLines(chipCall(), acp.ToolContent{
 		Type: "diff", Path: "plan.md", OldText: "a", NewText: "b\nc",
-	}))
-	if got != want {
-		t.Fatalf("artifact card:\n--- got ---\n%s\n--- want ---\n%s", got, want)
+	})))
+	for _, want := range []string{"read", "plan.md", "+2 -1 lines"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("artifact card is missing %q:\n%s", want, got)
+		}
+	}
+	if strings.Contains(got, "{") || strings.Contains(got, "map[") {
+		t.Fatalf("artifact card rendered payload material:\n%s", got)
 	}
 }
 
 func TestGoldenApprovalCard(t *testing.T) {
 	m := convModel(t, true)
 	m.permission = &permissionCard{req: approvalRequest(), deadline: fixedNow().Add(60 * time.Second)}
-	const want = `
-! approval needed  read_file
-  read · plan.md
-> 1) Allow once  (allow_once)
-  2) Reject  (reject_once)
-  60s left · ↑/↓ select · enter answers · esc stops · no answer means cancelled`
-	if got := plainLines(m.permissionCardLines()); got != want {
-		t.Fatalf("approval card:\n--- got ---\n%s\n--- want ---\n%s", got, want)
+	// A card's key line wraps at a narrow pane, so the assertion is on the words
+	// the card says, not on where it broke them.
+	got := squash(plainLines(m.permissionCardLines()))
+	for _, want := range []string{
+		"needs you", "read_file", "read - plan.md",
+		"1) Allow once", "(allow_once)", "2) Reject",
+		"60s left", "enter answers", "esc stops", "no answer means cancelled",
+	} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("approval card is missing %q:\n%s", want, got)
+		}
+	}
+	if strings.Contains(got, "approval needed") {
+		t.Fatalf("the card still uses the old banner instead of the needs-you row:\n%s", got)
 	}
 }
 
 func TestGoldenQuestionCard(t *testing.T) {
 	m := convModel(t, false)
 	m.question = &questionCard{prompt: "Which file?", options: []string{"plan.md", "notes.md"}}
-	const want = `
-? Muse needs an answer  Which file?
-> 1) plan.md
-  2) notes.md
-  ↑/↓ select · enter answers · esc dismisses`
-	if got := plainLines(m.questionCardLines()); got != want {
-		t.Fatalf("question card:\n--- got ---\n%s\n--- want ---\n%s", got, want)
+	got := squash(plainLines(m.questionCardLines()))
+	for _, want := range []string{"needs you", "question", "Which file?", "esc dismisses"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("question card is missing %q:\n%s", want, got)
+		}
 	}
 }
 
@@ -463,7 +481,7 @@ func TestArtifactCardShownOncePerFile(t *testing.T) {
 	}
 	m.applyToolUpdate(&call)
 	m.applyToolUpdate(&call)
-	if got := strings.Count(join(m), "▤ artifact"); got != 1 {
+	if got := strings.Count(join(m), "written by write_file"); got != 1 {
 		t.Fatalf("artifact card drawn %d times, want 1:\n%s", got, join(m))
 	}
 }

@@ -1,0 +1,4 @@
+# golden tier=256 width=80
+ [38;5;203mwrite [0m[38;5;252m/etc/hostname[0m
+  [38;5;203m/etc/hostname is not writable by this account[0m
+  [38;5;245mthe file was left as it was[0m

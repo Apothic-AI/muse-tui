@@ -1,0 +1,5 @@
+# golden tier=mono width=80
+> system.run - ok - 0.4s
+  args: {"command":"go test ./..."}
+  ok  github.com/Apothic-AI/muse-tui/internal/ui
+  exit 0

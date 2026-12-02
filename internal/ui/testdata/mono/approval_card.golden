@@ -1,0 +1,9 @@
+# golden tier=mono width=80
+
+~ needs you - file.write
+  /home/vici/notes.md
+  Replace /home/vici/notes.md (1.2 KiB -> 1.4 KiB)?
+  > 1) Allow once (allow_once)
+    2) Reject (reject_once)
+  y yes - n no - esc cancel
+  nothing is written until you answer
