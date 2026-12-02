@@ -1,0 +1,14 @@
+# golden tier=256 width=80
+[38;5;111m✦[0m [38;5;252mmuse[0m   [38;5;245mlink: unlinked[0m                                      [38;5;245mstep 4 of 6 · token[0m
+[38;5;238m················································································[0m
+  [1;38;5;252mPaste the SDK token Muse gave you[0m
+  [38;5;252mIt is 48 characters and starts with mgst_.[0m
+  [38;5;252mThe core hands it to the gadget, and keeps no copy.[0m
+  [38;5;252mNothing is verified here: the check happens at pairing.[0m
+
+
+
+  [38;5;252m> token: ****************[0m
+
+
+  [38;5;245menter to keep it · esc to go back · ctrl+c to quit[0m

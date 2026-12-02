@@ -3,7 +3,7 @@ package ui
 // The panels' gap copy is a claim about the other half of the app, so these tests
 // check it against the other half's own words (swarm-erj.75).
 //
-// The fixture is a recording, not a hope: testdata/capability/core-surfaces.json is
+// The fixture is a recording, not a hope: testdata/fixtures/capability/core-surfaces.json is
 // what this worktree's muse-core answered when asked _ai.apothic/muse/core/surfaces,
 // captured with its own module importable. A test that compared the client against a
 // string hand-written here would agree with itself forever.
@@ -19,7 +19,10 @@ import (
 // recordedCapabilities is the core's answer as it was recorded.
 func recordedCapabilities(t *testing.T) map[string]any {
 	t.Helper()
-	raw, err := os.ReadFile(filepath.Join("testdata", "capability", "core-surfaces.json"))
+	// A recorded payload, not a rendered frame (swarm-51sj): fixtures live under
+	// testdata/fixtures/<subject>/ so a directory can never be mistaken for a tier
+	// family, and the golden guard can keep frames and payloads apart.
+	raw, err := os.ReadFile(filepath.Join("testdata", "fixtures", "capability", "core-surfaces.json"))
 	if err != nil {
 		t.Fatalf("read the recorded core answer: %v", err)
 	}

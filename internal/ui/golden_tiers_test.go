@@ -67,25 +67,12 @@ var parityTiers = []Tier{Tier16, Tier256, TierTruecolor}
 // The owner is required and must name a bead, because "we know" is not
 // attributable and a debt without a debtor is how tolerance creeps in.
 var pendingFourTierCoverage = map[string]string{
-	// swarm-erj.52 (wizard-ux): its golden test loops over mono and 256 only.
-	"approval_card":              "swarm-erj.52",
-	"artread":                    "swarm-erj.52",
-	"artwrite":                   "swarm-erj.52",
-	"artwrite_failed":            "swarm-erj.52",
-	"bubble_assistant_streaming": "swarm-erj.52",
-	"bubble_failed":              "swarm-erj.52",
-	"bubble_user":                "swarm-erj.52",
-	"chip_collapsed":             "swarm-erj.52",
-	"chip_expanded":              "swarm-erj.52",
-	"question_card":              "swarm-erj.52",
-	"status_failed":              "swarm-erj.52",
-	"status_idle":                "swarm-erj.52",
-	"status_mock":                "swarm-erj.52",
-	"status_needs_you":           "swarm-erj.52",
-	"status_restored":            "swarm-erj.52",
-	"status_thinking":            "swarm-erj.52",
-	"status_tool":                "swarm-erj.52",
-	// swarm-erj.71 (surfaces): recorded only at 256 by its own shell test.
+	// The .52 families came off this list when wizard-ux recorded them at 16 and
+	// truecolor (its commit 1717af6). Nothing was left behind to excuse them.
+	//
+	// swarm-erj.71 (surfaces): recorded only at 256 by its own shell test. Checked
+	// rather than assumed before keeping them: origin/main has shell-devices at
+	// 256 only, and zero at mono, 16 or truecolor.
 	"shell-devices-failed":  "swarm-erj.71",
 	"shell-devices-loading": "swarm-erj.71",
 }

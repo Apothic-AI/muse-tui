@@ -1,0 +1,14 @@
+# golden tier=16 width=80
+[1;90m—[0m [90mready[0m [90m·[0m [90menter to send[0m [90m·[0m [90m◇ mock link[0m
+[1;95m● ○ ○[0m [37mMuse is thinking[0m [90m·[0m [90m4s[0m [90m·[0m [90mesc to stop[0m [90m·[0m [90m◇ mock link[0m
+[1;95m● ○ ○[0m [37mMuse is replying[0m [90m·[0m [90m128 chars[0m [90m·[0m [90mesc to stop[0m [90m·[0m [90m◇ mock link[0m
+[1;95m● ○ ○[0m [37mrunning read_file[0m [90m·[0m [90m12s[0m [90m·[0m [90mesc to stop[0m [90m·[0m [90m◇ mock link[0m
+[1;95m● ○ ○[0m [37mrunning system.run[0m [90m·[0m [90m35s[0m [90m·[0m [33mthis one takes a while[0m [90m·[0m [90m◇ mock link[0m
+[1;95m● ○ ○[0m [37mrunning system.run[0m [90m·[0m [90m2m 05s[0m [90m·[0m [33mit may be waiting for input[0m [90m·[0m [90m◇ mock link[0m
+[1;33m■[0m [37mstopping[0m [90m·[0m [90m0.4s[0m [90m·[0m [90mnothing to do: the stop is already sent[0m [90m·[0m [90m◇ mock link[0m
+[1;33m■[0m [37mreply cancelled[0m [90m·[0m [90mstopReason: cancelled[0m [90m·[0m [90m◇ mock link[0m
+[1;95m● ○ ○[0m [37mrestoring 12 events[0m [90m·[0m [90m3/12[0m [90m·[0m [33mlarge chat: you can keep typing[0m [90m·[0m [90m◇ mock link[0m
+[1;95m● ○ ○[0m [37mmuse-core stopped[0m [90m·[0m [37mrestarting (2/5)[0m [90m·[0m [90mretry in 1s[0m [90m·[0m [90m◇ mock link[0m
+[1;33m◐[0m [33mneeds you[0m [90m·[0m [37mapproval: read_file[0m [90m·[0m [90m45s left[0m [90m·[0m [90my or n[0m [90m·[0m [90m◇ mock link[0m
+[1;95m● ○ ○[0m [37mposting voice note[0m [90m·[0m [90m412 KiB[0m [90m·[0m [90mesc to stop[0m [90m·[0m [90m◇ mock link[0m
+[1;31m✗[0m [31mfailed[0m [90m·[0m [31mcore exited[0m [90m·[0m [90mtype a message to continue[0m [90m·[0m [90m◇ mock link[0m

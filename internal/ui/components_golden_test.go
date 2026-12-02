@@ -13,7 +13,6 @@ package ui
 // compares. There is one switch, and this file does not add a second.
 
 import (
-	"path/filepath"
 	"sort"
 	"strings"
 	"testing"
@@ -88,22 +87,16 @@ func componentFixtures() []componentFixture {
 // TestComponentGoldens records and compares the named frames.
 func TestComponentGoldens(t *testing.T) {
 	for _, f := range componentFixtures() {
-		for _, tier := range []Tier{TierMono, Tier256} {
-			tok, g, mo := NewTokens(tier, Dark), GlyphsFor(tier), NewMotion(tier, false)
-			// Pin the clock: every fixture is frame 0, so a golden cannot depend on
-			// when the test ran.
-			mo = mo.Tick(fixedNow())
-			lines := f.render(tok, g, mo, 80)
-			got := strings.Join(lines, "\n")
-			for i, ln := range strings.Split(got, "\n") {
-				if w := ansi.StringWidth(ln); w > 80 {
-					t.Errorf("%s/%v: line %d is %d cells wide", f.name, tier, i, w)
-				}
-			}
-			if tier == TierMono && strings.ContainsRune(got, 0x1b) {
-				t.Errorf("%s/mono contains escape sequences", f.name)
-			}
-			checkGolden(t, filepath.Join("components", f.name+"-"+tier.String()+".golden"), got)
+		for _, tier := range allTiers {
+			tier := tier
+			// The one recorder owns the path (testdata/<tier>/<name>.golden), the
+			// header, the width refusal and the mono ASCII rule, so this loop states
+			// only what is specific to a component: its name and its draw.
+			frame(t, tier, 80, f.name, func(tok Tokens, g Glyphs, mo Motion) []string {
+				// Pin the clock: every fixture is frame 0, so a golden cannot depend
+				// on when the test ran.
+				return f.render(tok, g, mo.Tick(fixedNow()), 80)
+			})
 		}
 	}
 }

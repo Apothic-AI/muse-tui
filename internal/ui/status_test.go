@@ -6,8 +6,6 @@ package ui
 // dropped, and slow/cancelled/failed told apart by words rather than colour.
 
 import (
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -53,46 +51,20 @@ func waitLine(w Wait, tier Tier, width int) string {
 	return w.Line(NewTokens(tier, Dark), GlyphsFor(tier), NewMotion(tier, false), width)
 }
 
-// TestWaitGolden renders every fixture at mono and 256 and compares it to a
+// TestWaitGolden renders every fixture at all four tiers and compares it to a
 // checked-in golden. The goldens are the reviewable record of the copy: if a
-// sentence changes, the diff says which state changed and how.
+// sentence changes, the diff says which state changed and how. Recording goes
+// through the one recorder (swarm-51sj), so the tier is in the path.
 func TestWaitGolden(t *testing.T) {
-	for _, tier := range []Tier{TierMono, Tier256} {
-		var b strings.Builder
-		for _, f := range waitFixtures() {
-			b.WriteString(waitLine(f.w, tier, 80))
-			b.WriteString("\n")
-		}
-		got := b.String()
-		path := filepath.Join("testdata", "wait", tier.String()+".golden")
-		if os.Getenv("UPDATE_GOLDEN") != "" {
-			if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-				t.Fatalf("mkdir: %v", err)
+	for _, tier := range allTiers {
+		tier := tier
+		frame(t, tier, 80, "wait-lines", func(Tokens, Glyphs, Motion) []string {
+			lines := make([]string, 0, len(waitFixtures()))
+			for _, f := range waitFixtures() {
+				lines = append(lines, waitLine(f.w, tier, 80))
 			}
-			if err := os.WriteFile(path, []byte(got), 0o644); err != nil {
-				t.Fatalf("write %s: %v", path, err)
-			}
-			continue
-		}
-		want, err := os.ReadFile(path)
-		if err != nil {
-			t.Fatalf("read %s (run with UPDATE_GOLDEN=1 to create it): %v", path, err)
-		}
-		if got != string(want) {
-			t.Errorf("%s wait lines do not match the golden:\n--- got ---\n%s\n--- want ---\n%s", tier, got, want)
-		}
-		if tier != TierMono {
-			continue
-		}
-		// The mono golden is also a property: plain text a dumb terminal can draw.
-		if strings.ContainsRune(got, 0x1b) {
-			t.Error("mono wait lines contain escape sequences")
-		}
-		for _, r := range got {
-			if r > 0x7f && r != '\n' {
-				t.Errorf("mono wait lines contain a non-ASCII character %q", r)
-			}
-		}
+			return lines
+		})
 	}
 }
 

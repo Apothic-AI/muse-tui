@@ -1,0 +1,14 @@
+# golden tier=truecolor width=80
+[1;38;5;245m—[0m [38;5;245mready[0m [38;5;245m·[0m [38;5;245menter to send[0m [38;5;245m·[0m [38;5;245m◇ mock link[0m
+[1;38;5;111m● ○ ○[0m [38;5;252mMuse is thinking[0m [38;5;245m·[0m [38;5;245m4s[0m [38;5;245m·[0m [38;5;245mesc to stop[0m [38;5;245m·[0m [38;5;245m◇ mock link[0m
+[1;38;5;111m● ○ ○[0m [38;5;252mMuse is replying[0m [38;5;245m·[0m [38;5;245m128 chars[0m [38;5;245m·[0m [38;5;245mesc to stop[0m [38;5;245m·[0m [38;5;245m◇ mock link[0m
+[1;38;5;111m● ○ ○[0m [38;5;252mrunning read_file[0m [38;5;245m·[0m [38;5;245m12s[0m [38;5;245m·[0m [38;5;245mesc to stop[0m [38;5;245m·[0m [38;5;245m◇ mock link[0m
+[1;38;5;111m● ○ ○[0m [38;5;252mrunning system.run[0m [38;5;245m·[0m [38;5;245m35s[0m [38;5;245m·[0m [38;5;221mthis one takes a while[0m [38;5;245m·[0m [38;5;245m◇ mock link[0m
+[1;38;5;111m● ○ ○[0m [38;5;252mrunning system.run[0m [38;5;245m·[0m [38;5;245m2m 05s[0m [38;5;245m·[0m [38;5;221mit may be waiting for input[0m [38;5;245m·[0m [38;5;245m◇ mock link[0m
+[1;38;5;221m■[0m [38;5;252mstopping[0m [38;5;245m·[0m [38;5;245m0.4s[0m [38;5;245m·[0m [38;5;245mnothing to do: the stop is already sent[0m [38;5;245m·[0m [38;5;245m◇ mock link[0m
+[1;38;5;221m■[0m [38;5;252mreply cancelled[0m [38;5;245m·[0m [38;5;245mstopReason: cancelled[0m [38;5;245m·[0m [38;5;245m◇ mock link[0m
+[1;38;5;111m● ○ ○[0m [38;5;252mrestoring 12 events[0m [38;5;245m·[0m [38;5;245m3/12[0m [38;5;245m·[0m [38;5;221mlarge chat: you can keep typing[0m [38;5;245m·[0m [38;5;245m◇ mock link[0m
+[1;38;5;111m● ○ ○[0m [38;5;252mmuse-core stopped[0m [38;5;245m·[0m [38;5;252mrestarting (2/5)[0m [38;5;245m·[0m [38;5;245mretry in 1s[0m [38;5;245m·[0m [38;5;245m◇ mock link[0m
+[1;38;5;221m◐[0m [38;5;221mneeds you[0m [38;5;245m·[0m [38;5;252mapproval: read_file[0m [38;5;245m·[0m [38;5;245m45s left[0m [38;5;245m·[0m [38;5;245my or n[0m [38;5;245m·[0m [38;5;245m◇ mock link[0m
+[1;38;5;111m● ○ ○[0m [38;5;252mposting voice note[0m [38;5;245m·[0m [38;5;245m412 KiB[0m [38;5;245m·[0m [38;5;245mesc to stop[0m [38;5;245m·[0m [38;5;245m◇ mock link[0m
+[1;38;5;203m✗[0m [38;5;203mfailed[0m [38;5;245m·[0m [38;5;203mcore exited[0m [38;5;245m·[0m [38;5;245mtype a message to continue[0m [38;5;245m·[0m [38;5;245m◇ mock link[0m

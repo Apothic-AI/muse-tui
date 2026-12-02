@@ -287,47 +287,16 @@ func chromeLines(t Tokens) []string {
 }
 
 func TestGoldenChromeAtFourTiers(t *testing.T) {
-	if err := os.MkdirAll(filepath.Join("testdata", "tokens"), 0o755); err != nil {
-		t.Fatalf("testdata dir: %v", err)
-	}
-	for _, tier := range []Tier{TierMono, Tier16, Tier256, TierTruecolor} {
-		lines := chromeLines(NewTokens(tier, Dark))
-		got := strings.Join(lines, "\n")
-		if len(lines) > 24 {
-			t.Errorf("%s: %d lines, want <= 24", tier, len(lines))
-		}
-		for i, ln := range lines {
-			if w := ansi.StringWidth(ln); w > 80 {
-				t.Errorf("%s: line %d is %d cells wide, want <= 80", tier, i+1, w)
+	for _, tier := range allTiers {
+		tier := tier
+		// The one recorder owns the path and the header (swarm-51sj), so this test
+		// states only the frame: the chrome, drawn at each tier.
+		frame(t, tier, 80, "tokens-chrome", func(Tokens, Glyphs, Motion) []string {
+			lines := chromeLines(NewTokens(tier, Dark))
+			if len(lines) > 24 {
+				t.Errorf("%s: %d lines, want <= 24", tier, len(lines))
 			}
-		}
-		path := filepath.Join("testdata", "tokens", tier.String()+".golden")
-		if os.Getenv("UPDATE_GOLDEN") != "" {
-			if err := os.WriteFile(path, []byte(got), 0o644); err != nil {
-				t.Fatalf("write %s: %v", path, err)
-			}
-			continue
-		}
-		want, err := os.ReadFile(path)
-		if err != nil {
-			t.Fatalf("read %s (run with UPDATE_GOLDEN=1 to create it): %v", path, err)
-		}
-		if got != string(want) {
-			t.Errorf("%s chrome does not match its golden:\n--- got ---\n%q\n--- want ---\n%q", tier, got, string(want))
-		}
-		if tier != TierMono {
-			continue
-		}
-		// The mono golden is also a property: plain text, no escapes, no wide
-		// characters, nothing that a dumb terminal would mangle.
-		if strings.ContainsRune(got, 0x1b) {
-			t.Error("mono chrome contains escape sequences")
-		}
-		for _, r := range got {
-			if r > 0x7f && r != '\n' {
-				t.Errorf("mono chrome contains non-ASCII %q", r)
-				break
-			}
-		}
+			return lines
+		})
 	}
 }
