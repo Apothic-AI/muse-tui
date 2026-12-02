@@ -132,6 +132,26 @@ func KindLabel(kind Kind) string {
 	return ""
 }
 
+// unreadableJournal is the fact with no action: the file exists and could not be
+// read, so it is neither a version fact nor damage. One predicate, because two
+// copies of this test is how the entry points below would come to disagree.
+func unreadableJournal(err error) bool {
+	var mismatch *VersionMismatch
+	return errors.Is(err, ErrCorrupt) && !errors.Is(err, ErrJournalDamaged) && !errors.As(err, &mismatch)
+}
+
+// JournalFailureForAt is JournalFailureFor for a screen that knows the state root,
+// so the one sentence a person needs the FILE for can name it. The path is a fact,
+// not prose: passing it here is what lets the screen type nothing at all (rule 10).
+func JournalFailureForAt(err error, stateRoot string) (Failure, bool) {
+	failure, ok := JournalFailureFor(err)
+	if !ok || strings.TrimSpace(stateRoot) == "" || !unreadableJournal(err) {
+		return failure, ok
+	}
+	failure.Sentence += " It is at " + Path(stateRoot) + "."
+	return failure, true
+}
+
 // RemedyFor is the action with its canonical label. ok is false for a kind this
 // build does not know, which is an error a caller must not paper over.
 func RemedyFor(kind Kind) (Remedy, bool) {
@@ -244,7 +264,7 @@ func JournalFailureFor(err error) (Failure, bool) {
 			Remedies: []Remedy{mustRemedy(ResetJournal)},
 		}, true
 	}
-	if errors.Is(err, ErrCorrupt) {
+	if unreadableJournal(err) {
 		// No action: the bytes were never seen, so there is nothing to archive,
 		// reset or delete, and no button this build can honestly offer. The
 		// screen names the path (provision.Path) because a path is a fact, not a

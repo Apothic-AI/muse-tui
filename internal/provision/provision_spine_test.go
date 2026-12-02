@@ -2243,3 +2243,47 @@ func versionErr(found int) error {
 }
 
 func damagedErr() error { return damagedError("it names no version") }
+
+func TestTheUnreadableFactNamesTheFileSoTheScreenTypesNothing(t *testing.T) {
+	// The screen knows where the record lives; it should not have to write the
+	// sentence that says so, and the sentence should not be silently different
+	// from the one the catalogue owns.
+	root := stateRoot(t)
+	err := fmt.Errorf("%w: permission denied", ErrCorrupt)
+
+	plain, ok := JournalFailureFor(err)
+	if !ok {
+		t.Fatal("the unreadable fact was not recognised")
+	}
+	if strings.Contains(plain.Sentence, root) {
+		t.Fatalf("the root leaked into a sentence that was not given one: %q", plain.Sentence)
+	}
+
+	at, ok := JournalFailureForAt(err, root)
+	if !ok {
+		t.Fatal("the unreadable fact was not recognised with a root")
+	}
+	if !strings.Contains(at.Sentence, Path(root)) {
+		t.Fatalf("the sentence does not name the file: %q", at.Sentence)
+	}
+	if at.Class != plain.Class {
+		t.Fatalf("the two entry points disagree about the class: %d vs %d",
+			int(plain.Class), int(at.Class))
+	}
+	if len(at.Remedies) != 0 {
+		t.Fatalf("naming the file grew an action: %v", at.Remedies)
+	}
+
+	// A fact that DOES have an action is not given the file sentence: only the
+	// unreadable case needs the path, and the others would be noise.
+	damaged, ok := JournalFailureForAt(damagedErr(), root)
+	if !ok {
+		t.Fatal("the damaged fact was not recognised")
+	}
+	if strings.Contains(damaged.Sentence, Path(root)) {
+		t.Fatalf("a damaged record was told to look at the file: %q", damaged.Sentence)
+	}
+	if len(damaged.Remedies) != 1 || damaged.Remedies[0].Kind != ResetJournal {
+		t.Fatalf("the damaged record lost its reset: %v", damaged.Remedies)
+	}
+}
