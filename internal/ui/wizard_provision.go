@@ -107,13 +107,13 @@ func WizardProvisionScreen(t Tokens, g Glyphs, mo Motion, width int, s Provision
 		slot = append(slot, t.Style(RoleInkDim).Render(aside))
 	}
 	if s.Stopped && s.StillRunning {
-		slot = append(wizardNotice(t, g, width, Notice{
+		slot = append(wizardNotice(t, g, frameBodyWidth(width), Notice{
 			Class: NoticeAttention,
 			What:  "the install is still running",
 			Do:    "it stops at the next phase boundary; press r when this screen says it stopped",
 		}), slot...)
 	} else if s.Stopped {
-		slot = append(wizardNotice(t, g, width, Notice{
+		slot = append(wizardNotice(t, g, frameBodyWidth(width), Notice{
 			Class: NoticeAttention,
 			What:  s.CancelMsg,
 			Do:    "press r to resume from the phase that did not finish",
@@ -183,7 +183,7 @@ func WizardProvisionEmptyScreen(t Tokens, g Glyphs, mo Motion, width int, s Prov
 		"Nothing was installed and nothing was changed.",
 	}
 	return wizardScreen(t, g, mo, width, wizard.Provision, "The install record is empty.", body,
-		wizardNotice(t, g, width, Notice{
+		wizardNotice(t, g, frameBodyWidth(width), Notice{
 			Class: NoticeFailure,
 			What:  "the install record has no phases",
 			Do:    "press r to reload it, or report this build",
@@ -202,7 +202,7 @@ func WizardProvisionBlockedScreen(t Tokens, g Glyphs, mo Motion, width int, s Pr
 		"Everything before the token step is finished and recorded.",
 	}
 	return wizardScreen(t, g, mo, width, wizard.Provision, "This install is waiting for you.", body,
-		wizardNotice(t, g, width, Notice{
+		wizardNotice(t, g, frameBodyWidth(width), Notice{
 			Class: NoticeAttention,
 			What:  "waiting for the SDK token",
 			Do:    "enter it on the next screen; the install carries on from exactly here",
@@ -212,7 +212,7 @@ func WizardProvisionBlockedScreen(t Tokens, g Glyphs, mo Motion, width int, s Pr
 
 // WizardProvisionFailureScreen draws one class's sentence through the notice
 // component, with the remedies the catalogue lists.
-func WizardProvisionFailureScreen(t Tokens, g Glyphs, mo Motion, width int, failure provision.Failure, mock bool) []string {
+func WizardProvisionFailureScreen(t Tokens, g Glyphs, mo Motion, width int, failure provision.Failure, recordPath string, mock bool) []string {
 	done := ""
 	if len(failure.Remedies) > 0 {
 		// The first remedy is the one the catalogue puts first; the rest are named in
@@ -234,12 +234,35 @@ func WizardProvisionFailureScreen(t Tokens, g Glyphs, mo Motion, width int, fail
 	// The notice goes in the BODY, not the slot: the slot is three rows and a
 	// two-row sentence plus its remedy is four, so the remedy - the only part a
 	// person can act on - was the row that got clipped.
-	body := wizardNotice(t, g, width, Notice{
+	body := wizardNotice(t, g, frameBodyWidth(width), Notice{
 		Class: NoticeFailure, What: failure.Sentence, Do: done,
-		Kept: "nothing that was already installed was changed",
+		// One row, so the path row fits beside it at conversation width.
+		Kept: "nothing installed was changed",
 	})
-	return wizardScreen(t, g, mo, width, wizard.Provision, "The install stopped.", body, nil,
-		"r tries again "+g.Text(GlyphSep)+" esc leaves the wizard", mock)
+	// The record's path goes in the SLOT, not the body: a path is a fact on its own
+	// row, and the body is where a long sentence can already use every row it has.
+	// Only the unreadable case carries one - the other three are told what is wrong,
+	// not where to look (lifecycle's ruling).
+	var slot []string
+	if recordPath != "" && len(failure.Remedies) == 0 {
+		// A path is one unbreakable fact: it is clipped in the middle through the width
+		// contract (both ends stay visible) rather than wrapped, because a wrapped path
+		// reads as two paths and points at neither.
+		slot = []string{truncateLabel(recordPath, frameBodyWidth(width), g.Text(GlyphEllipsis))}
+	}
+	if len(body) > WizardBodyRows {
+		// Narrow width: the sentence is the fact a person acts on, so the reassurance
+		// row is what goes. It is the row the catalogue's own sentence already
+		// duplicates for an older or damaged record ("starting over keeps the record").
+		body = body[:WizardBodyRows]
+	}
+	footer := "r re-reads the record " + g.Text(GlyphSep) + " esc leaves the wizard"
+	if _, ok := resetRemedy(failure); ok {
+		// The catalogue offered the archive action, so the key that performs it is
+		// named here - and only here (swarm-otte's rule: no copy names an unbound key).
+		footer = "enter starts over " + g.Text(GlyphSep) + " esc leaves the wizard"
+	}
+	return wizardScreen(t, g, mo, width, wizard.Provision, "The install stopped.", body, slot, footer, mock)
 }
 
 // WizardProvisionStoppedScreen is cancel: a state, not a failure. It says how far
@@ -259,7 +282,7 @@ func WizardProvisionStoppedScreen(t Tokens, g Glyphs, mo Motion, width int, s Pr
 		do = "it stops at the next phase boundary; press r when this screen says it stopped"
 	}
 	return wizardScreen(t, g, mo, width, wizard.Provision, "The install is stopped.", body,
-		wizardNotice(t, g, width, Notice{
+		wizardNotice(t, g, frameBodyWidth(width), Notice{
 			Class: NoticeAttention, What: what, Do: do,
 		}), "r resumes "+g.Text(GlyphSep)+" esc leaves the wizard", s.Mock)
 }
@@ -298,56 +321,62 @@ func (m *Model) enterProvision() {
 func (m *Model) loadJournal() {
 	journal, err := provision.Load(m.stateDir)
 	if err != nil {
-		m.provFailure = journalFailure(err, m.stateRootOr())
+		root := m.stateRootOr()
+		m.provFailure = journalFailure(err)
+		m.provRecordPath = provision.Path(root)
 		m.provJournal = provision.NewJournal()
 		return
 	}
+	m.provRecordPath = ""
 	m.provJournal = journal
 }
 
 // journalFailure turns a record the screen cannot use into the sentence its remedy
-// needs (swarm-h8tp, lifecycle's split).
+// needs. The words and the action come from ONE catalogue entry point,
+// provision.JournalFailureFor, so nothing here types a label or parses a detail
+// string to decide which recovery is safe (swarm-x1n2, after ca6x's scan).
 //
-// Three facts, three sentences, because the safe recovery differs:
-//   - a NEWER record than this build reads means update the app. It must not be
-//     cleared: that can discard a working install's history.
-//   - an OLDER record means the app is newer than the record; starting over is safe
-//     and is a deliberate action, not something this screen does behind the person.
-//   - damage (or a file that exists but cannot be read at all) is neither: the bytes
-//     are not a journal, and nothing here deletes them.
-func journalFailure(err error, stateRoot string) *provision.Failure {
+// One deliberate exception: the NEWER case keeps its own prose and offers no button.
+// The catalogue's sentence there tells the person to update the app, and this build
+// has no update path - a sentence naming a mechanism the app does not have is the
+// same class of defect as a button whose kind disagrees with its label (the leader's
+// ruling on .58's newer-record copy). Install the newer Muse, or start this machine's
+// setup over, is what a person can actually do today.
+func journalFailure(err error) *provision.Failure {
 	var mismatch *provision.VersionMismatch
-	if errors.As(err, &mismatch) {
-		if mismatch.Newer {
-			return &provision.Failure{
-				Sentence: "This machine's install record was written by a newer Muse (record version " +
-					itoaPlain(mismatch.Found) + ", this build reads " + itoaPlain(mismatch.Want) +
-					"). Update the app; nothing on disk has been changed.",
-			}
-		}
-		// No remedy is offered until provision has one that acts on the RECORD.
-		// DeleteCacheEntry deletes a download and leaves the record untouched, which
-		// would be a button that does nothing the person can see (lifecycle caught
-		// this). Starting over is described in words; the action arrives with
-		// provision.ResetJournal.
-		return &provision.Failure{
-			Sentence: "This machine's install record was written by an older Muse (record version " +
+	if errors.As(err, &mismatch) && mismatch.Newer {
+		failure := provision.Failure{
+			Sentence: "This machine's install record was written by a newer Muse (record version " +
 				itoaPlain(mismatch.Found) + ", this build reads " + itoaPlain(mismatch.Want) +
-				"). Starting over writes a new record; nothing on disk has been changed yet.",
+				"). Install the newer Muse, or start this machine's setup over.",
 		}
+		return &failure
 	}
-	if errors.Is(err, provision.ErrJournalDamaged) {
-		return &provision.Failure{
-			Sentence: "The install record is damaged, so this screen cannot say what was done. " +
-				"Starting over writes a new record; nothing on disk has been changed yet.",
-		}
+	if failure, ok := provision.JournalFailureFor(err); ok {
+		return &failure
 	}
-	// ErrCorrupt without either fact: the file exists and could not be read, which is
-	// neither damage nor a version. Nothing here offers to delete bytes nobody saw,
-	// and nothing claims to check permissions - the label says what the action does.
+	// Not a journal fault at all: say the generic true thing rather than dressing it
+	// as one of the four record facts.
 	return &provision.Failure{
-		Sentence: "The install record could not be read, so this screen cannot say what was done. It is at " + provision.Path(stateRoot) + ".",
+		Sentence: "The install record could not be read, so this screen cannot say what was done.",
 	}
+}
+
+// frameBodyWidth is the width a body or slot row must be composed at: the frame indents
+// every row by two after composition, so composing at the pane width adds the indent
+// twice and the second wrap eats the row's last two columns mid-word.
+func frameBodyWidth(width int) int { return max(width-2, 1) }
+
+// resetRemedy reports the archive action when the catalogue offered it, and where
+// the screen's enter key may therefore act. The kind is the catalogue's; this is the
+// screen's side of the same fact, and a test pins that the two agree.
+func resetRemedy(failure provision.Failure) (provision.Remedy, bool) {
+	for _, remedy := range failure.Remedies {
+		if remedy.Kind == provision.ResetJournal {
+			return remedy, true
+		}
+	}
+	return provision.Remedy{}, false
 }
 
 // provTick keeps the rows current once a second. The journal is the only source, so
@@ -390,7 +419,7 @@ func (m Model) provisionFrame() []string {
 		CancelMsg: m.provCancelMessage(),
 	}
 	if m.provFailure != nil {
-		return WizardProvisionFailureScreen(t, g, mo, width, *m.provFailure, screen.Mock)
+		return WizardProvisionFailureScreen(t, g, mo, width, *m.provFailure, m.provRecordPath, screen.Mock)
 	}
 	if blocked(m.provJournal) {
 		return WizardProvisionBlockedScreen(t, g, mo, width, screen)
@@ -439,6 +468,15 @@ func (m *Model) handleProvisionKey(msg tea.KeyMsg) (bool, tea.Cmd) {
 		m.enterProvision()
 		return true, m.startProvisionRun(provision.Secret{})
 	case msg.Type == tea.KeyEnter:
+		if m.provFailure != nil {
+			// The catalogue's action, applied: archive the record and start fresh. The
+			// label came from the catalogue, so what the key does and what the button
+			// says cannot disagree (swarm-x1n2).
+			if _, ok := resetRemedy(*m.provFailure); ok {
+				return true, m.resetInstallRecord()
+			}
+			return true, nil
+		}
 		if blocked(m.provJournal) {
 			m.replaceWizard(wizard.Token)
 			return true, nil
@@ -609,4 +647,27 @@ func (m Model) stateRootOr() string {
 		return m.stateDir
 	}
 	return "the app state directory"
+}
+
+// resetInstallRecord is the archive action the catalogue offered, performed.
+//
+// ArchiveJournal renames the record aside and keeps it: the record is evidence, so
+// "start the install over" never deletes what was there, and pressing twice is safe
+// because there is nothing left to archive. The screen then reloads, which is what
+// makes the next frame a fresh install rather than the same complaint.
+func (m *Model) resetInstallRecord() tea.Cmd {
+	root := m.stateRootOr()
+	archived, err := provision.ArchiveJournal(root)
+	if err != nil {
+		m.provFailure = &provision.Failure{
+			Sentence: "The install record could not be archived, so it is still in the way.",
+		}
+		m.refreshWizard()
+		return nil
+	}
+	_ = archived // kept readable on disk; nothing here needs the name
+	m.provFailure = nil
+	m.provRecordPath = ""
+	m.enterProvision()
+	return m.startProvisionRun(provision.Secret{})
 }

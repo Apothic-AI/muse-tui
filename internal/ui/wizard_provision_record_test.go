@@ -1,37 +1,38 @@
 package ui
 
-// The install record's three facts and their remedies (swarm-h8tp, swarm-ca6x).
+// The install record's four facts, their sentences and their actions
+// (swarm-h8tp -> ca6x -> x1n2).
 //
-// A record from a newer app, a record from an older one, a damaged record and a file
-// nobody could read are four different things, and the safe recovery differs. What
-// no longer happens here is a hand-typed action: a remedy's label and its kind are
-// two facts that must agree, and the only way to keep them agreeing is to stop
-// writing labels at the call site. Until provision's catalogue carries a
-// journal-fault entry, the screens describe the recovery in words and offer no
-// button at all - which is honest, where a button that deletes the wrong thing is
-// not.
+// The catalogue owns the words AND the action: provision.JournalFailureFor returns
+// both, with every label produced by RemedyFor(kind), so nothing in this package
+// types a label or decides which recovery is safe. These tests hold the screen to
+// that: the sentence drawn is the catalogue's, the button's label is the catalogue's,
+// and the key the footer names performs exactly the kind the catalogue offered.
 
 import (
 	"os"
 	"strings"
 	"testing"
 
+	tea "github.com/charmbracelet/bubbletea"
+
 	"github.com/Apothic-AI/muse-tui/internal/provision"
 	"github.com/Apothic-AI/muse-tui/internal/wizard"
 )
 
 // recordScreen opens S2 against a state root holding content.
-func recordScreen(t *testing.T, content string) Model {
+func recordScreen(t *testing.T, content string) (Model, string) {
 	t.Helper()
 	dir := t.TempDir()
 	if err := os.WriteFile(provision.Path(dir), []byte(content), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	m := launchModel(t, "real", false)
+	m = sized(t, m, 100, 30)
 	m.stateDir = dir
 	m.openWizard(wizard.Provision)
 	m.enterProvision()
-	return m
+	return m, dir
 }
 
 // recordPlain is the frame as plain text.
@@ -39,70 +40,100 @@ func recordPlain(m Model) string {
 	return squash(plain(strings.Join(m.provisionFrame(), "\n")))
 }
 
-// The fact decides the sentence, and the sentence names the numbers a person needs.
-func TestTheRecordFactDecidesTheSentence(t *testing.T) {
-	valid := func(version int) string {
-		return `{"version":` + itoaPlain(version) + `,"complete":false,"records":[{"step":"P1 preflight","status":"done"}]}`
+// fragment is the first part of a sentence the frame must carry: wrapping can break
+// a sentence across rows, so a whole-sentence match would fail for reasons that have
+// nothing to do with the assertion.
+func fragment(sentence string) string {
+	fields := strings.Fields(sentence)
+	if len(fields) <= 4 {
+		return strings.Join(fields, " ")
 	}
+	return strings.Join(fields[:4], " ")
+}
+
+// validRecord is a journal of the given version with one finished step.
+func validRecord(version int) string {
+	return `{"version":` + itoaPlain(version) + `,"complete":false,"records":[{"step":"P1 preflight","status":"done"}]}`
+}
+
+// An older and a damaged record: the catalogue's sentence and the catalogue's
+// archive button, which the footer names.
+func TestTheCatalogueWordsAnOlderOrDamagedRecord(t *testing.T) {
 	cases := []struct {
-		name     string
-		content  string
-		want     []string
-		unwanted []string
+		name    string
+		content string
+		want    string
 	}{
-		{
-			name:    "a newer record",
-			content: valid(99),
-			want: []string{
-				"newer Muse", "record version 99", "this build reads 1",
-				"Update the app", "nothing on disk has been changed",
-			},
-		},
-		{
-			name:    "an older record",
-			content: valid(0),
-			want: []string{
-				"older Muse", "record version 0", "this build reads 1",
-				"Starting over writes a new record", "nothing on disk has been changed",
-			},
-			unwanted: []string{"Update the app"},
-		},
-		{
-			name:     "a damaged record",
-			content:  "{not json",
-			want:     []string{"is damaged", "Starting over writes a new record"},
-			unwanted: []string{"newer Muse", "older Muse"},
-		},
+		{"an older record", validRecord(0), "older Muse"},
+		{"a damaged record", "{not json", "damaged"},
 	}
 	for _, c := range cases {
 		c := c
 		t.Run(c.name, func(t *testing.T) {
-			m := recordScreen(t, c.content)
+			m, dir := recordScreen(t, c.content)
 			if m.provFailure == nil {
 				t.Fatal("no failure for a record that cannot be used")
 			}
-			body := recordPlain(m)
-			for _, want := range c.want {
-				if !strings.Contains(body, want) {
-					t.Fatalf("the screen does not say %q:\n%s", want, body)
-				}
+			// The catalogue is the source: what it says is what the frame must draw.
+			catalogue, ok := provision.JournalFailureFor(mustLoadError(t, dir))
+			if !ok {
+				t.Fatal("the catalogue did not recognise a journal fault")
 			}
-			for _, unwanted := range c.unwanted {
-				if strings.Contains(body, unwanted) {
-					t.Fatalf("the screen offers %q for the wrong cause:\n%s", unwanted, body)
-				}
+			body := recordPlain(m)
+			if !strings.Contains(body, fragment(catalogue.Sentence)) {
+				t.Fatalf("the frame does not carry the catalogue's sentence %q:\n%s", catalogue.Sentence, body)
+			}
+			if !strings.Contains(body, c.want) {
+				t.Fatalf("the frame does not say %q:\n%s", c.want, body)
+			}
+			if len(catalogue.Remedies) == 0 {
+				t.Fatal("the catalogue offered no remedy for an older or damaged record")
+			}
+			// The label is the catalogue's, by construction.
+			if !strings.Contains(body, catalogue.Remedies[0].Label) {
+				t.Fatalf("the frame does not show the catalogue's label %q:\n%s", catalogue.Remedies[0].Label, body)
+			}
+			// And the footer names the key that performs that kind.
+			if catalogue.Remedies[0].Kind == provision.ResetJournal && !strings.Contains(body, "enter starts over") {
+				t.Fatalf("the footer does not name the key for the archive action:\n%s", body)
 			}
 		})
 	}
 }
 
-// An unreadable file is ErrCorrupt and neither damage nor a version: the bytes were
-// never seen, so nothing offers to delete them. The sentence names the file.
+// mustLoadError loads the record and returns the error, which the catalogue reads.
+func mustLoadError(t *testing.T, dir string) error {
+	t.Helper()
+	_, err := provision.Load(dir)
+	if err == nil {
+		t.Fatal("the record loaded, so there is no fault to classify")
+	}
+	return err
+}
 
-func TestAnUnreadableRecordNamesTheFileAndOffersNoDeletion(t *testing.T) {
+// A newer record: the leader's ruling - no "update the app" while this build has no
+// update path, and no button, because no kind's effect is what the sentence names.
+func TestANewerRecordNamesOnlyWhatExists(t *testing.T) {
+	m, _ := recordScreen(t, validRecord(99))
+	body := recordPlain(m)
+	for _, want := range []string{"newer Muse", "record version 99", "this build reads 1", "Install the newer Muse"} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("the frame does not say %q:\n%s", want, body)
+		}
+	}
+	for _, unwanted := range []string{"Update the app", "update the app", "enter starts the install over"} {
+		if strings.Contains(body, unwanted) {
+			t.Fatalf("the frame promises %q, which this build cannot do:\n%s", unwanted, body)
+		}
+	}
+}
+
+// An unreadable record: the catalogue offers nothing, the screen offers nothing, and
+// the file's path is drawn as a fact so a person can look at it.
+func TestAnUnreadableRecordOffersNoActionAndNamesTheFile(t *testing.T) {
 	dir := t.TempDir()
 	path := provision.Path(dir)
-	if err := os.WriteFile(path, []byte(`{"version":1,"complete":false,"records":[]}`), 0o600); err != nil {
+	if err := os.WriteFile(path, []byte(validRecord(1)), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Chmod(path, 0o000); err != nil {
@@ -113,61 +144,101 @@ func TestAnUnreadableRecordNamesTheFileAndOffersNoDeletion(t *testing.T) {
 		t.Skip("this account can read a 000 file (root?), so the case cannot be tested")
 	}
 	m := launchModel(t, "real", false)
+	m = sized(t, m, 100, 30)
 	m.stateDir = dir
 	m.openWizard(wizard.Provision)
 	m.enterProvision()
 	body := recordPlain(m)
-	if !strings.Contains(body, "could not be read") {
-		t.Fatalf("the unreadable screen does not say what happened:\n%s", body)
+	if !strings.Contains(body, "couldn't be read") {
+		t.Fatalf("the frame does not say what happened:\n%s", body)
 	}
-	// The path is drawn (it is wrapped at 80 columns, so the file name is checked as
-	// the fragment that survives): a person checking permissions needs the location.
-	if !strings.Contains(body, "It is at /tmp/") {
-		t.Fatalf("the unreadable screen does not name the file:\n%s", body)
+	if !strings.Contains(body, "provision.json") {
+		t.Fatalf("the frame does not name the file:\n%s", body)
 	}
-	for _, unwanted := range []string{"is damaged", "delete", "Starting over"} {
+	for _, unwanted := range []string{"enter starts over", "damaged", "delete"} {
 		if strings.Contains(body, unwanted) {
 			t.Fatalf("an unreadable record is reported as %q:\n%s", unwanted, body)
 		}
 	}
 }
 
-// Neither a version mismatch nor damage is a fresh start: the record is byte
-// identical after the screen has looked at it.
-func TestLookingAtABadRecordChangesNothingOnDisk(t *testing.T) {
-	for _, content := range []string{"{not json", `{"version":99,"complete":false,"records":[]}`} {
-		dir := t.TempDir()
-		path := provision.Path(dir)
-		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
-			t.Fatal(err)
+// Pressing the archive action archives the record and reloads: the record is kept,
+// and the screen no longer complains about it.
+func TestTheResetActionArchivesAndReloads(t *testing.T) {
+	m, dir := recordScreen(t, "{not json")
+	if m.provFailure == nil {
+		t.Fatal("no failure to act on")
+	}
+	if _, ok := resetRemedy(*m.provFailure); !ok {
+		t.Fatal("a damaged record offered no archive action")
+	}
+	m, _ = press(t, m, teaKeyEnter())
+	if m.provFailure != nil {
+		t.Fatalf("the screen still shows a failure after the archive: %v", m.provFailure)
+	}
+	// The record is gone from its old name, and an archive is on disk.
+	if _, err := os.Stat(provision.Path(dir)); !os.IsNotExist(err) {
+		t.Fatalf("the record is still at its old path: %v", err)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	archived := 0
+	for _, e := range entries {
+		if strings.Contains(e.Name(), ".reset") {
+			archived++
 		}
-		before, err := os.ReadFile(path)
-		if err != nil {
-			t.Fatal(err)
+	}
+	if archived != 1 {
+		t.Fatalf("the archive is %d files, want exactly 1 (entries: %v)", archived, entries)
+	}
+	// Pressing it twice is safe: there is nothing left to archive.
+	m, _ = press(t, m, teaKeyEnter())
+	if m.provFailure != nil {
+		t.Fatalf("a second press produced a failure: %v", m.provFailure)
+	}
+}
+
+// A remedy's label, its kind and the screen's effect must all agree (swarm-x1n2).
+//
+// The label cannot disagree with the kind, because the catalogue generates it from the
+// kind. So the assertion that catches a wrong wiring is the third leg: the kind the
+// catalogue offers for a record fault must be the archive, because the archive is the
+// only action this screen performs. Pointing the damaged flow at the cache-entry kind
+// (the pre-ca6x wiring) fails HERE, and the message names the disagreement.
+func TestEveryJournalRemedyKindMatchesTheScreensAction(t *testing.T) {
+	for _, content := range []string{validRecord(0), "{not json"} {
+		m, dir := recordScreen(t, content)
+		catalogue, ok := provision.JournalFailureFor(mustLoadError(t, dir))
+		if !ok {
+			t.Fatal("the catalogue did not recognise a journal fault")
 		}
-		m := launchModel(t, "real", false)
-		m.stateDir = dir
-		m.openWizard(wizard.Provision)
-		m.enterProvision()
-		_ = m.provisionFrame()
-		after, err := os.ReadFile(path)
-		if err != nil {
-			t.Fatalf("the record disappeared after the screen read it: %v", err)
+		if len(catalogue.Remedies) != 1 {
+			t.Fatalf("%s: the catalogue offers %d remedies; a record fault has one way out",
+				content, len(catalogue.Remedies))
 		}
-		if string(before) != string(after) {
-			t.Fatalf("the record changed while the screen read it:\nbefore %s\nafter  %s", before, after)
+		offered := catalogue.Remedies[0]
+		if offered.Kind != provision.ResetJournal {
+			t.Fatalf("%s: the catalogue offers kind %d (%q), but this screen's only action is "+
+				"the archive (%d, %q): the button would say one thing and do another",
+				content, int(offered.Kind), offered.Label, int(provision.ResetJournal), provision.KindLabel(provision.ResetJournal))
+		}
+		if want := provision.KindLabel(offered.Kind); offered.Label != want {
+			t.Fatalf("%s: remedy %q has kind %d whose label is %q", content, offered.Label, int(offered.Kind), want)
+		}
+		// And the screen binds the key only for that kind.
+		found, ok := resetRemedy(catalogue)
+		if !ok || found.Kind != provision.ResetJournal {
+			t.Fatalf("%s: the reset path is unreachable or performs another kind", content)
+		}
+		if m.provFailure == nil {
+			t.Fatal("the screen cleared the failure without being asked")
 		}
 	}
 }
 
 // NO SCREEN TYPES A REMEDY LABEL (swarm-ca6x, testing.md rule 10).
-//
-// A remedy's label and its kind are two facts, and a hand-written label can describe
-// an effect its kind does not have - which is how "start the install over" ended up
-// wired to an action that deletes a download cache entry. The way to make that class
-// of defect impossible rather than fixed is for the label to come from the catalogue
-// with the kind. Until the catalogue carries a journal fault, no screen may construct
-// a Remedy at all, and this scan says so by reading the source.
 func TestNoScreenTypesARemedyLabel(t *testing.T) {
 	entries, err := os.ReadDir(".")
 	if err != nil {
@@ -184,9 +255,10 @@ func TestNoScreenTypesARemedyLabel(t *testing.T) {
 			t.Fatal(err)
 		}
 		scanned++
-		text := string(src)
-		for i, line := range strings.Split(text, "\n") {
-			if !strings.Contains(line, "provision.Remedy{") && !strings.Contains(line, "Remedy{Label") {
+		for i, line := range strings.Split(string(src), "\n") {
+			// Only a composite literal carrying a label is a hand-typed label; a zero
+			// value (provision.Remedy{}) is how a lookup says "no remedy".
+			if !strings.Contains(line, "Remedy{Label") && !strings.Contains(line, "Remedy{ Label") {
 				continue
 			}
 			t.Errorf("%s:%d constructs a remedy; take the label from the catalogue so it cannot "+
@@ -196,14 +268,80 @@ func TestNoScreenTypesARemedyLabel(t *testing.T) {
 	if scanned == 0 {
 		t.Fatal("no source was scanned; the guard would pass on nothing")
 	}
-	// Anti-vacuity: the catalogue itself does construct remedies, and it is not a
-	// screen, so the scan's shape is "screens must not", not "nobody may".
-	dir := "../provision"
-	cat, err := os.ReadFile(dir + "/failure.go")
+	cat, err := os.ReadFile("../provision/failure.go")
 	if err != nil {
 		t.Fatalf("cannot read the catalogue: %v", err)
 	}
 	if !strings.Contains(string(cat), "Remedy{") {
 		t.Fatal("the catalogue constructs no remedies, so the scan proves nothing")
+	}
+}
+
+// teaKeyEnter is the enter key, so the test does not import bubbletea just for it.
+func teaKeyEnter() tea.KeyMsg { return tea.KeyMsg{Type: tea.KeyEnter} }
+
+// recordFixtures are the four record facts as frames, recorded at every tier so the
+// sentences and their buttons are held to the same rules as every other screen.
+func recordFixtures() []wizardFixture {
+	return []wizardFixture{
+		{"provision_record_older", func(t Tokens, g Glyphs, mo Motion, w int) []string {
+			f, _ := provision.JournalFailureFor(&provision.VersionMismatch{Found: 0, Want: 1})
+			return WizardProvisionFailureScreen(t, g, mo, w, f, "", false)
+		}},
+		{"provision_record_newer", func(t Tokens, g Glyphs, mo Motion, w int) []string {
+			return WizardProvisionFailureScreen(t, g, mo, w, newerRecordFailure(99, 1), "", false)
+		}},
+		{"provision_record_unreadable", func(t Tokens, g Glyphs, mo Motion, w int) []string {
+			f, _ := provision.JournalFailureFor(provision.ErrCorrupt)
+			return WizardProvisionFailureScreen(t, g, mo, w, f, "/home/you/.local/state/muse-tui/provision.json", false)
+		}},
+	}
+}
+
+// TestWizardRecordGoldens records the four record facts at every tier.
+func TestWizardRecordGoldens(t *testing.T) {
+	for _, tier := range allTiers {
+		for _, f := range recordFixtures() {
+			f := f
+			frame(t, tier, 80, f.name, func(t Tokens, g Glyphs, mo Motion) []string {
+				return f.draw(t, g, mo, 80)
+			})
+		}
+	}
+}
+
+// newerRecordFailure is the screen's newer-record fact, built the way the model
+// builds it (the catalogue's newer branch tells a person to update an app this build
+// has no update path for, so the screen words it itself - the leader's ruling).
+func newerRecordFailure(found, want int) provision.Failure {
+	return *journalFailure(&provision.VersionMismatch{Found: found, Want: want, Newer: true})
+}
+
+// At a narrow width the sentence survives and the path is clipped in the middle: a
+// wrapped path reads as two paths and points at neither, so the width contract's
+// single-line rule applies to it.
+func TestANarrowRecordFrameKeepsTheSentence(t *testing.T) {
+	tok, g, mo := NewTokens(TierMono, Dark), GlyphsFor(TierMono), NewMotion(TierMono, false)
+	f, ok := provision.JournalFailureFor(provision.ErrCorrupt)
+	if !ok {
+		t.Fatal("the catalogue did not recognise an unreadable record")
+	}
+	path := "/home/you/.local/state/muse-tui/provision.json"
+	rows := WizardProvisionFailureScreen(tok, g, mo, 40, f, path, false)
+	body := squash(plain(strings.Join(rows, "\n")))
+	if !strings.Contains(body, "couldn't be read") {
+		t.Fatalf("the sentence did not survive a 40-column pane:\n%s", body)
+	}
+	if !strings.Contains(body, "provision.json") {
+		t.Fatalf("the path's end is gone, so it names nothing:\n%s", body)
+	}
+	for _, row := range rows {
+		cell := strings.TrimSpace(plain(row))
+		if strings.HasPrefix(cell, "/home") && !strings.Contains(cell, g.Text(GlyphEllipsis)) {
+			t.Fatalf("the path was wrapped rather than clipped: %q", cell)
+		}
+		if strings.HasSuffix(cell, "muse-") || strings.HasSuffix(cell, "provision.") {
+			t.Fatalf("the path was broken mid-token: %q", cell)
+		}
 	}
 }

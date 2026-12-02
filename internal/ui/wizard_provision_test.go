@@ -86,7 +86,7 @@ func TestProvisionScreensForEveryJournalState(t *testing.T) {
 	}
 	// And the failure screen carries the catalogue's sentence with its actions.
 	failure := provision.FailureFor(provision.NoNetwork, "")
-	frame := squash(plain(strings.Join(WizardProvisionFailureScreen(tok, g, mo, 80, failure, false), "\n")))
+	frame := squash(plain(strings.Join(WizardProvisionFailureScreen(tok, g, mo, 80, failure, "", false), "\n")))
 	if !strings.Contains(frame, squash(failure.Sentence)) {
 		t.Fatalf("the failure screen does not carry %q:\n%s", failure.Sentence, frame)
 	}
