@@ -63,8 +63,17 @@ func flagValue(args []string, name string) string {
 	return ""
 }
 
+// versionOverride, set at link time with -X, makes this double report a
+// different version. A clause that needs a real previous release (rollback, an
+// upgrade) needs a core whose --version agrees with its manifest, and a copied
+// binary cannot say anything but the version it was built with.
+var versionOverride string
+
 // stamp is what --version claims.
 func stamp() (string, int) {
+	if versionOverride != "" {
+		return versionOverride, 1
+	}
 	switch fault {
 	case "protocol_too_old":
 		return "0.0.9", 0

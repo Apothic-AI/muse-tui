@@ -24,8 +24,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -153,6 +155,38 @@ func spawnCount(t *testing.T, stateDir string) int {
 	return strings.Count(text, "\n") + 1
 }
 
+// stopCores ends supervision and makes sure no core is still writing into the
+// state directory when the test's temporary directory is removed.
+//
+// A core that started microseconds before the clause ended is enough to fail the
+// cleanup with "directory not empty", which says nothing about the product and
+// everything about the test: found as one failure in seven full-suite runs, which
+// is exactly the load-dependent class the determinism pass exists to catch. The
+// pid is only signalled when /proc/<pid>/cmdline still names this test's core, so
+// a recycled pid is never touched.
+func stopCores(t *testing.T, sup *supervisor.Supervisor, stateDir, core string) {
+	t.Helper()
+	t.Cleanup(func() {
+		sup.Stop()
+		for deadline := time.Now().Add(3 * time.Second); time.Now().Before(deadline); {
+			raw, err := os.ReadFile(filepath.Join(stateDir, "mock", "fake-core.pid"))
+			if err != nil {
+				return
+			}
+			pid, err := strconv.Atoi(strings.TrimSpace(string(raw)))
+			if err != nil || pid <= 0 {
+				return
+			}
+			cmdline, err := os.ReadFile(filepath.Join("/proc", strconv.Itoa(pid), "cmdline"))
+			if err != nil || !strings.Contains(string(cmdline), core) {
+				return
+			}
+			_ = syscall.Kill(pid, syscall.SIGKILL)
+			time.Sleep(20 * time.Millisecond)
+		}
+	})
+}
+
 func frozenClock() func() time.Time {
 	at := time.Date(2026, 12, 2, 0, 0, 0, 0, time.UTC)
 	return func() time.Time { return at }
@@ -174,6 +208,7 @@ func TestScriptedCoreRestartCountsAttemptsNotTime(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the first spawn: %v", err)
 	}
+	stopCores(t, sup, stateDir, core)
 	sup.Attach(first, "chat-1", version)
 
 	m, events := drive(t, sup, convModel(t, false), func(evs []supervisor.Event) bool {
@@ -225,6 +260,7 @@ func TestScriptedCoreSixCrashesGiveUpWithTheNotice(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the first spawn: %v", err)
 	}
+	stopCores(t, sup, stateDir, core)
 	sup.Attach(first, "chat-1", version)
 
 	m := convModel(t, false)
@@ -299,6 +335,7 @@ func TestScriptedCorePermanentSpawnFailureGivesUpAtOnce(t *testing.T) {
 		Sleep: func(context.Context, time.Duration) bool { return true },
 		Now:   frozenClock(),
 	})
+	stopCores(t, sup, stateDir, core)
 	sup.Attach(first, "chat-1", version)
 	m, events := drive(t, sup, convModel(t, false), nil)
 
