@@ -28,5 +28,5 @@ device.
 [38;5;221m│[0m read again.                                                       [38;5;221m│[0m
 [38;5;221m╰───────────────────────────────────────────────────────────────────╯[0m
 
-alt+d reads link/status and device.health again
+alt+d re-reads · ctrl+l links a gadget
 esc back to the conversation · alt+<key> opens another surface

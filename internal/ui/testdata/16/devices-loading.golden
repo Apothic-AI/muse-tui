@@ -22,5 +22,5 @@ device.
 [1;37mDevice health · device.health[0m
 not read yet — no device.health reply has arrived in this session
 
-alt+d reads link/status and device.health again
+alt+d re-reads · ctrl+l links a gadget
 esc back to the conversation · alt+<key> opens another surface

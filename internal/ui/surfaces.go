@@ -294,6 +294,8 @@ type Surfaces struct {
 	chrome chrome
 	// tier is the tier the panels draw at: mono folds every symbol to ASCII.
 	tier Tier
+	// wizardOpen is the shell's answer to "is the linking wizard on screen".
+	wizardOpen bool
 
 	// capabilities is the core's own answer to "can this channel read that
 	// panel", and checked is the sentence saying when the core verified it. They
@@ -362,6 +364,12 @@ func (s *Surfaces) SetThemeNote(note string) { s.themeNote = note }
 // glyphs to draw with, and the app's one motion engine. There is no second tick
 // and no second status format — a loading panel renders through Wait.Line, the
 // same line the conversation uses.
+// SetWizardOpen tells the panels whether the linking wizard is on screen, so the
+// Devices panel can offer the entry only when it would do something (swarm-od3y).
+func (s *Surfaces) SetWizardOpen(open bool) {
+	s.wizardOpen = open
+}
+
 func (s *Surfaces) SetChrome(t Tokens, g Glyphs, mo Motion) {
 	s.chrome = chrome{tokens: t, glyphs: g, motion: mo}
 	if g.ASCII() {
@@ -660,7 +668,7 @@ func (s *Surfaces) View() string {
 		b.WriteString(s.draw(body, width))
 	}
 
-	footer := footerLines(sf)
+	footer := s.footerLines(sf)
 	if len(footer) > 0 {
 		b.WriteString("\n")
 		b.WriteString(s.draw(footer, width))
@@ -836,13 +844,27 @@ func itemLines(items []SurfaceItem) []panelLine {
 }
 
 // footerLines says how to leave the panel and how to reach the others.
-func footerLines(sf surface) []panelLine {
+func (s *Surfaces) footerLines(sf surface) []panelLine {
 	lines := []panelLine{{text: "", style: muted}}
 	if sf.id == SurfaceDevices {
-		lines = append(lines, panelLine{
-			text:  "alt+d reads link/status and device.health again",
-			style: muted,
-		})
+		// The two keys this panel owns, on one row, because the panel is fitted to
+		// a fixed number of rows and a second footer line pushes the esc hint - the
+		// exit a person looks for - out of a 28-row frame (swarm-od3y).
+		//
+		// The linking entry names the path that already exists: /link and ctrl+l both
+		// go through openWizard, so this is a sign on one door, not a second door.
+		// While the wizard is open it says why rather than inviting a dead key.
+		if s.wizardOpen {
+			lines = append(lines, panelLine{
+				text:  "alt+d re-reads  ·  wizard open: finish or cancel it to link another",
+				style: muted,
+			})
+		} else {
+			lines = append(lines, panelLine{
+				text:  "alt+d re-reads  ·  ctrl+l links a gadget",
+				style: muted,
+			})
+		}
 	}
 	return append(lines, panelLine{
 		text:  "esc  back to the conversation  ·  alt+<key> opens another surface",

@@ -28,5 +28,5 @@ Device health * device.health
 | read again.                                                       |
 +-------------------------------------------------------------------+
 
-alt+d reads link/status and device.health again
+alt+d re-reads * ctrl+l links a gadget
 esc back to the conversation * alt+<key> opens another surface

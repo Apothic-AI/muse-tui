@@ -25,5 +25,5 @@
          │                              │  disk         123.4 GB free of 456.7 GB
          │                              │  temperature  not reported
          │                              │
-         │                              │alt+d reads link/status and device.health again
+         │                              │alt+d re-reads · ctrl+l links a gadget
 › Menu   │                              │esc back to the conversation · alt+<key> opens another

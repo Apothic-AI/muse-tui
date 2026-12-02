@@ -331,6 +331,10 @@ func (m Model) surfaceBlock(w, h int) string {
 	// loading panel and the conversation's status line are the same grammar at
 	// every tier, including mono.
 	m.surfaces.SetChrome(m.tokens(), m.glyphsFor(), m.motion)
+	// The Devices panel offers the linking wizard only while there is no wizard on
+	// screen: an entry that would do nothing is a lie, and the panel says why
+	// instead (swarm-od3y).
+	m.surfaces.SetWizardOpen(m.wizard != nil)
 	body := m.surfaces.View()
 	if strings.TrimSpace(ansi.Strip(body)) == "" {
 		body = m.glyphsFor().Text(GlyphAttention) + " this surface rendered nothing - that is a bug, not an empty panel"
