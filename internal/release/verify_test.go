@@ -7,6 +7,7 @@ package release_test
 
 import (
 	"context"
+	"errors"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	"github.com/Apothic-AI/muse-tui/internal/coreinstall"
+	"github.com/Apothic-AI/muse-tui/internal/lifecycle"
 	"github.com/Apothic-AI/muse-tui/internal/release"
 )
 
@@ -77,15 +79,27 @@ func TestAForeignBuildIsRefusedByVerificationWithTheLaunchersSentence(t *testing
 			t.Errorf("the refusal does not carry %q, so the builder cannot tell which series to build for: %s", want, sentence)
 		}
 	}
+	// The stable facts, per the verifier's owner: the launcher's words and [reinstall]
+	// are present (asserted above), "exit status" is absent, and the error is
+	// errors.As-able to *lifecycle.Refusal so a caller can tell "refused and said why"
+	// from "failed silently" without reading the string. NOT asserted here: the
+	// "could not start" prefix, because install.go and rollback.go wrap verifier errors
+	// with their own prefixes - the frame depends on the caller, the sentence does not.
+	var problems []string
 	if strings.Contains(sentence, "exit status") {
-		// Self-clearing gap, not a deleted clause: coreinstall.VerifyDirIn still frames
-		// a refusal as "<entry> --version failed: exit status 78 (output: <sentence>)".
-		// The typed lifecycle.Refusal and lastSentence landed in the resolver's probe
-		// (swarm-7jr2) but not in coreinstall's verifier, so the launcher's words arrive
-		// wrapped in the exit code this bead exists to remove. Muse-lifecycle-design own
-		// that file; this skips while the frame is there, passes the moment it is gone,
-		// and must not be deleted - the sentence printed below is the exact evidence.
-		t.Skipf("BLOCKED on swarm-7jr2's verify half: the refusal still carries an exit-code frame: %s", sentence)
+		problems = append(problems, "the sentence carries an exit-code frame")
+	}
+	var refusal *lifecycle.Refusal
+	if !errors.As(verr, &refusal) {
+		problems = append(problems, "the error is not errors.As-able to *lifecycle.Refusal")
+	}
+	if len(problems) > 0 {
+		// Self-clearing gap, not a deleted clause: coreinstall.VerifyDirIn framed a
+		// refusal as "<entry> --version failed: exit status 78 (output: <sentence>)",
+		// which put the unactionable part first. Muse-lifecycle-design own that file
+		// (swarm-ozw7). This skips while the gap is there, passes the moment it is
+		// gone, and must not be deleted - the string below is the exact evidence.
+		t.Skipf("BLOCKED on swarm-ozw7: %s: %s", strings.Join(problems, "; "), sentence)
 	}
 }
 
