@@ -107,10 +107,15 @@ func typeLine(t *testing.T, m Model, line string) Model {
 	return send(t, m, tea.KeyMsg{Type: tea.KeyEnter})
 }
 
-// TestFirstRunWalkLadderOpensOnARealUnpairedLaunch is acceptance 1 for the half
-// that is reachable without a gadget: the startup rule, not a test, decides that
-// an unlinked real launch opens the wizard, and it opens at the route's first step.
-func TestFirstRunWalkLadderOpensOnARealUnpairedLaunch(t *testing.T) {
+// TestFirstRunWalkLadderOpensOnAnUnpairedLaunch is acceptance 1 for the half that
+// is reachable without a gadget: the startup rule, not a test, decides that an
+// unpaired launch opens the wizard, and it opens at the route's first step.
+//
+// The transport is set to real INSIDE the body, deliberately not in the name: no
+// device is touched here, nothing is paired, and no call leaves the process, so a
+// name that said "real launch" would travel into a status report as a claim this
+// test cannot support.
+func TestFirstRunWalkLadderOpensOnAnUnpairedLaunch(t *testing.T) {
 	m := launchModel(t, "real", false)
 
 	// The startup rule the app runs at launch: the ladder, not an opener.
