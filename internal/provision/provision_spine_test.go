@@ -1136,7 +1136,9 @@ func TestLaunchRepairsDanglingCurrentAndSaysSo(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(good, "bin"), 0o700); err != nil {
 		t.Fatalf("mkdir: %v", err)
 	}
-	manifest := `{"version":"0.0.9","core_protocol":1,"artifact_sha256":"` + strings.Repeat("a", 64) + `","source_commit":"1b7e44d0"}`
+	manifest := `{"name":"muse-core","version":"0.0.9","core_protocol":1,` +
+		`"artifact":"muse-core-0.0.9.tar.zst","artifact_sha256":"` +
+		strings.Repeat("a", 64) + `","source_commit":"1b7e44d0"}`
 	if err := os.WriteFile(filepath.Join(good, "manifest.json"), []byte(manifest), 0o600); err != nil {
 		t.Fatalf("manifest: %v", err)
 	}
@@ -1200,5 +1202,63 @@ func TestLaunchNamesADamagedCacheEntryAndDeletesOnlyThatEntry(t *testing.T) {
 	}
 	if _, err := os.Stat(good); err != nil {
 		t.Fatal("a plausible cache entry was removed as well")
+	}
+}
+
+func TestLaunchRefusesToPromoteAPreviousThatDisagreesWithItsOwnBinary(t *testing.T) {
+	// The defect this catches, stated as the clause: a rollback that DECLARES
+	// ITSELF SUCCESSFUL and lands on a backup whose manifest disagrees with its
+	// own binary leaves the app unable to start, and replaces the evidence of
+	// what happened with a claim that it worked. Validate before flipping.
+	env := launchEnv(t, true)
+	coreDir := filepath.Join(env.DataRoot, "core")
+	bad := filepath.Join(coreDir, "0.0.9-1b7e44d0")
+	if err := os.MkdirAll(filepath.Join(bad, "bin"), 0o700); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	// The binary says 0.1.0; the manifest says 0.0.9. A real interrupt can leave
+	// exactly this: a copied binary beside a manifest from before the copy.
+	script := "#!/bin/sh\necho 'muse-core 0.1.0 protocol 1'\n"
+	if err := os.WriteFile(filepath.Join(bad, "bin", "muse-core"), []byte(script), 0o755); err != nil {
+		t.Fatalf("core: %v", err)
+	}
+	manifest := `{"name":"muse-core","version":"0.0.9","core_protocol":1,` +
+		`"artifact":"muse-core-0.0.9.tar.zst","artifact_sha256":"` +
+		strings.Repeat("a", 64) + `","source_commit":"1b7e44d0"}`
+	if err := os.WriteFile(filepath.Join(bad, "manifest.json"), []byte(manifest), 0o600); err != nil {
+		t.Fatalf("manifest: %v", err)
+	}
+	if err := os.Symlink("0.0.9-1b7e44d0", filepath.Join(coreDir, "previous")); err != nil {
+		t.Fatalf("previous: %v", err)
+	}
+	if err := os.Symlink("0.1.0-gone", filepath.Join(coreDir, "current")); err != nil {
+		t.Fatalf("current: %v", err)
+	}
+
+	var out strings.Builder
+	launch := Provision(context.Background(), env, NewInstaller(env.DataRoot),
+		func() error { return nil }, &out)
+
+	// No claim of success, and current untouched.
+	if launch.Repaired != "" {
+		t.Fatalf("a repair was declared against an unusable backup: %q", launch.Repaired)
+	}
+	target, err := os.Readlink(filepath.Join(coreDir, "current"))
+	if err != nil {
+		t.Fatalf("readlink current: %v", err)
+	}
+	if target != "0.1.0-gone" {
+		t.Fatalf("current was flipped to %q despite the backup being unusable", target)
+	}
+
+	// And the real state is named: the backup, and why it was refused.
+	if !strings.Contains(launch.Sentence, "backup copy of muse-core can't be used") {
+		t.Fatalf("the sentence does not name the real state: %q", launch.Sentence)
+	}
+	if !strings.Contains(launch.Sentence, "0.1.0") || !strings.Contains(launch.Sentence, "0.0.9") {
+		t.Fatalf("the sentence does not name the disagreement: %q", launch.Sentence)
+	}
+	if strings.Contains(out.String(), "Repaired") {
+		t.Fatalf("the output claims a repair:\n%s", out.String())
 	}
 }

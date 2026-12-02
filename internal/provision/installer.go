@@ -9,6 +9,7 @@ package provision
 
 import (
 	"errors"
+	"fmt"
 	"os"
 
 	"github.com/Apothic-AI/muse-tui/internal/coreinstall"
@@ -65,10 +66,26 @@ func (i Installer) CurrentBroken() (bool, string) {
 func (i Installer) Repair() (string, string, error) {
 	previous, err := i.Layout.PreviousResolution()
 	if err != nil {
-		return "", "", err
+		return "", "", fmt.Errorf("%w: %v", ErrNoPrevious, err)
 	}
-	if _, err := coreinstall.VerifyDir(previous.Dir); err != nil {
-		return "", "", err
+	// Validate the backup BEFORE flipping anything. A rollback that promotes a
+	// directory whose manifest disagrees with its own binary reports success and
+	// leaves the app unable to start - the failure is then worse than no repair,
+	// because the evidence of what happened has been replaced by a claim that it
+	// worked (swarm-erj.47).
+	info, err := coreinstall.VerifyDir(previous.Dir)
+	if err != nil {
+		return "", "", UnusablePrevious{ID: previous.ID, Why: "it does not answer --version with a core version"}
+	}
+	manifest, err := coreinstall.LoadManifest(previous.Dir)
+	if err != nil {
+		return "", "", UnusablePrevious{ID: previous.ID, Why: "its manifest is not a usable core manifest"}
+	}
+	if version := info.Version; version != manifest.Version {
+		return "", "", UnusablePrevious{
+			ID:  previous.ID,
+			Why: fmt.Sprintf("it reports version %s but its manifest says %s", version, manifest.Version),
+		}
 	}
 
 	from := ""
@@ -102,6 +119,21 @@ func (i Installer) repointCurrent(id string) error {
 		return err
 	}
 	return nil
+}
+
+// ErrNoPrevious means there is no backup to go back to.
+var ErrNoPrevious = errors.New("no previous core to go back to")
+
+// UnusablePrevious is a backup that must not be promoted: it is present, but it
+// is not a working core, and saying so is the whole point. The words are for a
+// person; the identifier is there so the message can name what it refused.
+type UnusablePrevious struct {
+	ID  string
+	Why string
+}
+
+func (e UnusablePrevious) Error() string {
+	return fmt.Sprintf("the previous core (%s) is unusable: %s", e.ID, e.Why)
 }
 
 // NoInstaller is the Repairer for a run that owns no layout (tests, and any

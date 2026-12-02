@@ -105,16 +105,40 @@ func Provision(ctx context.Context, env Environment, repair Repairer, resolve fu
 	if repair != nil {
 		if broken, why := repair.CurrentBroken(); broken {
 			from, to, err := repair.Repair()
+			var unusable UnusablePrevious
 			switch {
 			case err == nil:
 				launch.Repaired = fmt.Sprintf(
 					"Repaired the app's copy of muse-core: went back to %s (was %s, %s).",
 					to, from, why)
-			default:
+			case errors.As(err, &unusable):
+				// The backup is present but is not a working core. Say so, and
+				// do not claim a repair: a rollback that reports success and
+				// leaves the app unable to start is worse than none, because it
+				// replaces the evidence with a claim.
+				launch.Sentence = "The backup copy of muse-core can't be used either: " + unusable.Why + "."
 				launch.Findings = append(launch.Findings, Finding{
 					State:    HalfExtractedArtifact,
 					Name:     StateName(HalfExtractedArtifact),
-					Sentence: FailureFor(HalfExtracted, "").Sentence,
+					Sentence: launch.Sentence,
+					Remedies: []Remedy{{"reinstall", Reinstall}},
+					Why:      why,
+				})
+			case errors.Is(err, ErrNoPrevious):
+				launch.Sentence = FailureFor(HalfExtracted, "").Sentence
+				launch.Findings = append(launch.Findings, Finding{
+					State:    HalfExtractedArtifact,
+					Name:     StateName(HalfExtractedArtifact),
+					Sentence: launch.Sentence,
+					Remedies: []Remedy{{"reinstall", Reinstall}},
+					Why:      "current is broken and there is no previous to go back to",
+				})
+			default:
+				launch.Sentence = FailureFor(HalfExtracted, "").Sentence
+				launch.Findings = append(launch.Findings, Finding{
+					State:    HalfExtractedArtifact,
+					Name:     StateName(HalfExtractedArtifact),
+					Sentence: launch.Sentence,
 					Remedies: FailureFor(HalfExtracted, "").Remedies,
 					Why:      why,
 				})
