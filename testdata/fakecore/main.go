@@ -1,0 +1,191 @@
+// Command fakecore is a scripted muse-core for swarm-erj.40's acceptance wall.
+// Test double only: no Link, no pairing, no token, no Muse.
+package main
+
+import (
+	"bufio"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"time"
+)
+
+var fault = "mock_ok"
+
+const sessionID = "0a0a0a0a-0000-4000-8000-000000000000"
+
+// wallHost is the hostname this double reports for device.health.
+const wallHost = "wall-core-host"
+
+const reply = "[mock core] heard you: test double, no gadget, no Muse"
+
+type req struct {
+	ID     json.RawMessage `json:"id"`
+	Method string          `json:"method"`
+}
+
+func emit(v any) {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return
+	}
+	b = append(b, '\n')
+	_, _ = os.Stdout.Write(b)
+}
+
+func result(id json.RawMessage, value any) {
+	emit(map[string]any{"jsonrpc": "2.0", "id": id, "result": value})
+}
+
+func update(kind, text string) {
+	emit(map[string]any{
+		"jsonrpc": "2.0",
+		"method":  "session/update",
+		"params": map[string]any{
+			"sessionId": sessionID,
+			"update": map[string]any{
+				"sessionUpdate": kind,
+				"content":       map[string]any{"type": "text", "text": text},
+			},
+		},
+	})
+}
+
+func flagValue(args []string, name string) string {
+	for i, a := range args {
+		if a == name && i+1 < len(args) {
+			return args[i+1]
+		}
+	}
+	return ""
+}
+
+// stamp is what --version claims.
+func stamp() (string, int) {
+	switch fault {
+	case "protocol_too_old":
+		return "0.0.9", 0
+	case "protocol_too_new":
+		return "0.2.0", 2
+	}
+	return "0.1.0", 1
+}
+
+// handshakeProtocol is what initialize _meta advertises. version_lies claims 1
+// on its version line and 2 here, so trusting the claim over the handshake is
+// observable.
+func handshakeProtocol() int {
+	switch fault {
+	case "protocol_too_old":
+		return 0
+	case "protocol_too_new", "version_lies":
+		return 2
+	}
+	return 1
+}
+
+// note appends one line to dir/file, if a state dir was given.
+func note(dir, file, line string) {
+	if dir == "" {
+		return
+	}
+	f, err := os.OpenFile(filepath.Join(dir, file), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		return
+	}
+	defer f.Close()
+	_, _ = fmt.Fprintln(f, line)
+}
+
+func main() {
+	args := os.Args[1:]
+	for _, a := range args {
+		if a == "--version" {
+			version, protocol := stamp()
+			fmt.Printf("muse-core %s protocol %d%c", version, protocol, 10)
+			return
+		}
+	}
+
+	dir := flagValue(args, "--state-dir")
+	note(dir, "fake-core-spawns.log", fmt.Sprintf("%d %s", os.Getpid(), fault))
+	if dir != "" {
+		_ = os.WriteFile(filepath.Join(dir, "fake-core.pid"), []byte(fmt.Sprint(os.Getpid())), 0o600)
+		_ = os.WriteFile(filepath.Join(dir, "fake-core-environ"), []byte(strings.Join(os.Environ(), "|")), 0o600)
+	}
+
+	switch fault {
+	case "exit_immediately":
+		os.Exit(1)
+	case "never_exits", "handshake_silent":
+		time.Sleep(10 * time.Minute)
+		return
+	case "handshake_garbage":
+		fmt.Println("this is not a JSON-RPC message")
+		fmt.Println("{{{ truncated")
+		time.Sleep(10 * time.Minute)
+		return
+	}
+
+	sc := bufio.NewScanner(os.Stdin)
+	sc.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
+	for sc.Scan() {
+		var r req
+		if err := json.Unmarshal(sc.Bytes(), &r); err != nil {
+			continue
+		}
+		switch r.Method {
+		case "initialize":
+			result(r.ID, map[string]any{
+				"protocolVersion": 1,
+				"agentCapabilities": map[string]any{
+					"_meta": map[string]any{
+						"ai.apothic/muse": map[string]any{
+							"transport":    "mock",
+							"protocol":     handshakeProtocol(),
+							"core_version": "0.1.0",
+							"extensions":   []any{},
+						},
+					},
+				},
+				"agentInfo": map[string]any{"name": "muse-core", "version": "0.1.0"},
+			})
+		case "session/new":
+			result(r.ID, map[string]any{"sessionId": sessionID})
+		case "session/load":
+			result(r.ID, map[string]any{})
+		case "session/prompt":
+			if fault == "die_mid_turn" || fault == "exit_17" {
+				update("agent_message_chunk", "partial before the fall: ")
+				os.Stderr.WriteString("fake core: dying mid-turn now")
+				os.Stderr.WriteString(string([]byte{10}))
+			}
+			if fault == "die_mid_turn" {
+				_ = syscall.Kill(os.Getpid(), syscall.SIGKILL)
+				time.Sleep(time.Minute)
+			}
+			if fault == "exit_17" {
+				os.Exit(17)
+			}
+			update("agent_message_chunk", reply)
+			result(r.ID, map[string]any{"stopReason": "end_turn"})
+		default:
+			if strings.HasPrefix(r.Method, "_") {
+				if strings.HasSuffix(r.Method, "device/health") {
+					// A name no machine has: the wall proves the value crossed the wire.
+					result(r.ID, map[string]any{"ok": true, "method": "device.health",
+						"payload": map[string]any{"hostname": wallHost}})
+					continue
+				}
+				result(r.ID, map[string]any{"ok": true})
+				continue
+			}
+			emit(map[string]any{"jsonrpc": "2.0", "id": r.ID,
+				"error": map[string]any{"code": -32601, "message": "fake core does not implement " + r.Method}})
+		}
+	}
+}
+
