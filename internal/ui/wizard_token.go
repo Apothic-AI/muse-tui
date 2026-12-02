@@ -165,8 +165,9 @@ func (m *Model) tokenKey(msg tea.KeyMsg) (bool, tea.Cmd) {
 		}
 		return true, nil
 	case tea.KeyEnter:
-		m.submitToken()
-		return true, nil
+		// submitToken returns the command a token handoff started (swarm-h8tp); a
+		// dropped command is an install that is created and never stepped.
+		return true, m.submitToken()
 	case tea.KeyEsc:
 		// Esc backs out to the previous step, and the draft goes with it: a value
 		// that was never handed on must not survive the screen that held it.
@@ -187,13 +188,13 @@ func (m *Model) tokenKey(msg tea.KeyMsg) (bool, tea.Cmd) {
 // the privileged step. The handoff is the single moment the value leaves the
 // model, and the draft is cleared whether it succeeded or not: a failed handoff
 // must not leave a credential sitting in a struct for the next key to re-send.
-func (m *Model) submitToken() {
+func (m *Model) submitToken() tea.Cmd {
 	paste := m.tokenDraft.Raw()
 	token, problem := wizard.CheckToken(paste)
 	if !problem.Accepted() {
 		m.tokenProblem = problem
 		m.refreshWizard()
-		return
+		return nil
 	}
 	secret := provision.NewSecret(token)
 	// The value is copied into the Secret and the raw string is dropped here.
@@ -205,7 +206,13 @@ func (m *Model) submitToken() {
 		m.tokenDraft = provision.Secret{}
 		m.tokenTyped = 0
 		m.refreshWizard()
-		return
+		return nil
+	}
+	// The token can be placed, so the runner starts now - on this pointer, with the
+	// token in this call only (swarm-h8tp). The command reaches Bubble Tea through
+	// submitToken's return; nothing stores the secret.
+	if m.provRunnerAvailable() {
+		m.tokenCmd = m.startProvisionRun(secret)
 	}
 	// The privileged step reported success, so the fingerprint is what gets
 	// recorded. The document refuses anything token-shaped, which is the point.
@@ -224,6 +231,9 @@ func (m *Model) submitToken() {
 	} else {
 		m.refreshWizard()
 	}
+	// The sink may have started a run (swarm-h8tp); its command has to reach Bubble
+	// Tea or the install would be started and never stepped.
+	return m.tokenCmd
 }
 
 // -- the model's side -------------------------------------------------------
@@ -235,6 +245,22 @@ func nextStep(id wizard.StepID) (wizard.Step, bool) { return wizard.Next(id) }
 
 // prevStep is nextStep backwards.
 func prevStep(id wizard.StepID) (wizard.Step, bool) { return wizard.Prev(id) }
+
+// TokenSinkCheck is the sink a launch installs: it answers whether the token can be
+// placed at all, and never stores it.
+//
+// It is a READ-ONLY check on purpose. A method value taken from the model is bound
+// to a copy, so a sink that mutated the model would set state nothing else can see -
+// which is exactly how the first version of this wiring started an install and never
+// stepped it. The command is created in submitToken, on the live model.
+func (m Model) TokenSinkCheck(provision.Secret) error {
+	if !m.provRunnerAvailable() {
+		// Nothing can place the token, so nothing may record it. This is .59's
+		// refusing default, kept rather than papered over.
+		return errNoTokenSink
+	}
+	return nil
+}
 
 // SetTokenSink is what a launch hands the token to: the privileged step, in the
 // child's environment (provision.Privilege.Token). Nil leaves the default sink,

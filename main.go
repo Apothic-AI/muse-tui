@@ -430,6 +430,26 @@ func main() {
 	model.SetPairWindow(&provision.PairWindow{StateRoot: roots.State, Prefix: provision.PkexecPrefix()})
 	model.SetElevationProbe(wizard.ReadElevationFacts)
 	model.SetAdapterAddressProbe(wizard.ReadAdapterAddress)
+	// swarm-h8tp: the wizard drives the provisioner for the phases that need it. The
+	// closure is lifecycle's Provision, called with the wizard's context so esc can
+	// cancel the RUN, and with S3's token for the length of that one call.
+	model.SetProvisionRun(func(ctx context.Context, token provision.Secret) (provision.Result, error) {
+		launched := provision.Provision(ctx, provision.Environment{
+			DataRoot:     roots.Data,
+			StateRoot:    roots.State,
+			CacheRoot:    roots.Cache,
+			Home:         roots.Home,
+			ExeDir:       exeDir(),
+			Mock:         wantTransport == "mock",
+			ExplicitCore: override != "",
+			Token:        token,
+		}, provision.NewInstaller(roots.Data), resolveCore, os.Stderr)
+		if launched.Fatal {
+			return launched.Result, errors.New("provisioning could not start")
+		}
+		return launched.Result, nil
+	})
+	model.SetTokenSink(model.TokenSinkCheck)
 	model.MaybeAutoOpenWizard()
 	p := tea.NewProgram(model, tea.WithAltScreen())
 	if _, err := p.Run(); err != nil {

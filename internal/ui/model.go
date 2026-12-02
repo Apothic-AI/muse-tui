@@ -3,6 +3,7 @@ package ui
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -191,6 +192,14 @@ type Model struct {
 	provFailure *provision.Failure
 	provStarted time.Time
 	provStopped bool
+	// The runner seam (swarm-h8tp): the wizard supplies the context so cancel can
+	// reach a running step, and passes the token in for the length of one call.
+	provisionRun ProvisionRun
+	provCancel   context.CancelFunc
+	provRunning  bool
+	// tokenCmd carries the command a token handoff started (swarm-h8tp): the sink
+	// cannot return a tea.Cmd, so the field holds it until submitToken returns.
+	tokenCmd tea.Cmd
 	// adapterAddress and its probe: the one fact the device name needs, read once at
 	// launch and injectable so a test can describe a machine.
 	adapterAddress      string
@@ -645,6 +654,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.render()
 		}
 		return m, m.tickCmd()
+	case provDoneMsg:
+		m.applyProvision(msg)
+		return m, nil
 	case pairStartMsg:
 		if msg.err != nil {
 			m.setPairOutcome(provision.PairServiceUnreachable)
