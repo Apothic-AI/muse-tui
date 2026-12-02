@@ -6,9 +6,11 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"flag"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -22,6 +24,7 @@ import (
 	"github.com/Apothic-AI/muse-tui/internal/diagnostics"
 	"github.com/Apothic-AI/muse-tui/internal/lifecycle"
 	"github.com/Apothic-AI/muse-tui/internal/session"
+	"github.com/Apothic-AI/muse-tui/internal/supervisor"
 	"github.com/Apothic-AI/muse-tui/internal/ui"
 )
 
@@ -188,6 +191,57 @@ func main() {
 		}
 	}
 
+	// From here the core is supervised: acp.Client owns the one exit detector,
+	// the supervisor owns the restart budget, and every spawn re-resolves the
+	// core and re-opens this same chat id. The spawner is the only place that
+	// knows which failures are final, so the marker is applied here and nowhere
+	// else: a restart loop on a permanent cause only destroys the evidence.
+	sup := supervisor.New(supervisor.Options{
+		Spawn: func(ctx context.Context, sessionID string) (*acp.Client, string, error) {
+			if err := ctx.Err(); err != nil {
+				return nil, "", err
+			}
+			// Resolve again rather than replaying the launch argv: a core that was
+			// repaired or replaced while the app ran is what should come back.
+			again, err := lifecycle.Resolve(lifecycle.Options{
+				Override:         override,
+				ExeDir:           exeDir(),
+				DataRoot:         roots.Data,
+				Home:             roots.Home,
+				RequiredProtocol: coreProtocol,
+			})
+			if err != nil {
+				return nil, "", acp.Permanent(err)
+			}
+			c, err := acp.Spawn(again.Argv(spawn), lifecycle.ChildEnv(roots.Home, os.Environ()), spawnOpts...)
+			if err != nil {
+				wrapped := fmt.Errorf("could not start %s (%s): %w", again.Path, again.Source, err)
+				if errors.Is(err, fs.ErrNotExist) || errors.Is(err, fs.ErrPermission) {
+					return nil, "", acp.Permanent(wrapped)
+				}
+				return nil, "", wrapped
+			}
+			if _, err := c.Initialize(); err != nil {
+				_ = c.Close()
+				// A wedged core is usually transient and is exactly what the budget
+				// is for; an answered-but-wrong handshake will answer the same way
+				// on the sixth try.
+				if errors.Is(err, acp.ErrHandshakeTimeout) {
+					return nil, "", err
+				}
+				return nil, "", acp.Permanent(fmt.Errorf("ACP initialize failed: %w", err))
+			}
+			if _, err := c.LoadSession(sessionID, ""); err != nil {
+				_ = c.Close()
+				return nil, "", fmt.Errorf("session/load %s: %w", sessionID, err)
+			}
+			return c, again.VersionLine, nil
+		},
+		Log: func(line string) { fmt.Fprintln(os.Stderr, "muse-tui: core supervisor:", line) },
+	})
+	defer sup.Stop()
+	sup.Attach(client, opened.SessionID, resolved.VersionLine)
+
 	p := tea.NewProgram(ui.New(client, ui.Start{
 		SessionID: opened.SessionID,
 		Transport: transport,
@@ -202,6 +256,7 @@ func main() {
 		Theme:     os.Getenv("MUSE_TUI_THEME"),
 		Tier:      *tier,
 		DiagWhere: diagWhere,
+		Events:    sup.Events(),
 	}), tea.WithAltScreen())
 	if _, err := p.Run(); err != nil {
 		fatal(err)

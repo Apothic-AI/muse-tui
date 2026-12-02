@@ -318,7 +318,7 @@ type motionTickMsg struct{}
 func (m Model) motionFor() Motion {
 	// A running turn, an open approval, or a panel with a read in flight: these
 	// are the same wait seen from different places, so they share the one engine.
-	if !m.busy() && !m.surfacesLoading() {
+	if !m.waiting() {
 		return m.motion.Stop()
 	}
 	return m.motion.With(SignalPulse, SignalClock)

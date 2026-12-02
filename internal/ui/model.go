@@ -22,6 +22,7 @@ import (
 
 	"github.com/Apothic-AI/muse-tui/internal/acp"
 	"github.com/Apothic-AI/muse-tui/internal/chats"
+	"github.com/Apothic-AI/muse-tui/internal/supervisor"
 )
 
 // Model is the TUI state.
@@ -35,6 +36,21 @@ type Model struct {
 	// send is the Muse-extension seam. New points it at the ACP client; tests
 	// replace it to exercise command dispatch without a live core.
 	send sendFunc
+	// sendFromClient records that send is the client's own Extension, so a
+	// restart can rebind it without overwriting a test's seam.
+	sendFromClient bool
+
+	// core is the live client, read through one pointer so a restart changes it
+	// for every reader at once (the pumps, the diagnostics panel, the cards).
+	core *coreRef
+	// events is the supervision stream. It is nil for a launch nothing is
+	// supervising (tests, headless), where a dead core is reported as an error.
+	events <-chan supervisor.Event
+	// restart is the restart in flight; down is "the core is gone and a
+	// replacement is not here yet"; gaveUp is the end of the line.
+	restart *restart
+	down    bool
+	gaveUp  bool
 	// save records the current session id so the next launch resumes this
 	// chat. /new and Ctrl+N call it; nil means nothing is recorded.
 	save func(string) error
@@ -203,6 +219,11 @@ type Start struct {
 	// DiagWhere says where the core's stderr is kept on disk, or why it is not —
 	// one honest sentence the diagnostics views show.
 	DiagWhere string
+
+	// Events is the supervision stream for this launch's core. nil means this
+	// launch is not supervised: a dead core is then reported as an error and
+	// nothing restarts it.
+	Events <-chan supervisor.Event
 }
 
 // New builds a model around a connected ACP client.
@@ -231,9 +252,11 @@ func New(client *acp.Client, start Start) Model {
 	m := Model{
 		client: client, sessionID: start.SessionID, transport: start.Transport,
 		paired: start.Paired, museName: start.MuseName,
-		send:  client.Extension,
-		save:  start.Save,
-		input: ti, viewport: vp,
+		send: client.Extension,
+		save: start.Save,
+		core: &coreRef{c: client}, events: start.Events,
+		sendFromClient: client != nil,
+		input:          ti, viewport: vp,
 		// The motion engine takes the tier this launch resolved, not a second
 		// environment read: an explicit --tier must reach the animation too.
 		motion: NewMotion(tier, ReducedMotionFromEnv()),
@@ -254,8 +277,14 @@ func New(client *acp.Client, start Start) Model {
 		// The core's diagnostics live in the ACP client's bounded ring; the
 		// Settings panel reads them on demand rather than being handed a copy
 		// that would go stale.
+		// Read the live client through the ref, not the launch's pointer: after a
+		// restart the dead client's ring is not what the panel should quote.
 		m.surfaces.SetDiagnostics(func() ([]string, string) {
-			return client.StderrTail(6), client.StderrNote()
+			c := m.core.get()
+			if c == nil {
+				return nil, "no muse-core connected"
+			}
+			return c.StderrTail(6), c.StderrNote()
 		})
 		m.surfaces.SetDiagnosticsWhere(m.diagnosticsWhere)
 	}
@@ -332,7 +361,7 @@ func restoredLines(history []acp.Update, t Tokens, g Glyphs) []string {
 // animation timer: an idle app has nothing to animate, and the engine schedules
 // its first tick when a wait actually begins.
 func (m Model) Init() tea.Cmd {
-	cmds := []tea.Cmd{m.waitUpdate, m.waitRequest}
+	cmds := []tea.Cmd{m.waitUpdate, m.waitRequest, m.waitSupervision}
 	if m.surfaces != nil {
 		// Ask the core which of its surfaces this channel can read, so the
 		// panels state the core's answer instead of this build's memory of it.
@@ -441,6 +470,17 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if text == "" {
 				return m, nil
 			}
+			// A supervised core that is gone cannot take a message yet. The text
+			// stays in the box rather than vanishing into a request that fails at
+			// once; the restart line already says what is happening. A slash
+			// command is still a client-side read or session control, so it goes
+			// through and fails on its own terms if it needs the core.
+			if (m.down || m.gaveUp) && !strings.HasPrefix(text, "/") {
+				m.messages = append(m.messages, m.dim(
+					"muse-core is not connected - your message is still in the box, nothing was sent"))
+				m.render()
+				return m, nil
+			}
 			m.input.SetValue("")
 			// A message typed while the agent works is queued, not dropped and
 			// not sent as a second turn: one ACP prompt is in flight at a time.
@@ -505,7 +545,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case turnTickMsg:
 		// The ticker serves the conversation and the panels: an idle conversation
 		// with a reading panel is still waiting, and must keep its clock moving.
-		if !m.busy() && !m.surfacesLoading() {
+		if !m.waiting() {
 			m.motion = m.motion.Stop()
 			return m, nil
 		}
@@ -637,7 +677,31 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.messages = append(m.messages, m.dim(msg.text))
 		m.render()
 		return m, nil
+	case supervisionMsg:
+		return m.applySupervision(msg.ev)
+	case supervisionEndedMsg:
+		// Nothing is watching this core any more, so nothing is going to
+		// restart it. Saying so is the difference between an app that is
+		// waiting and an app that is stuck.
+		m.events = nil
+		if m.down && !m.gaveUp {
+			m.gaveUp = true
+			m.restart = nil
+			m.err = "muse-core stopped and nothing is restarting it"
+			m.messages = append(m.messages, m.dim(
+				"supervision ended - no further attempt to start muse-core will be made"))
+			m.motion = m.motion.Settled()
+			m.render()
+		}
+		return m, nil
 	case errMsg:
+		// A supervised launch reports an exit through the supervision sentence,
+		// which carries the exit status and the core's last words. Painting the
+		// in-flight call's error as well would describe one exit twice.
+		if m.events != nil && coreExitError(msg.err) {
+			m.working = false
+			return m, nil
+		}
 		m.err = msg.err.Error()
 		// The transcript keeps it: a status line is one row and clips, while a
 		// wrapped cause sentence in the scrollback is what makes a failure

@@ -18,6 +18,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"os"
 	"os/exec"
 	"sync"
 	"sync/atomic"
@@ -125,6 +126,18 @@ const requestBuffer = 4
 // from hanging forever when nothing is reading.
 const DefaultPermissionTimeout = 120 * time.Second
 
+// exitDrain bounds how long the reaper waits for the stdout and stderr readers
+// to drain after the child is reaped. It is a courtesy to the last buffered
+// lines, never a reason to keep a dead core on the books.
+const exitDrain = 250 * time.Millisecond
+
+// ReapStatusWait bounds how long a client whose channel has ended waits for the
+// reaper's exit status. It covers both drains (stdout is already done when the
+// EOF is what ended the channel; a grandchild holding stderr open is the other),
+// and it is short enough that a status that never arrives is reported as absent
+// rather than as a hang.
+const ReapStatusWait = 2 * exitDrain
+
 // updateQueue delivers session updates to the consumer without silent loss.
 //
 // A push blocks until the consumer takes the update or the client closes, so a
@@ -195,6 +208,15 @@ type Client struct {
 	readDone chan struct{}
 	readOnce sync.Once
 
+	// stderrDone closes when the stderr pump has drained the pipe, so the reaper
+	// can retire the client after the child's last words are readable.
+	stderrDone chan struct{}
+
+	// exited closes once the child is gone (stdout EOF or the reaper's wait
+	// result), so Call fails fast instead of blocking on a writer that left.
+	exited   chan struct{}
+	exitOnce sync.Once
+
 	// requests carries agent-to-client requests the UI must answer.
 	requests chan Request
 
@@ -212,6 +234,11 @@ type Client struct {
 
 	permissionTimeout time.Duration
 	unsupported       atomic.Uint64
+
+	// closeOnce makes Close idempotent: the app defers it and the supervisor
+	// calls it for the same client, and the second close(done) would panic.
+	closeOnce sync.Once
+	closeErr  error
 
 	// waited is closed by the goroutine that reaps the child; waitErr is what
 	// that wait returned. A nil waited means there is no child (tests drive the
@@ -296,32 +323,56 @@ func Spawn(argv []string, env []string, opts ...SpawnOption) (*Client, error) {
 	if len(env) > 0 {
 		cmd.Env = env
 	}
-	stdin, err := cmd.StdinPipe()
+	// os.Pipe, not cmd.Std{in,out,err}Pipe: Wait closes those pipes' parent ends
+	// the instant the child is reaped, which races the reader for the last lines
+	// in the buffer. Owning them keeps the exit diagnostics readable; the child's
+	// ends still close when it exits, so EOF is still delivered.
+	inR, stdin, err := os.Pipe()
 	if err != nil {
 		return nil, err
 	}
-	stdout, err := cmd.StdoutPipe()
+	stdout, outW, err := os.Pipe()
 	if err != nil {
 		return nil, err
 	}
 	// stderr is captured, never discarded and never merged into stdout: it is
 	// where the core says why a request failed.
-	stderrPipe, err := cmd.StderrPipe()
+	stderrPipe, errW, err := os.Pipe()
 	if err != nil {
 		return nil, err
 	}
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = inR, outW, errW
 	if err := cmd.Start(); err != nil {
 		return nil, fmt.Errorf("starting ACP agent %v: %w", argv, err)
 	}
+	// The child holds its own copies of these three now.
+	_ = inR.Close()
+	_ = outW.Close()
+	_ = errW.Close()
 	c := newClient(stdout, stdin)
 	c.cmd = cmd
 	c.diagSink.w = cfg.diagnostics
 	c.waited = make(chan struct{})
+	c.stderrDone = make(chan struct{})
+	// The reaper runs from spawn, not from Close: an unclosed client must not
+	// leave a zombie, and Wait is the only place the exit status exists.
 	go func() {
 		err := cmd.Wait()
 		c.waitMu.Lock()
 		c.waitErr = err
 		c.waitMu.Unlock()
+		// Record the status before retiring the client (ExitError reads it), but
+		// retire it only after both readers drained: cleanup closes Exited, and a
+		// Call that sees Exited must not race past a reply already in the buffer.
+		drain := func(done <-chan struct{}) {
+			select {
+			case <-done:
+			case <-time.After(exitDrain):
+			}
+		}
+		drain(c.readDone)
+		drain(c.stderrDone)
+		c.cleanup()
 		close(c.waited)
 	}()
 	go func() {
@@ -329,6 +380,8 @@ func Spawn(argv []string, env []string, opts ...SpawnOption) (*Client, error) {
 		// always drained, so a chatty core can never block on a full stderr pipe,
 		// and a failing log cannot stop the copy (safeWriter never errors).
 		_, _ = io.Copy(io.MultiWriter(c.stderr, c.diagSink), stderrPipe)
+		_ = stderrPipe.Close()
+		close(c.stderrDone)
 	}()
 	return c, nil
 }
@@ -346,6 +399,8 @@ func newClient(r io.Reader, w io.WriteCloser) *Client {
 		stderr:            newStderrRing(DefaultStderrBytes),
 		diagSink:          &safeWriter{},
 		readDone:          make(chan struct{}),
+		stderrDone:        doneChan(),
+		exited:            make(chan struct{}),
 		pending:           make(map[int]chan rpcMessage),
 		answered:          make(map[int]bool),
 		permissionTimeout: DefaultPermissionTimeout,
@@ -369,6 +424,61 @@ func (c *Client) markReadDone() {
 	})
 }
 
+// cleanup retires the client exactly once: the update channel ends and Exited is
+// closed. Both detection sources call it (readLoop's EOF and the reaper), so an
+// orderly exit with no pipe and a closed pipe with no exit are each still seen.
+func (c *Client) cleanup() {
+	c.exitOnce.Do(func() {
+		c.markReadDone()
+		close(c.exited)
+	})
+}
+
+// Exited is closed when the child is gone (or its stdout reached EOF). A consumer
+// selects on it to learn the core stopped instead of reading a dead channel.
+func (c *Client) Exited() <-chan struct{} { return c.exited }
+
+// Pid is the child's process id, or 0 for a client with no child (tests). It is
+// for a log line and for proving in a test that the child was reaped.
+func (c *Client) Pid() int {
+	if c == nil || c.cmd == nil || c.cmd.Process == nil {
+		return 0
+	}
+	return c.cmd.Process.Pid
+}
+
+// WaitErr reports the child's wait result once it has been reaped: nil for an
+// orderly exit, an *exec.ExitError for a non-zero exit, a signal for a killed child.
+// ok is false while the child is still running.
+//
+// A client whose protocol channel has already ended waits briefly for the
+// reaper. Stdout EOF and cmd.Wait returning are two events, and the EOF usually
+// wins: without this wait a caller that just saw Exited would be told the
+// status does not exist yet, and the crash sentence would say "stopped
+// answering" where the core actually said "exit status 3". The wait is bounded
+// and only applies after the end, so a running child is still reported as
+// running.
+func (c *Client) WaitErr() (err error, ok bool) {
+	if c.waited == nil {
+		return nil, false
+	}
+	select {
+	case <-c.waited:
+		c.waitMu.Lock()
+		defer c.waitMu.Unlock()
+		return c.waitErr, true
+	default:
+	}
+	// Not reaped yet: only a client whose channel has ended is worth waiting
+	// for, and only for the bounded reap window.
+	select {
+	case <-c.exited:
+		return c.reaped(ReapStatusWait)
+	default:
+		return nil, false
+	}
+}
+
 // Requests returns the channel agent-to-client requests arrive on. Every
 // request must be answered; an unanswered permission request is a hung turn.
 func (c *Client) Requests() <-chan Request { return c.requests }
@@ -387,8 +497,14 @@ func (c *Client) UnsupportedRequests() uint64 { return c.unsupported.Load() }
 // requests. Zero disables it; the UI still answers on its own timer.
 func (c *Client) SetPermissionTimeout(d time.Duration) { c.permissionTimeout = d }
 
-// Close kills the agent process.
+// Close kills the agent process. It is idempotent: whoever gets there first
+// retires the client, and every later call gets the same wait result.
 func (c *Client) Close() error {
+	c.closeOnce.Do(func() { c.closeErr = c.close() })
+	return c.closeErr
+}
+
+func (c *Client) close() error {
 	close(c.done)
 	if c.stdin != nil {
 		_ = c.stdin.Close()
@@ -409,7 +525,7 @@ func (c *Client) Close() error {
 }
 
 func (c *Client) readLoop(r *bufio.Reader) {
-	defer c.markReadDone()
+	defer c.cleanup()
 	for {
 		line, err := r.ReadBytes('\n')
 		if err != nil {
@@ -779,8 +895,8 @@ func (c *Client) Call(method string, params any) (json.RawMessage, error) {
 			return nil, c.withStderr(msg.Error)
 		}
 		return msg.Result, nil
-	case <-c.readDone:
-		// The agent's stdout closed. A response that arrived just before the EOF
+	case <-c.exited:
+		// The child is gone. A response that arrived just before the EOF
 		// is still the answer: take it if it is there, and only then report the
 		// channel as gone with the child's own last words.
 		select {
@@ -806,8 +922,12 @@ func (c *Client) Notify(method string, params any) error {
 
 // Initialize negotiates protocol version 1 and returns the agent's
 // capabilities (including the _meta Muse extension advertisement).
+//
+// It is bounded by HandshakeTimeout: a core that accepts the pipe and then does
+// not answer would otherwise leave the app connected to nothing, with no exit to
+// report and no stderr to quote (handshake.go).
 func (c *Client) Initialize() (map[string]any, error) {
-	raw, err := c.Call("initialize", map[string]any{
+	raw, err := c.timedCall(HandshakeTimeout, "initialize", map[string]any{
 		"protocolVersion": 1,
 		"clientCapabilities": map[string]any{
 			"fs": map[string]any{"readTextFile": false, "writeTextFile": false},

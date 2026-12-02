@@ -186,7 +186,12 @@ func (w Wait) head() []segment {
 	case WaitReconnecting:
 		// The attempt cap is lifecycle's policy, not this file's: the caller
 		// supplies the total it works against, and a caller that does not know
-		// one says only which attempt this is.
+		// one says only which attempt this is. Before the first attempt is
+		// announced there is no number to print, and inventing "(0/5)" would
+		// read as a restart that had already failed.
+		if w.Attempt <= 0 {
+			return []segment{{"muse-core stopped", RoleInk}}
+		}
 		if w.Total > 0 {
 			return []segment{
 				{"muse-core stopped", RoleInk},

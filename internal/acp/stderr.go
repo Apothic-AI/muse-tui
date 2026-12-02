@@ -242,11 +242,11 @@ func (c *Client) withStderr(err error) error {
 // closes. The child's exit status and its last stderr line are the whole point:
 // "ACP error -32603" and "the core died" are not the same report.
 func (c *Client) ExitError() error {
-	waitErr, reaped := c.reaped(200 * time.Millisecond)
+	waitErr, reaped := c.reaped(ReapStatusWait)
 
-	err := fmt.Errorf("muse-core stopped answering on stdout")
+	err := exitedf("muse-core stopped answering on stdout")
 	if reaped && waitErr != nil {
-		err = fmt.Errorf("muse-core exited (%v)", waitErr)
+		err = exitedf(fmt.Sprintf("muse-core exited (%v)", waitErr))
 	}
 	return c.withStderr(err)
 }

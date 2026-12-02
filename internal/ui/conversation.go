@@ -91,6 +91,22 @@ func (m Model) waitNow() Wait {
 		w.Kind = WaitNeedsYou
 		w.Detail = "question: " + m.question.prompt
 		w.ActionOverride = "answer in the composer"
+	case m.restarting():
+		// The restart is a state with an action, not an amount of work: the
+		// attempt count is how many failures were used up, and a bar toward
+		// "almost done" would be optimism drawn at the worst moment.
+		w.Kind = WaitReconnecting
+		w.Attempt = m.restart.attempt
+		w.Total = m.restart.max
+		if rem := m.restart.deadline.Sub(now); rem > 0 {
+			w.HaveRemaining = true
+			w.Remaining = rem
+		}
+	case m.down && !m.gaveUp:
+		// The core is gone and the next event has not said which attempt is
+		// running yet. Saying "ready" here would be a dead app drawing itself
+		// as idle.
+		w.Kind = WaitReconnecting
 	case m.working && m.pending != "":
 		w.Kind = WaitStreaming
 		w.Count = len(m.pending)
