@@ -11,6 +11,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 )
 
@@ -18,6 +19,12 @@ import (
 // sentinel and not an error: the runner records the step as skipped, which
 // counts as finished for resumption, and no sentence is shown.
 var ErrSkipped = errors.New("provision: skipped")
+
+// ErrNeedsToken is how P3 says it cannot run yet: the SDK token only exists
+// after the person hands it over at S3, which happens after launch. The runner
+// records the step as BLOCKED and stops - it never marks it done, and a later
+// run resumes at exactly this step (swarm-8jdb).
+var ErrNeedsToken = errors.New("provision: waiting for the SDK token")
 
 // Report is how a step says it is moving. total <= 0 means no denominator
 // exists (the installer reports nothing), and the runner keeps the heartbeat.
@@ -39,6 +46,11 @@ type Result struct {
 	Err error
 	// Complete is true when every step is done or skipped.
 	Complete bool
+	// Blocked is true when the run stopped at a step that is waiting on the
+	// person, and BlockedWhat says what it is waiting for. A blocked run is not
+	// a failure: nothing is wrong, something is simply not there yet.
+	Blocked     bool
+	BlockedWhat string
 }
 
 // Runner runs Steps against a journal in StateRoot.
@@ -108,10 +120,28 @@ func (r Runner) Run(ctx context.Context) (Result, error) {
 		r.emit(Progress{Step: step, Done: doneCount(journal), Total: Total(), Detail: StepName(step)})
 
 		err = r.runOne(ctx, step, work)
+		if errors.Is(err, ErrNeedsToken) {
+			// A named stop, recorded so the next launch resumes here. Never
+			// Done, never Skipped, never a failure.
+			journal.Block(step, r.now(), "waiting for the SDK token")
+			if saveErr := Save(r.StateRoot, journal); saveErr != nil {
+				return Result{Journal: journal, Step: step, Blocked: true,
+					BlockedWhat: "the SDK token"}, saveErr
+			}
+			return Result{Journal: journal, Step: step, Blocked: true,
+				BlockedWhat: "the SDK token"}, nil
+		}
 		if errors.Is(err, ErrSkipped) {
 			// Nothing to do here: recorded as finished, never as a failure, and
 			// never shown to anyone as an error.
-			journal.Skip(step, r.now(), StepName(step)+" does not apply here")
+			// The step's own words survive: "already active and enabled" is
+			// evidence, and it is what makes an idempotent run checkable after
+			// the fact rather than a flag this app remembers alone.
+			detail := strings.TrimSpace(strings.TrimPrefix(err.Error(), ErrSkipped.Error()+":"))
+			if detail == "" {
+				detail = StepName(step) + " does not apply here"
+			}
+			journal.Skip(step, r.now(), detail)
 			if saveErr := Save(r.StateRoot, journal); saveErr != nil {
 				return Result{Journal: journal, Step: step}, saveErr
 			}

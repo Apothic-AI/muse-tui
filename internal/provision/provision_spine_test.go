@@ -1481,6 +1481,7 @@ func TestP3WithAnUnpinnedInstallerAbortsBeforeTheChildExists(t *testing.T) {
 	recorder := &recordingExec{}
 	env.InstallerExec = recorder
 	env.PkexecProbe = func() bool { return true }
+	env.Token = NewSecret(token())
 
 	var out strings.Builder
 	launch := Provision(context.Background(), env, NoInstaller{},
@@ -1506,6 +1507,7 @@ func TestP3RefusalIsOneAttemptAndAResumableSentence(t *testing.T) {
 	recorder := &recordingExec{code: ExitNotAuthorized}
 	env.InstallerExec = recorder
 	env.PkexecProbe = func() bool { return true }
+	env.Token = NewSecret(token())
 
 	var out strings.Builder
 	launch := Provision(context.Background(), env, NoInstaller{},
@@ -1542,6 +1544,7 @@ func TestP3WithNoPrivilegeDialogIsASentenceNotASpawn(t *testing.T) {
 	recorder := &recordingExec{}
 	env.InstallerExec = recorder
 	env.PkexecProbe = func() bool { return false } // a machine with no agent
+	env.Token = NewSecret(token())
 
 	var out strings.Builder
 	launch := Provision(context.Background(), env, NoInstaller{},
@@ -1555,5 +1558,209 @@ func TestP3WithNoPrivilegeDialogIsASentenceNotASpawn(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), "administrator permission") {
 		t.Fatalf("the sentence does not name what is needed:\n%s", out.String())
+	}
+}
+
+// -- swarm-8jdb: P3 cannot be a launch step --------------------------------
+
+func realEnvWithInstaller(t *testing.T) (Environment, *recordingExec) {
+	t.Helper()
+	env := launchEnv(t, false) // NOT mock: a live P3
+	env.ExeDir = filepath.Join(t.TempDir(), "app")
+	pinnedInstaller(t, env.ExeDir, "#!/bin/sh\nexit 0\n")
+	recorder := &recordingExec{}
+	env.InstallerExec = recorder
+	env.PkexecProbe = func() bool { return true }
+	return env, recorder
+}
+
+func TestP3WithoutATokenStopsWithANamedStateAndSpawnsNothing(t *testing.T) {
+	// AC1 and AC2: the journal STOPS at P3 with a named state, and the launch
+	// says so. It must not record P3 as done, and it must not record it as
+	// skipped either - a skipped P3 is a machine reported as provisioned with no
+	// SDK service, which is the false success .59 exists to prevent.
+	env, recorder := realEnvWithInstaller(t)
+
+	var out strings.Builder
+	launch := Provision(context.Background(), env, NoInstaller{},
+		func() error { return nil }, &out)
+
+	if launch.Fatal {
+		t.Fatalf("a machine waiting for its token was treated as a failure:\n%s", out.String())
+	}
+	if !launch.Blocked {
+		t.Fatal("the launch did not report that it is waiting for the token")
+	}
+	if len(recorder.argv) != 0 {
+		t.Fatalf("P3 spawned something without a token: %v", recorder.argv)
+	}
+	journal, err := Load(env.StateRoot)
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	if got := journal.Status(SDKService); got != Blocked {
+		t.Fatalf("P3 = %q, want blocked", got)
+	}
+	if next, more := journal.Next(); !more || next != SDKService {
+		t.Fatalf("resume point = %q, %v; want P3", next, more)
+	}
+	if journal.Complete {
+		t.Fatal("a run blocked at P3 reported itself complete")
+	}
+	// The named state is in the record and on the screen.
+	record, ok, err := journal.record(SDKService)
+	if err != nil || !ok {
+		t.Fatalf("no P3 record: %v %v", ok, err)
+	}
+	if !strings.Contains(record.Detail, "SDK token") {
+		t.Fatalf("the record does not name what it waits for: %q", record.Detail)
+	}
+	if !strings.Contains(out.String(), "waiting for your Muse SDK token") {
+		t.Fatalf("the launch did not say it is waiting for the token:\n%s", out.String())
+	}
+}
+
+func TestAResumeAfterS3HandsTheTokenRunsP3AndTheJournalProvesIt(t *testing.T) {
+	// AC1's second half: resume from the blocked state once S3 hands the token
+	// over, and the RECORD proves P3 ran after the first run, not as a flag.
+	env, recorder := realEnvWithInstaller(t)
+	// A clock the test moves, so "P3 finished after the blocked record" is a
+	// strict fact and not two timestamps inside the same second.
+	now := time.Date(2026, 12, 2, 10, 0, 0, 0, time.UTC)
+	env.Now = func() time.Time { return now }
+
+	first := Provision(context.Background(), env, NoInstaller{},
+		func() error { return nil }, io.Discard)
+	if !first.Blocked {
+		t.Fatalf("the first run was not blocked: %+v", first.Result)
+	}
+	before, err := Load(env.StateRoot)
+	if err != nil {
+		t.Fatalf("load after first run: %v", err)
+	}
+	p3Before, _, _ := before.record(SDKService)
+
+	// S3 happens here: the person pastes the token, then provisioning resumes
+	// two minutes later.
+	env.Token = NewSecret(token())
+	now = now.Add(2 * time.Minute)
+	second := Provision(context.Background(), env, NoInstaller{},
+		func() error { return nil }, io.Discard)
+	if second.Fatal {
+		t.Fatalf("the resumed run failed: %+v", second.Result.Failure)
+	}
+	if second.Blocked {
+		t.Fatal("the resumed run is still blocked after the token was handed over")
+	}
+	if len(recorder.argv) != 1 {
+		t.Fatalf("the installer ran %d times after the handover, want 1", len(recorder.argv))
+	}
+	argv, childEnv := recorder.last()
+	for _, arg := range argv {
+		if strings.Contains(arg, token()) {
+			t.Fatalf("the token is in argv: %v", argv)
+		}
+	}
+	if childEnv["MUSEGADGET_SDK_TOKEN"] != token() {
+		t.Fatal("the token did not reach the child's environment")
+	}
+
+	after, err := Load(env.StateRoot)
+	if err != nil {
+		t.Fatalf("load after resumed run: %v", err)
+	}
+	if got := after.Status(SDKService); got != Done {
+		t.Fatalf("P3 after the handover = %q, want done", got)
+	}
+	p3After, _, _ := after.record(SDKService)
+	// The proof of resumption is the STATE MOVING and a later completion, not a
+	// rewritten start: the blocked record keeps the start time of the first
+	// attempt (that is the point of keeping it), and what changes is that the
+	// step then finishes.
+	if p3Before.Status != Blocked {
+		t.Fatalf("the first run recorded P3 as %q, want blocked", p3Before.Status)
+	}
+	if p3Before.FinishedAt == "" {
+		t.Fatal("the blocked record carried no timestamp, so resumption would not be provable")
+	}
+	if p3After.FinishedAt == "" || p3After.FinishedAt <= p3Before.FinishedAt {
+		t.Fatalf("P3 finished at %q, not after the blocked record at %q",
+			p3After.FinishedAt, p3Before.FinishedAt)
+	}
+	// And P2 was not repeated.
+	if got := after.Status(CoreArtifact); got != Done {
+		t.Fatalf("P2 = %q after the resume, want done", got)
+	}
+	if !after.Complete {
+		t.Fatal("the journal is not complete after the resumed run finished")
+	}
+}
+
+func TestARefusedHandoffLeavesP3UnRunAndTheJournalHonest(t *testing.T) {
+	// AC3: a sink that cannot hand over must REFUSE. Here the token is present
+	// but is not a Muse SDK token, so the step refuses rather than reporting
+	// success, and P3 is neither done nor skipped.
+	env, recorder := realEnvWithInstaller(t)
+	env.Token = NewSecret("not-a-token")
+
+	var out strings.Builder
+	launch := Provision(context.Background(), env, NoInstaller{},
+		func() error { return nil }, &out)
+
+	if !launch.Fatal {
+		t.Fatal("a refused handoff was reported as success")
+	}
+	if len(recorder.argv) != 0 {
+		t.Fatalf("the installer ran with a bad token: %v", recorder.argv)
+	}
+	journal, err := Load(env.StateRoot)
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	if got := journal.Status(SDKService); got == Done || got == Skipped {
+		t.Fatalf("P3 = %q after a refused handoff; it must not look finished", got)
+	}
+	if next, _ := journal.Next(); next != SDKService {
+		t.Fatalf("resume point = %q, want P3", next)
+	}
+	if journal.Complete {
+		t.Fatal("a refused handoff produced a complete journal")
+	}
+}
+
+func TestP3IsIdempotentByEvidenceAndTheRecordSaysWhichEvidence(t *testing.T) {
+	// AC4: running P3 twice must be idempotent by EVIDENCE (unit active and
+	// enabled), not by a flag this app remembers. With the evidence present the
+	// installer does not run, and the journal records what decided it.
+	env, recorder := realEnvWithInstaller(t)
+	env.Token = NewSecret(token())
+	env.ServiceProbe = func() (bool, bool) { return true, true }
+
+	Provision(context.Background(), env, NoInstaller{}, func() error { return nil }, io.Discard)
+
+	if len(recorder.argv) != 0 {
+		t.Fatalf("P3 ran although the service was already active and enabled: %v", recorder.argv)
+	}
+	journal, err := Load(env.StateRoot)
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	if got := journal.Status(SDKService); got != Skipped {
+		t.Fatalf("P3 = %q, want skipped by evidence", got)
+	}
+	record, _, _ := journal.record(SDKService)
+	for _, want := range []string{"active", "enabled"} {
+		if !strings.Contains(record.Detail, want) {
+			t.Fatalf("the record does not name the evidence %q: %q", want, record.Detail)
+		}
+	}
+
+	// And with no evidence it really runs: the probe is what decides.
+	env2, recorder2 := realEnvWithInstaller(t)
+	env2.Token = NewSecret(token())
+	env2.ServiceProbe = func() (bool, bool) { return false, true }
+	Provision(context.Background(), env2, NoInstaller{}, func() error { return nil }, io.Discard)
+	if len(recorder2.argv) != 1 {
+		t.Fatalf("P3 ran %d times with a half-evidence probe, want 1", len(recorder2.argv))
 	}
 }

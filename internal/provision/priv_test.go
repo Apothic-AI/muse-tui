@@ -27,7 +27,10 @@ import (
 
 // token is a syntactically valid Muse SDK token, used only inside a test.
 func token() string {
-	return TokenPrefix + strings.Repeat("a1b2c3d4", 10) + "abcd"
+	// Exactly TokenLength characters: the sink validates the shape before it
+	// hands a credential to a privileged child, so a fixture that is 89
+	// characters long is a fixture the app rightly refuses.
+	return TokenPrefix + strings.Repeat("a1b2c3d4", 5) + "abc"
 }
 
 // recordingExec records what the child would have seen.

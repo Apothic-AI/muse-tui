@@ -64,6 +64,12 @@ type Environment struct {
 	// PkexecProbe overrides the "is there a privilege dialog here" question, so
 	// a test can describe a machine with no agent.
 	PkexecProbe func() bool
+	// ServiceProbe reports (active, enabled) for the SDK service, from the
+	// system's own state. Nil means "no evidence", so the step runs.
+	ServiceProbe func() (active, enabled bool)
+	// Now stamps the journal. Nil means the real clock; a test that wants to
+	// prove "this step ran later than that record" supplies one.
+	Now func() time.Time
 	// OfflineProbe overrides the bounded network probe, so a test can be
 	// offline in fact without a network namespace.
 	OfflineProbe func() bool
@@ -104,6 +110,10 @@ type Launch struct {
 	// Note is a statement of fact about which copy is running, e.g. that the
 	// bundled core is in use because the managed copy could not be created.
 	Note string
+	// Blocked is true when provisioning stopped at a step that needs the person
+	// (today: P3 needs the SDK token from S3). A blocked launch is not fatal.
+	Blocked     bool
+	BlockedWhat string
 	// Fatal is true when the launch must stop.
 	Fatal bool
 }
@@ -181,9 +191,13 @@ func Provision(ctx context.Context, env Environment, repair Repairer, resolve fu
 		resolveErr = resolve()
 		return resolveErr
 	}, &note)
-	journalResult, err := Runner{StateRoot: env.StateRoot, Steps: steps}.Run(ctx)
+	journalResult, err := Runner{StateRoot: env.StateRoot, Steps: steps, Now: env.Now}.Run(ctx)
 	launch.Result = journalResult
 	launch.Note = note
+	if journalResult.Blocked {
+		launch.Blocked = true
+		launch.BlockedWhat = journalResult.BlockedWhat
+	}
 	launch.Message = env.finish(&launch, err, resolveErr)
 	if out != nil && launch.Message != "" {
 		fmt.Fprintln(out, launch.Message)
@@ -409,6 +423,27 @@ func (e Environment) installService(ctx context.Context, report Report) error {
 		// system: this is the clause that keeps a mock run free of side effects.
 		return ErrSkipped
 	}
+	// The token gate comes first, because the token only exists after S3 and S3
+	// is inside the TUI - so at launch there is usually nothing to hand over
+	// yet. Reporting the step as skipped here is how a machine ends up looking
+	// provisioned with no SDK service; blocked is the honest state (swarm-8jdb).
+	if e.Token.IsZero() {
+		return ErrNeedsToken
+	}
+	// The sink refuses a token it cannot hand over, rather than passing anything
+	// through and reporting the install as done: a privileged step fed a
+	// malformed credential fails later, in a place nobody is watching.
+	if err := ValidToken(e.Token.Raw()); err != nil {
+		return fmt.Errorf("%w: the pasted value is not a Muse SDK token", ErrToken)
+	}
+	// Idempotence by EVIDENCE, not by a flag this app remembers: if the unit is
+	// active and enabled there is nothing to install, and the record says which
+	// evidence decided it.
+	if probe := e.ServiceProbe; probe != nil {
+		if active, enabled := probe(); active && enabled {
+			return fmt.Errorf("%w: the Muse service is already active and enabled", ErrSkipped)
+		}
+	}
 	installer, err := e.installer()
 	if err != nil {
 		return err
@@ -568,6 +603,11 @@ func (e Environment) render(launch Launch) string {
 	}
 	if launch.Note != "" {
 		lines = append(lines, "muse-tui: "+launch.Note)
+	}
+	if launch.Blocked {
+		// The named state, in words a person can act on, and where the action is.
+		lines = append(lines, "muse-tui: Setup is waiting for your Muse SDK token. "+
+			"The Muse SDK is not installed yet; paste the token in the wizard to finish this step.")
 	}
 	// Two findings can describe the same condition - the launch's own repair
 	// attempt and the filesystem diagnosis - so the same sentence is said once.

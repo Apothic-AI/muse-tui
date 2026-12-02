@@ -59,6 +59,13 @@ const (
 	Done    Status = "done"
 	Skipped Status = "skipped"
 	Failed  Status = "failed"
+	// Blocked is "stopped here until something outside this run happens". It is
+	// deliberately not Skipped: a skipped step has nothing to do, and a blocked
+	// one has something to do that it cannot do yet. Only the person at S3 can
+	// unblock P3, and a run that recorded it as skipped would report a machine
+	// as provisioned when the SDK service was never installed
+	// (swarm-8jdb).
+	Blocked Status = "blocked"
 )
 
 // Record is one step, as the journal holds it.
@@ -97,6 +104,15 @@ func (j Journal) index(step Step) int {
 	return -1
 }
 
+// record returns one step's record, for callers that need what was written
+// rather than only whether it finished.
+func (j Journal) record(step Step) (Record, bool, error) {
+	if i := j.index(step); i >= 0 {
+		return j.Records[i], true, nil
+	}
+	return Record{}, false, nil
+}
+
 // Status is how step stands, and Pending when the journal does not know it.
 func (j Journal) Status(step Step) Status {
 	if i := j.index(step); i >= 0 {
@@ -118,7 +134,7 @@ func (j *Journal) set(step Step, status Status, now time.Time, detail string) {
 	if rec.StartedAt == "" {
 		rec.StartedAt = stamp
 	}
-	if status == Done || status == Skipped || status == Failed {
+	if status == Done || status == Skipped || status == Failed || status == Blocked {
 		rec.FinishedAt = stamp
 	}
 }
@@ -136,6 +152,14 @@ func (j *Journal) Finish(step Step, now time.Time, detail string) {
 // Skip marks step skipped: it had nothing to do on this machine.
 func (j *Journal) Skip(step Step, now time.Time, detail string) {
 	j.set(step, Skipped, now, detail)
+}
+
+// Block marks step waiting on something outside this run.
+//
+// The detail says what, in words a person can act on ("waiting for the SDK
+// token"), because the next launch reads this record and decides from it.
+func (j *Journal) Block(step Step, now time.Time, detail string) {
+	j.set(step, Blocked, now, detail)
 }
 
 // Fail marks step failed, which leaves it as the step to resume at.
@@ -222,7 +246,7 @@ func decode(raw []byte) (Journal, error) {
 		}
 		seen[rec.Step] = true
 		switch rec.Status {
-		case Pending, Running, Done, Skipped, Failed:
+		case Pending, Running, Done, Skipped, Failed, Blocked:
 		default:
 			return NewJournal(), fmt.Errorf("%w: unknown status %q", ErrCorrupt, rec.Status)
 		}
