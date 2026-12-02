@@ -44,6 +44,10 @@ const (
 	PairStorageError       PairOutcome = "error_storage"
 	PairTrustStore         PairOutcome = "trust_store"
 	PairServiceUnreachable PairOutcome = "service_unreachable"
+	// PairWindowStillOpen: the person cancelled but the helper could not be
+	// stopped. It is deliberately NOT "nothing was paired" - an open window is a
+	// pairing surface, and claiming it closed is a claim the machine cannot keep.
+	PairWindowStillOpen PairOutcome = "WINDOW_STILL_OPEN"
 )
 
 // PairSentence is the one line each outcome is shown with.
@@ -69,6 +73,8 @@ func PairSentence(outcome PairOutcome) string {
 		return "Pairing refused to continue because this machine's CA certificates are not trusted."
 	case PairServiceUnreachable:
 		return "The Muse service isn't running, so pairing could not start."
+	case PairWindowStillOpen:
+		return "The pairing window could not be closed and is still open."
 	}
 	return "Pairing stopped unexpectedly. The details are in the app log."
 }
@@ -207,6 +213,11 @@ type windowRecord struct {
 	StartedAt string `json:"started_at"`
 	ExpiresAt string `json:"expires_at"`
 	Helper    bool   `json:"helper_running"`
+	// PID and StartTicks identify the helper we started, so a cancel can stop it
+	// and a crashed helper is not mistaken for a live window. Absent when the
+	// window was opened through the synchronous seam (a test, or a fallback).
+	PID        int    `json:"pid,omitempty"`
+	StartTicks string `json:"start_ticks,omitempty"`
 }
 
 // WindowState is the FACTS the screen draws from, never a rendering.
@@ -232,6 +243,12 @@ type PairWindow struct {
 	Prefix []string
 	// Exec starts the helper. Nil means the real one.
 	Exec Exec
+	// Launch starts the helper without waiting. Nil uses the real one; when it is
+	// nil AND Exec is set, the window falls back to the synchronous seam.
+	Launch Starter
+	// Terminate stops a recorded helper. Nil uses the real one; a test injects
+	// a failure to prove the honest sentence rather than the clean lie.
+	Terminate func(pid int, ticks string) error
 	// Now exists so a test can move the clock without sleeping.
 	Now func() time.Time
 	// Duration defaults to PairWindowDuration.
@@ -298,6 +315,10 @@ func (w PairWindow) State() WindowState {
 	if !record.Helper {
 		return WindowState{}
 	}
+	if record.PID > 0 && !helperAlive(record.PID, record.StartTicks) {
+		// The helper is gone: the window is over, whatever the record says.
+		return WindowState{}
+	}
 	opened, _ := time.Parse(time.RFC3339, record.StartedAt)
 	return WindowState{
 		Open:        true,
@@ -328,22 +349,96 @@ func (w PairWindow) Start(ctx context.Context) (WindowState, PairOutcome, error)
 
 	argv := append([]string{}, w.Prefix...)
 	argv = append(argv, PairingCommand()...)
+
+	// Preferred path: start it without waiting, so the pid is known and the
+	// window's liveness and a later cancel are both real.
+	if starter := w.starter(); starter != nil {
+		pid, ticks, err := starter.Start(ctx, argv, map[string]string{})
+		if err != nil {
+			w.close()
+			return WindowState{}, PairServiceUnreachable, fmt.Errorf("%w: the pairing window could not be opened", ErrService)
+		}
+		record.PID = pid
+		record.StartTicks = ticks
+		if err := w.save(record); err != nil {
+			return WindowState{}, "", err
+		}
+		return WindowState{Open: true, OpenedAt: w.mustParse(record.StartedAt),
+			ExpiresAt: w.mustParse(record.ExpiresAt), SecondsLeft: int(w.duration() / time.Second)}, "", nil
+	}
+
 	code, err := w.exec().Run(ctx, argv, map[string]string{})
 	if err != nil {
 		w.close()
 		return WindowState{}, PairServiceUnreachable, fmt.Errorf("%w: the pairing window could not be opened", ErrService)
 	}
 	outcome := ClassifyPairOutput("", "", code)
-	// The helper runs for the length of the window, so a helper that has
-	// returned has finished the window: success or failure, the record goes.
+	// Through the synchronous seam the helper runs for the length of the window,
+	// so a helper that has returned has finished it: success or failure, the
+	// record goes.
 	w.close()
 	return WindowState{}, outcome, nil
 }
 
-// Cancel stops the window and says nothing was paired.
-func (w PairWindow) Cancel() PairOutcome {
+// starter is the asynchronous launcher, when one is configured. An explicit
+// Launch wins; otherwise Exec is used only as the synchronous seam.
+func (w PairWindow) starter() Starter { return w.Launch }
+
+// mustParse is for values this package just wrote.
+func (w PairWindow) mustParse(stamp string) time.Time {
+	parsed, _ := time.Parse(time.RFC3339, stamp)
+	return parsed
+}
+
+// CancelResult is what cancelling actually achieved.
+type CancelResult struct {
+	Outcome PairOutcome
+	// State is the window that is still open when Outcome is PairWindowStillOpen.
+	State WindowState
+}
+
+// PairSentenceAt is the sentence for an outcome that names a time.
+//
+// Only the still-open case needs one now, and it needs the real deadline rather
+// than a vague promise: "it will close at 09:37" is checkable by the person
+// reading it.
+func PairSentenceAt(outcome PairOutcome, expires time.Time) string {
+	if outcome != PairWindowStillOpen {
+		return PairSentence(outcome)
+	}
+	if expires.IsZero() {
+		return PairSentence(PairWindowStillOpen)
+	}
+	return "The pairing window could not be closed and is still open. It closes by " +
+		expires.UTC().Format("15:04 UTC") + " on its own."
+}
+
+// Cancel stops the window, and says nothing was paired ONLY when that is true.
+//
+// Order matters: stop the helper first, then forget it. Closing the record first
+// would lose the pid and leave the advertisement running with nothing left to
+// identify it by - and the record is the only thing that makes a later cleanup
+// possible.
+func (w PairWindow) Cancel() CancelResult {
+	record, ok, err := w.Load()
+	if err != nil || !ok {
+		w.close()
+		return CancelResult{Outcome: PairWindowClosed}
+	}
+	if record.PID > 0 {
+		terminate := w.Terminate
+		if terminate == nil {
+			terminate = terminateHelper
+		}
+		if stopErr := terminate(record.PID, record.StartTicks); stopErr != nil {
+			// Keep the record: it is the truth, and it is what a later attempt
+			// needs to try again.
+			state := w.State()
+			return CancelResult{Outcome: PairWindowStillOpen, State: state}
+		}
+	}
 	w.close()
-	return PairWindowClosed
+	return CancelResult{Outcome: PairWindowClosed}
 }
 
 // close removes the record. It is not an error to close a window that is not

@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -128,9 +129,13 @@ func TestEveryPairOutcomeHasItsOwnSentence(t *testing.T) {
 			}
 		}
 	}
-	// The cancelled window says the one thing a person needs to hear.
+	// The cancelled window says the one thing a person needs to hear - and the
+	// one case where it must NOT say that has its own outcome.
 	if got := PairSentence(PairWindowClosed); !strings.Contains(got, "nothing was paired") {
 		t.Fatalf("the closed-window sentence does not say nothing happened: %q", got)
+	}
+	if got := PairSentence(PairWindowStillOpen); strings.Contains(got, "nothing was paired") {
+		t.Fatalf("the still-open sentence claims nothing was paired: %q", got)
 	}
 }
 
@@ -298,12 +303,12 @@ func TestAnExpiredWindowIsClosedWithoutTheScreenDoingArithmetic(t *testing.T) {
 func TestCancellingStopsTheWindowAndSaysNothingWasPaired(t *testing.T) {
 	window, now := windowAt(t)
 	openRecord(t, window, *now)
-	outcome := window.Cancel()
-	if outcome != PairWindowClosed {
-		t.Fatalf("cancel outcome = %q", outcome)
+	result := window.Cancel()
+	if result.Outcome != PairWindowClosed {
+		t.Fatalf("cancel outcome = %q", result.Outcome)
 	}
-	if !strings.Contains(PairSentence(outcome), "nothing was paired") {
-		t.Fatalf("cancel sentence = %q", PairSentence(outcome))
+	if !strings.Contains(PairSentence(result.Outcome), "nothing was paired") {
+		t.Fatalf("cancel sentence = %q", PairSentence(result.Outcome))
 	}
 	if state := window.State(); state.Open {
 		t.Fatal("the window is still open after cancel")
@@ -312,8 +317,8 @@ func TestCancellingStopsTheWindowAndSaysNothingWasPaired(t *testing.T) {
 		t.Fatal("the window record survived a cancel")
 	}
 	// Cancelling twice is not an error.
-	if again := window.Cancel(); again != PairWindowClosed {
-		t.Fatalf("second cancel = %q", again)
+	if again := window.Cancel(); again.Outcome != PairWindowClosed {
+		t.Fatalf("second cancel = %q", again.Outcome)
 	}
 }
 
@@ -403,5 +408,314 @@ func TestRunPairingStartFailureIsItsOwnSentence(t *testing.T) {
 	}
 	if class, ok := Classify(err); !ok || class != ServiceWontStart {
 		t.Fatalf("classified %v, %v; want the service class", class, ok)
+	}
+}
+
+// -- the pid-aware window: cancel really stops the helper ------------------
+
+// fakeStarter records what was launched and hands back a chosen identity.
+type fakeStarter struct {
+	mu    sync.Mutex
+	argv  [][]string
+	pid   int
+	ticks string
+	err   error
+}
+
+func (f *fakeStarter) Start(ctx context.Context, argv []string, env map[string]string) (int, string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.argv = append(f.argv, append([]string(nil), argv...))
+	if f.err != nil {
+		return 0, "", f.err
+	}
+	return f.pid, f.ticks, nil
+}
+
+func TestALaunchedHelperIsRecordedWithItsIdentity(t *testing.T) {
+	window, now := windowAt(t)
+	starter := &fakeStarter{pid: 4242, ticks: "123456"}
+	window.Launch = starter
+	window.Exec = nil
+
+	state, outcome, err := window.Start(context.Background())
+	if err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	if outcome != "" || !state.Open {
+		t.Fatalf("outcome %q state %+v", outcome, state)
+	}
+	if len(starter.argv) != 1 {
+		t.Fatalf("helper started %d times, want 1", len(starter.argv))
+	}
+	record, ok, err := window.Load()
+	if err != nil || !ok {
+		t.Fatalf("load: %v %v", err, ok)
+	}
+	if record.PID != 4242 || record.StartTicks != "123456" {
+		t.Fatalf("record identity = %d/%q, want 4242/123456", record.PID, record.StartTicks)
+	}
+	_ = now
+}
+
+func TestCancelStopsALiveHelperAndForgetsIt(t *testing.T) {
+	// The real thing: a real child, started through the real starter, stopped by
+	// Cancel because the identity matches. Not a fake - the claim is that a
+	// process actually goes away.
+	dir := t.TempDir()
+	window := PairWindow{
+		StateRoot: dir,
+		Now:       time.Now,
+		Launch:    stubStarter{Prefix: []string{"/bin/sh", "-c", "sleep 30"}},
+	}
+	state, _, err := window.Start(context.Background())
+	if err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	if !state.Open {
+		t.Fatalf("a launched window is not open: %+v", state)
+	}
+	record, ok, err := window.Load()
+	if err != nil || !ok || record.PID <= 0 {
+		t.Fatalf("no pid recorded: %+v %v %v", record, ok, err)
+	}
+	pid := record.PID
+	if !helperAlive(pid, record.StartTicks) {
+		t.Fatalf("pid %d is not alive after starting it", pid)
+	}
+
+	if result := window.Cancel(); result.Outcome != PairWindowClosed {
+		t.Fatalf("cancel = %q", result.Outcome)
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if !helperAlive(pid, record.StartTicks) {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("the helper (pid %d) is still running after cancel", pid)
+}
+
+// stubStarter starts a real child with a chosen argv, so a test can use a sleep
+// whose pid it can observe without depending on pkexec or pairing.
+type stubStarter struct{ Prefix []string }
+
+func (s stubStarter) Start(ctx context.Context, argv []string, env map[string]string) (int, string, error) {
+	return OSStarter{}.Start(ctx, s.Prefix, env)
+}
+
+func TestAHelperThatDiedIsNotALiveWindowAndKeepsNoStaleRecord(t *testing.T) {
+	// The failure the pid closes: a helper that exits immediately must not look
+	// like an open window for the next ten minutes.
+	window := PairWindow{
+		StateRoot: t.TempDir(),
+		Now:       time.Now,
+		Launch:    stubStarter{Prefix: []string{"/bin/sh", "-c", "exit 0"}},
+	}
+	if _, _, err := window.Start(context.Background()); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	time.Sleep(150 * time.Millisecond) // let the child exit and be reaped
+	if state := window.State(); state.Open {
+		t.Fatalf("a helper that has exited reported an open window: %+v", state)
+	}
+}
+
+func TestStartTicksReadsField22AfterTheCommandName(t *testing.T) {
+	// A process name containing spaces and parentheses must not shift the fields.
+	stat := "1234 (a b) (c) S 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 999999 20 21"
+	if got := startTicksFromStat(stat); got != "999999" {
+		t.Fatalf("field 22 = %q, want 999999", got)
+	}
+	if got := startTicksFromStat("garbage"); got != "" {
+		t.Fatalf("garbage stat gave %q", got)
+	}
+}
+
+func TestAPidWithADifferentStartTimeIsNotOurHelper(t *testing.T) {
+	// The reason identity is pid AND start time: a pid is reused, and a cancel
+	// that signalled a reused pid would stop somebody else's process. This uses
+	// a pid that certainly exists - this test's own - and shows that the right
+	// start time matches while a wrong one does not.
+	pid := os.Getpid()
+	real := procStartTicks(pid)
+	if real == "" {
+		t.Skip("no /proc start time on this machine")
+	}
+	if !helperAlive(pid, real) {
+		t.Fatal("this process is not recognised as itself")
+	}
+	if helperAlive(pid, "1") {
+		t.Fatal("a pid with a different start time was accepted as our helper")
+	}
+}
+
+// -- cancel: identity, escalation, and the honest failure ------------------
+
+func launchedWindow(t *testing.T, body string) PairWindow {
+	t.Helper()
+	// A FILE, not `sh -c`: dash optimises a `-c` command list into an exec, which
+	// throws the trap away, so a trap written inline silently does not trap. A
+	// script file keeps the shell alive as the process we signal, which is what
+	// makes the escalation observable instead of assumed.
+	path := filepath.Join(t.TempDir(), "helper.sh")
+	if err := os.WriteFile(path, []byte(body), 0o700); err != nil {
+		t.Fatalf("write helper: %v", err)
+	}
+	return PairWindow{
+		StateRoot: t.TempDir(),
+		Now:       time.Now,
+		Launch:    stubStarter{Prefix: []string{"/bin/sh", path}},
+	}
+}
+
+// waitGone polls for a process to disappear, so a test observes rather than
+// assumes.
+func waitGone(pid int, ticks string, within time.Duration) bool {
+	deadline := time.Now().Add(within)
+	for time.Now().Before(deadline) {
+		if !helperAlive(pid, ticks) {
+			return true
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	return !helperAlive(pid, ticks)
+}
+
+func TestCancelEscalatesToKillForAHelperThatTrapsTerm(t *testing.T) {
+	// Escalation observed, not assumed: the helper ignores SIGTERM, so only the
+	// KILL half of bound-then-escalate can end it.
+	// A LOOP, not a single sleep: when TERM kills the group's sleep, a script
+	// whose last command that was simply falls off the end and exits, which is
+	// not escalation and not a trap. The loop keeps the shell alive until the
+	// KILL half runs.
+	window := launchedWindow(t, "#!/bin/sh\ntrap '' TERM\nwhile :; do sleep 300; done\n")
+	if _, _, err := window.Start(context.Background()); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	record, ok, err := window.Load()
+	if err != nil || !ok || record.PID <= 0 {
+		t.Fatalf("no pid recorded: %+v %v %v", record, ok, err)
+	}
+	pid, ticks := record.PID, record.StartTicks
+
+	// Let the helper reach its advertising state before cancelling. In reality a
+	// person cancels a window that is up; cancelling in the microseconds after
+	// exec would test a process that has not installed its trap yet, which is
+	// not the case the escalation exists for.
+	time.Sleep(250 * time.Millisecond)
+
+	cancelStart := time.Now()
+	result := window.Cancel()
+	t.Logf("cancel took %v, outcome %q", time.Since(cancelStart).Round(time.Millisecond), result.Outcome)
+	if result.Outcome != PairWindowClosed {
+		t.Fatalf("cancel = %q, want closed (the helper must die inside the bound)", result.Outcome)
+	}
+	if !waitGone(pid, ticks, 3*time.Second) {
+		t.Fatalf("a TERM-trapping helper (pid %d) survived the escalation", pid)
+	}
+	// And its process GROUP is gone: killing the parent alone would leave the
+	// sleep it started running with the advertisement up.
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if !groupAlive(pid) {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("the helper's process group %d survived the escalation", pid)
+}
+
+func TestCancelDoesNotSignalAReusedPid(t *testing.T) {
+	// The .39 rule, applied here: identity is pid AND start time. This starts a
+	// REAL child, records its pid with a start time that is not its own, and
+	// cancels. If the identity check were dropped the cancel would signal a
+	// process it did not start; the assertion is that the child is untouched.
+	pid, ticks, err := OSStarter{}.Start(context.Background(),
+		[]string{"/bin/sh", "-c", "sleep 300"}, nil)
+	if err != nil {
+		t.Fatalf("start the bystander: %v", err)
+	}
+	t.Cleanup(func() { _ = terminateHelper(pid, ticks) })
+
+	window := PairWindow{StateRoot: t.TempDir(), Now: time.Now}
+	now := time.Now()
+	if err := window.save(windowRecord{
+		StartedAt:  now.UTC().Format(time.RFC3339),
+		ExpiresAt:  now.Add(PairWindowDuration).UTC().Format(time.RFC3339),
+		Helper:     true,
+		PID:        pid,
+		StartTicks: "1", // not this child's start time
+	}); err != nil {
+		t.Fatalf("save: %v", err)
+	}
+
+	result := window.Cancel()
+	if result.Outcome != PairWindowClosed {
+		t.Fatalf("cancel = %q, want closed (the pid is not ours any more)", result.Outcome)
+	}
+	if !helperAlive(pid, ticks) {
+		t.Fatal("a process we did not start was signalled")
+	}
+}
+
+func TestCancelWhenTheHelperIsAlreadyGoneIsNotAnError(t *testing.T) {
+	window := launchedWindow(t, "#!/bin/sh\nexit 0\n")
+	if _, _, err := window.Start(context.Background()); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	record, _, _ := window.Load()
+	if record.PID > 0 && !waitGone(record.PID, record.StartTicks, 2*time.Second) {
+		t.Skip("the helper did not exit in time on this machine")
+	}
+	result := window.Cancel()
+	if result.Outcome != PairWindowClosed {
+		t.Fatalf("cancel = %q, want closed", result.Outcome)
+	}
+}
+
+func TestACancelThatCannotStopTheHelperSaysSoInsteadOfClaimingItClosed(t *testing.T) {
+	// The honest failure beats the clean lie: the helper could not be stopped, so
+	// the sentence says the window is still open and names when it closes by
+	// itself. The record is KEPT, because it is the truth and a later attempt
+	// needs it.
+	//
+	// The helper here is REAL and alive; only its stopping is injected to fail,
+	// because a "still open" window whose process is already gone would be a
+	// contradiction rather than the case under test.
+	window := launchedWindow(t, "sleep 30")
+	if _, _, err := window.Start(context.Background()); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	record, ok, err := window.Load()
+	if err != nil || !ok || record.PID <= 0 {
+		t.Fatalf("no pid recorded: %+v %v %v", record, ok, err)
+	}
+	t.Cleanup(func() { _ = terminateHelper(record.PID, record.StartTicks) })
+
+	window.Terminate = func(int, string) error { return errStillRunning }
+
+	state := window.State()
+	if !state.Open {
+		t.Fatalf("the helper is running, so the window must be open: %+v", state)
+	}
+
+	result := window.Cancel()
+	if result.Outcome != PairWindowStillOpen {
+		t.Fatalf("cancel = %q, want still-open", result.Outcome)
+	}
+	sentence := PairSentenceAt(result.Outcome, result.State.ExpiresAt)
+	if strings.Contains(sentence, "nothing was paired") {
+		t.Fatalf("the sentence claims nothing was paired: %q", sentence)
+	}
+	if !strings.Contains(sentence, "still open") {
+		t.Fatalf("the sentence does not admit the window is open: %q", sentence)
+	}
+	if !strings.Contains(sentence, "UTC") {
+		t.Fatalf("the sentence does not name when it closes: %q", sentence)
+	}
+	if _, ok, err := window.Load(); err != nil || !ok {
+		t.Fatalf("the record was discarded despite the window still being open: %v %v", ok, err)
 	}
 }
