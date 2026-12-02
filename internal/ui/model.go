@@ -175,6 +175,16 @@ type Model struct {
 	pairDecided    bool
 	pairRehearsed  bool
 	pairDevice     string
+	// S5/S6 state (swarm-erj.61): when registration started and when it was last
+	// read, the verification's own clock, its outcome and the streamed text.
+	registerStarted  time.Time
+	lastRegisterRead time.Time
+	verifyStarted    time.Time
+	verifyAt         time.Time
+	verifyOutcome    wizard.VerifyOutcome
+	verifyChars      int
+	verifyReply      string
+	sendVerifyHello  bool
 	// adapterAddress and its probe: the one fact the device name needs, read once at
 	// launch and injectable so a test can describe a machine.
 	adapterAddress      string
@@ -474,6 +484,12 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if handled, cmd := m.handlePairKey(msg); handled {
 			return m, cmd
 		}
+		if handled, cmd := m.handleRegisterKey(msg); handled {
+			return m, cmd
+		}
+		if handled, cmd := m.handleVerifyKey(msg); handled {
+			return m, cmd
+		}
 		if handled, cmd := m.handleShellKey(shellKeyOf(msg)); handled {
 			return m, cmd
 		}
@@ -608,6 +624,11 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, m.expirePermission()
 		}
 		m.pairTick()
+		registerCmd := m.registerTick()
+		m.verifyTick()
+		if registerCmd != nil {
+			return m, tea.Batch(registerCmd, m.tickCmd())
+		}
 		// Repaint only when the frame or the clock second actually changed: the
 		// tick is 100 ms, but nothing visible moves more often than its cadence.
 		if m.motion.Frame(SignalPulse) != frameBefore || int(m.motion.Elapsed()/time.Second) != secondsBefore {
@@ -635,6 +656,19 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 	case promptDoneMsg:
 		m.turnStopReason = msg.stopReason
+		if m.wizard != nil && m.wizard.step == wizard.Verify && m.sendVerifyHello {
+			// The verification's own turn ended: the reply text that arrived is the
+			// evidence, and CheckVerify decides what it proves.
+			body := m.pending
+			m.sendVerifyHello = false
+			m.setVerifyOutcome(wizard.CheckVerify(wizard.VerifyReply{
+				Body:       body,
+				StopReason: msg.stopReason,
+				Chars:      len([]rune(body)),
+				Elapsed:    m.nowFunc().Sub(m.verifyStarted),
+				Facts:      m.registerFacts(),
+			}), len([]rune(body)))
+		}
 		if m.pending != "" {
 			m.messages = append(m.messages, m.museSay(m.pending))
 			m.pending = ""

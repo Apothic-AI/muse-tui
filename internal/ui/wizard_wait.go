@@ -48,7 +48,7 @@ const (
 	// WizardPairWindow is the SDK's own window (pair.py:32).
 	WizardPairWindow = wizard.PairWindow
 	// WizardRegisterBound is the SDK's registration wait (link.py).
-	WizardRegisterBound = 10 * time.Second
+	WizardRegisterBound = wizard.RegisterBound
 	// WizardVerifyBound is the live-verification deadline (S6).
 	WizardVerifyBound = wizard.VerifyBound
 	// WizardRehearsal is the mock footer's line: the one sentence a mock run

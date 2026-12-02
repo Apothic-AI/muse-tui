@@ -1,0 +1,14 @@
+# golden tier=16 width=80
+[95m✦[0m [37mmuse[0m   [90mlink: unlinked[0m                                 [90mstep 6 of 6 · connecting[0m
+[90m················································································[0m
+  [1;37mConnecting this machine to Muse.[0m
+  [37mConnecting this machine to Muse.[0m
+  [37m[37m✓ talking to Muse[0m[0m
+  [37m[37m● registering this machine[0m[0m
+  [37m[90m○ opening a Link session[0m[0m
+  [37m[90m○ ready[0m[0m
+
+  [37m[1;95m● ○ ○[0m [37mconnecting[0m [90m·[0m [90m4s[0m [90m·[0m [90mesc to stop[0m[0m
+
+
+  [90mesc stops waiting · ctrl+c to quit[0m

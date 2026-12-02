@@ -1,0 +1,14 @@
+# golden tier=mono width=80
+* muse   link: unlinked                                 step 6 of 6 - connecting
+--------------------------------------------------------------------------------
+  Connecting this machine to Muse.
+  Connecting this machine to Muse as homelink-a1b2c3.
+  ok talking to Muse
+  ok registering this machine
+  ok opening a Link session
+  ok ready
+  Muse: vici
+  o . . connecting - 2s - esc to stop
+
+
+  esc stops waiting - ctrl+c to quit

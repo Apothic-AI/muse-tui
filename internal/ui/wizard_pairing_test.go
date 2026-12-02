@@ -133,13 +133,21 @@ func TestDeviceNameComesFromTheAdapterAddress(t *testing.T) {
 	if !strings.Contains(body, want) {
 		t.Fatalf("the screen shows a different name than %q:\n%s", want, body)
 	}
-	// And an unreadable address does not become a guessed name. The probe goes too,
-	// because a probe that still answers is a readable address.
+	// And an unreadable address produces NO name - not a shorter one. The suffix is
+	// the discriminator, so "MuseGadget" alone would name a device no phone can show.
+	// The probe goes too, because a probe that still answers is a readable address.
 	m.adapterAddress = ""
 	m.adapterAddressProbe = nil
 	m.pairDevice = m.deviceName()
-	if strings.Contains(strings.Join(m.pairFrame(), "\n"), "MuseGadgetDA7113") {
-		t.Fatal("the screen kept a name after the address went away")
+	if m.pairDevice != "" {
+		t.Fatalf("an unreadable address produced the name %q", m.pairDevice)
+	}
+	nameless := strings.Join(m.pairFrame(), "\n")
+	if strings.Contains(nameless, "MuseGadgetDA7113") || strings.Contains(nameless, "Choose: MuseGadget") {
+		t.Fatalf("the screen kept or invented a name:\n%s", nameless)
+	}
+	if !strings.Contains(nameless, "Choose: your gadget") {
+		t.Fatalf("an unread identity does not render the pronoun after Choose:\n%s", nameless)
 	}
 }
 
@@ -367,6 +375,12 @@ func TestPairingGoldens(t *testing.T) {
 			return WizardPairingWindowFrame(t, g, mo, w, PairingScreen{
 				Open: true, OpenedAt: opened, Now: opened.Add(9*time.Minute + 30*time.Second),
 				Window: provision.PairWindowDuration, Device: "MuseGadgetDA7113",
+			})
+		}},
+		{"wizard_pairing_no_identity", func(t Tokens, g Glyphs, mo Motion, w int) []string {
+			return WizardPairingWindowFrame(t, g, mo, w, PairingScreen{
+				Open: true, OpenedAt: opened, Now: opened.Add(90 * time.Second),
+				Window: provision.PairWindowDuration, Device: "",
 			})
 		}},
 		{"wizard_pairing_paired", func(t Tokens, g Glyphs, mo Motion, w int) []string {

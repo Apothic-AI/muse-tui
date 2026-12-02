@@ -1,0 +1,14 @@
+# golden tier=16 width=80
+[95m✦[0m [37mmuse[0m   [90mlink: unlinked[0m                                            [90mfirst message[0m
+[90m················································································[0m
+  [1;37mThe link is not verified.[0m
+  [37mOne message went out and this is what came back.[0m
+  [37mThe wizard records nothing as verified until a real reply arrives.[0m
+
+
+
+
+  [37m  [1;31m✗ Muse did not answer in 60 seconds[0m [90m·[0m [37mthis is a network or firewall problem,[0m
+  [37m  not a pairing problem; check that HTTPS to Muse is allowed, then press r[0m [90m·[0m[0m
+  [37m  [90mnothing was verified and the chat stays open in the shell[0m[0m
+  [90mr tries again · esc leaves the chat open in the shell[0m

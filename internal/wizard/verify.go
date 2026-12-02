@@ -1,0 +1,240 @@
+package wizard
+
+// S5 and S6: registration and live verification (docs/design/wizard.md section 4;
+// swarm-erj.61).
+//
+// This is the step that makes the wizard's promise real, so the rules are the
+// strict kind: a success requires all four facts, a reply that says it is not
+// paired is a failure rather than a reply, and a stream that stopped mid-sentence
+// is reported with how much arrived instead of being presented as an answer.
+//
+// Everything here is a pure function over facts and reply text. The screen draws
+// it; nothing in this file knows what a terminal is.
+
+import (
+	"strings"
+	"time"
+)
+
+// RegistrationFacts is what link/status said, plus why it said nothing when it
+// could not be read.
+type RegistrationFacts struct {
+	Transport  string // "real" / "mock"
+	Paired     bool
+	Registered bool
+	NodeID     string
+	MuseName   string
+	// Detail is the service's own explanation when it has one - the read that
+	// failed, or the durable state this account cannot read.
+	Detail string
+	// Mock is true when the transport is the rehearsal, whatever Paired claims: a
+	// mock status that reports a pairing is a mock status, not a link.
+	Mock bool
+}
+
+// RegPhase is where registration stands, in the order the screen lists it.
+type RegPhase int
+
+const (
+	// RegTalking: the status call has not answered yet.
+	RegTalking RegPhase = iota
+	// RegRegistering: paired, waiting for the service to register this machine.
+	RegRegistering
+	// RegReady: all four facts hold, so the session is opening now.
+	RegReady
+	// RegBlocked: something is missing that waiting will not fix.
+	RegBlocked
+)
+
+// Registration is S5's data: the phase, what is missing, and the words for both.
+type Registration struct {
+	Phase   RegPhase
+	Missing []string // each absent fact, in the design's own words
+	Ready   bool
+	Node    string
+	Muse    string
+	// Blocked is why no amount of waiting will help, when that is the case.
+	Blocked string
+}
+
+// RegistrationOf decides the phase from the four facts, and never upgrades a
+// missing one. A mock status is never ready: mock reports paired:false by
+// construction, and a rehearsal that "registered" would be the exact claim .62
+// exists to prevent.
+func RegistrationOf(f RegistrationFacts) Registration {
+	r := Registration{Node: f.NodeID, Muse: f.MuseName}
+	if f.Mock || strings.EqualFold(strings.TrimSpace(f.Transport), "mock") {
+		r.Phase = RegBlocked
+		r.Blocked = "this is a mock link, so registration cannot happen here"
+		r.Missing = []string{"a real transport"}
+		return r
+	}
+	if !strings.EqualFold(strings.TrimSpace(f.Transport), "real") {
+		r.Phase = RegBlocked
+		r.Missing = append(r.Missing, "a real transport")
+		r.Blocked = "the transport is not real, so Muse cannot see this machine"
+		return r
+	}
+	if !f.Paired {
+		r.Phase = RegBlocked
+		r.Missing = append(r.Missing, "a pairing")
+		if d := strings.TrimSpace(f.Detail); d != "" {
+			// The service's own reason, verbatim: the durable-state read that fails
+			// for this account is the case the bead names, and paraphrasing it would
+			// lose the one detail a person can act on.
+			r.Blocked = d
+		} else {
+			r.Blocked = "this machine is not paired yet"
+		}
+		return r
+	}
+	if !f.Registered {
+		r.Phase = RegRegistering
+		r.Missing = append(r.Missing, "registration")
+		return r
+	}
+	if strings.TrimSpace(f.NodeID) == "" {
+		// Registered without a node id is a defect to show, not a success to claim:
+		// the id is what Muse knows this machine by.
+		r.Phase = RegBlocked
+		r.Missing = append(r.Missing, "a node id")
+		r.Blocked = "the service says this machine is registered but gave no node id"
+		return r
+	}
+	r.Phase = RegReady
+	r.Ready = true
+	return r
+}
+
+// RegisterBound is the SDK's own registration deadline (ten seconds). It is a
+// fact about the service, which is why it lives here rather than in a frame.
+const RegisterBound = 10 * time.Second
+
+// hello is the fixed message verification sends. It is not configurable: a
+// verification whose text the caller chose is a verification of the caller.
+const HelloMessage = "hello Muse"
+
+// VerifyOutcome is how one verification attempt ended.
+type VerifyOutcome string
+
+const (
+	// VerifyOk: a non-empty reply, end_turn, and the four facts still true.
+	VerifyOk VerifyOutcome = "verified"
+	// VerifyNoReply: nothing arrived inside the bound.
+	VerifyNoReply VerifyOutcome = "no-reply"
+	// VerifySaysNotPaired: the reply itself says the link is not paired.
+	VerifySaysNotPaired VerifyOutcome = "says-not-paired"
+	// VerifyDropped: the stream stopped before the turn ended.
+	VerifyDropped VerifyOutcome = "stream-dropped"
+	// VerifyEmpty: the turn ended with no text at all.
+	VerifyEmpty VerifyOutcome = "empty-reply"
+	// VerifyFactsLost: the reply arrived but a fact stopped holding afterwards.
+	VerifyFactsLost VerifyOutcome = "facts-lost"
+)
+
+// VerifyReply is what one attempt produced.
+type VerifyReply struct {
+	Body       string
+	StopReason string
+	Chars      int
+	Elapsed    time.Duration
+	Facts      RegistrationFacts
+}
+
+// CheckVerify decides the outcome. The order matters: a body that says it is not
+// paired is a failure even when the turn ended cleanly, because a Muse that says
+// "not paired" answered a different question than the one asked.
+func CheckVerify(r VerifyReply) VerifyOutcome {
+	body := strings.ToLower(strings.TrimSpace(r.Body))
+	if body != "" && (strings.Contains(body, "not paired") ||
+		strings.Contains(body, "is not linked") ||
+		strings.Contains(body, "no link")) {
+		return VerifySaysNotPaired
+	}
+	if strings.EqualFold(strings.TrimSpace(r.StopReason), "cancelled") {
+		return VerifyDropped
+	}
+	if body == "" {
+		if strings.TrimSpace(r.StopReason) == "" {
+			return VerifyNoReply
+		}
+		return VerifyEmpty
+	}
+	if !strings.EqualFold(strings.TrimSpace(r.StopReason), "end_turn") {
+		return VerifyDropped
+	}
+	if RegistrationOf(r.Facts).Phase != RegReady {
+		return VerifyFactsLost
+	}
+	return VerifyOk
+}
+
+// VerifyWords is one sentence per outcome, as parts: what happened, what to do,
+// and what was kept. The screen joins them with its tier's separator, so a mono
+// frame stays ASCII without this file knowing about tiers.
+type VerifyWords struct {
+	What string
+	Do   string
+	Kept string
+	// Failure is false for the success outcome, which is drawn as evidence rather
+	// than as a problem.
+	Failure bool
+}
+
+// SentenceFor is the wording for an outcome. chars is the character count that
+// arrived, used only by the dropped-stream case because "how much made it" is the
+// one fact that tells a person whether to look at the network or at Muse.
+func SentenceFor(outcome VerifyOutcome, chars int) VerifyWords {
+	switch outcome {
+	case VerifyOk:
+		return VerifyWords{What: "Muse answered on this machine's own link"}
+	case VerifyNoReply:
+		return VerifyWords{
+			What: "Muse did not answer in 60 seconds", Failure: true,
+			Do:   "this is a network or firewall problem, not a pairing problem; check that HTTPS to Muse is allowed, then press r",
+			Kept: "nothing was verified and the chat stays open in the shell",
+		}
+	case VerifySaysNotPaired:
+		return VerifyWords{
+			What: "Muse answered that this machine is not paired", Failure: true,
+			Do:   "press p to pair again with the current token",
+			Kept: "nothing was verified",
+		}
+	case VerifyDropped:
+		return VerifyWords{
+			What: "the reply stopped after " + itoa(chars) + " characters", Failure: true,
+			Do:   "press r to send the hello again",
+			Kept: "nothing was verified and the partial text is still in the chat",
+		}
+	case VerifyEmpty:
+		return VerifyWords{
+			What: "Muse ended the turn without saying anything", Failure: true,
+			Do:   "press r to send the hello again",
+			Kept: "nothing was verified",
+		}
+	case VerifyFactsLost:
+		return VerifyWords{
+			What: "the reply arrived but this machine's link is no longer fully up", Failure: true,
+			Do:   "press r to check the link again",
+			Kept: "nothing was verified",
+		}
+	}
+	return VerifyWords{
+		What: "verification did not run", Failure: true,
+		Do:   "press r to send the hello",
+		Kept: "nothing was verified",
+	}
+}
+
+// VerifiedEvidence is the fact a successful verification records: when, and the
+// four facts it held at the time. The timestamp is what the seven-day expiry in
+// resume.go counts from.
+func VerifiedEvidence(at time.Time, f RegistrationFacts) StepEvidence {
+	return StepEvidence{
+		At:         at,
+		VerifiedAt: &at,
+		Transport:  "real",
+		Registered: f.Registered,
+		NodeID:     f.NodeID,
+	}
+}

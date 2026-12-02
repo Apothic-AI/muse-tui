@@ -1,0 +1,14 @@
+# golden tier=mono width=80
+* muse   link: unlinked                                            first message
+--------------------------------------------------------------------------------
+  The link is not verified.
+  One message went out and this is what came back.
+  The wizard records nothing as verified until a real reply arrives.
+
+
+
+
+    X the reply stopped after 128 characters - press r to send the hello again -
+    nothing was verified and the partial text is still in the chat
+
+  r tries again - esc leaves the chat open in the shell

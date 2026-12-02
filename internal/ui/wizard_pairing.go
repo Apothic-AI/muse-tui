@@ -119,10 +119,14 @@ func WizardPairingWindowFrame(t Tokens, g Glyphs, mo Motion, width int, s Pairin
 	if display < 0 {
 		display = 0
 	}
-	body := append([]string{
-		"In the Muse app: Settings, then Devices, Developer mode, Add Device (+).",
-		"Choose: " + s.Device,
-	}, provision.PhoneSteps(s.Device)...)
+	body := []string{
+		"In the Muse app: Developer mode, then Add Device (+).",
+		// The pronoun is what an unread identity renders, in the same place a name
+		// would go: a blank after "Choose:" would read as a device with no name,
+		// which is the defect this line exists to avoid.
+		"Choose: " + phoneStepName(s.Device),
+	}
+	body = append(body, provision.PhoneSteps(phoneStepName(s.Device))...)
 	w := Wait{
 		Kind:          WaitWizard,
 		HeadOverride:  "waiting for your phone",
@@ -187,7 +191,7 @@ func WizardPairingOutcomeFrame(t Tokens, g Glyphs, mo Motion, width int, outcome
 		do = "check the token is still listed at gadgets.muse.ai, then press r"
 		kept = "nothing was paired"
 	case provision.PairStorageError:
-		do = "press l for the log; the device is not linked yet"
+		do = "the core's log is in /logs; the device is not linked yet"
 		kept = "the pairing finished but its credentials are not on this machine"
 	case provision.PairTrustStore:
 		do = "fix this machine's CA configuration, then press r"
@@ -242,6 +246,17 @@ func WizardRehearsalDoneFrame(t Tokens, g Glyphs, mo Motion, width int) []string
 
 // pairingSentenceWords is exported for the tests that assert the screen does not
 // reword the mechanics: a sentence the screen invented would not be in this list.
+// phoneStepName is what the phone instruction calls the device. Until the
+// mechanics take a "was a name read" flag (swarm-tugt), "your gadget" is the
+// pronoun their !ok branch uses, so this screen already says the right sentence
+// and the switch to their signature is mechanical.
+func phoneStepName(device string) string {
+	if device == "" {
+		return "your gadget"
+	}
+	return device
+}
+
 func pairingSentenceWords() map[provision.PairOutcome]string {
 	out := map[provision.PairOutcome]string{}
 	for _, outcome := range []provision.PairOutcome{
@@ -283,11 +298,15 @@ func (m Model) pairFacts() provision.ElevationFacts {
 	}
 }
 
-// deviceName is the name the phone will look for. In a rehearsal it is the
-// simulator's own name (a stable fiction, so a developer can read the screen); on
-// a real launch it is the mechanics' rule applied to the adapter's address, and
-// when the address cannot be read the mechanics' own fallback is used rather than
-// a guess - exactly one name is ever shown.
+// deviceName is the name the phone will look for, and "" when there is no name to
+// look for. In a rehearsal it is the simulator's own name (a stable fiction, so a
+// developer can read the screen); on a real launch it is the mechanics' rule
+// applied to the adapter's address.
+//
+// There is NO fallback: the six trailing hex digits are the discriminator, so a
+// name without them names a device that cannot appear on a phone. When the address
+// cannot be read this returns "" and the screen says "your gadget" - which is why
+// this must stay empty rather than becoming the mechanics' plain prefix.
 func (m Model) deviceName() string {
 	if m.pairingMock() {
 		return wizard.NewRehearsal(hostnameOr("this machine")).DeviceName()
@@ -295,6 +314,9 @@ func (m Model) deviceName() string {
 	address := m.adapterAddress
 	if address == "" && m.adapterAddressProbe != nil {
 		address = m.adapterAddressProbe()
+	}
+	if strings.TrimSpace(address) == "" {
+		return ""
 	}
 	return provision.DeviceName(address)
 }
@@ -455,9 +477,6 @@ func (m Model) pairingScreen() PairingScreen {
 		window = wizard.NewRehearsal(hostnameOr("this machine")).Window()
 	}
 	device := m.pairDevice
-	if device == "" {
-		device = "the device Muse shows"
-	}
 	return PairingScreen{
 		Open:     m.pairState.Open,
 		OpenedAt: m.pairState.OpenedAt,

@@ -1,0 +1,14 @@
+# golden tier=16 width=80
+[95m✦[0m [37mmuse[0m   [90mlink: unlinked[0m                                            [90mfirst message[0m
+[90m················································································[0m
+  [1;37mChecking the link with one message.[0m
+  [37mSending one message to Muse on this machine's own link.[0m
+  [37mThe message is fixed: hello Muse[0m
+  [37mA real reply is the only thing that proves the link works.[0m
+
+
+
+  [37m[1;95m● ○ ○[0m [37mwaiting for Muse to answer[0m [90m·[0m [90m3s[0m [90m·[0m [90mesc to stop[0m[0m
+  [37m[37mMuse heard: hello Muse[0m[0m
+
+  [90mesc stops the message and leaves the chat open in the shell[0m

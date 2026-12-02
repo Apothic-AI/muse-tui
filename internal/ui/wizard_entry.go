@@ -200,6 +200,10 @@ func (m Model) wizardFrame(step wizard.StepID) []string {
 		return m.elevationFrame()
 	case wizard.Pairing:
 		return m.pairFrame()
+	case wizard.Register:
+		return m.registerFrame()
+	case wizard.Verify:
+		return m.verifyFrame()
 	}
 	// A step whose screen is another bead's (provisioning, token, pairing,
 	// registration, verification) says which one instead of drawing a placeholder

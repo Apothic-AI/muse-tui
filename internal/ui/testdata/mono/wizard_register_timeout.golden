@@ -1,0 +1,14 @@
+# golden tier=mono width=80
+* muse   link: unlinked                                 step 6 of 6 - connecting
+--------------------------------------------------------------------------------
+  Connecting this machine to Muse.
+  Connecting this machine to Muse.
+  ok talking to Muse
+  o registering this machine
+  . opening a Link session
+  . ready
+
+  o . . connecting - 10s - esc to stop
+    X Muse did not answer the registration in 10 seconds - this is a network or
+    firewall problem, not a pairing problem; allow HTTPS to Muse, then press r -
+  esc stops waiting - ctrl+c to quit

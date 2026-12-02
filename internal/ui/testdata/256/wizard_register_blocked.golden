@@ -1,0 +1,14 @@
+# golden tier=256 width=80
+[38;5;111m✦[0m [38;5;252mmuse[0m   [38;5;245mlink: unlinked[0m                                 [38;5;245mstep 6 of 6 · connecting[0m
+[38;5;238m················································································[0m
+  [1;38;5;252mConnecting this machine to Muse.[0m
+  [38;5;252mConnecting this machine to Muse.[0m
+  [38;5;252mRegistration needs all four: a real transport, a pairing, registration and a[0m
+  [38;5;252mnode id.[0m
+  [38;5;252mMissing: a pairing.[0m
+
+
+  [38;5;252m  [1;38;5;203m✗ Muse cannot register this machine yet[0m [38;5;245m·[0m [38;5;252mCannot read the saved pairing.;[0m
+  [38;5;252m  press r to check again[0m [38;5;245m·[0m [38;5;245mnot linked[0m[0m
+
+  [38;5;245mr checks again · esc goes back[0m

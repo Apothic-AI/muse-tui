@@ -8,7 +8,7 @@
 
 
 
-    X Pairing worked, but the device credentials could not be saved. - press l
-  for
-    the log; the device is not linked yet - the pairing finished but its
+    X Pairing worked, but the device credentials could not be saved. - the
+  core's
+    log is in /logs; the device is not linked yet - the pairing finished but its
   r opens pairing again - esc leaves the wizard

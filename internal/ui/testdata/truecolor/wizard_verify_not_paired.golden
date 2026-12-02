@@ -1,0 +1,14 @@
+# golden tier=truecolor width=80
+[38;5;111m✦[0m [38;5;252mmuse[0m   [38;5;245mlink: unlinked[0m                                            [38;5;245mfirst message[0m
+[38;5;238m················································································[0m
+  [1;38;5;252mThe link is not verified.[0m
+  [38;5;252mOne message went out and this is what came back.[0m
+  [38;5;252mThe wizard records nothing as verified until a real reply arrives.[0m
+
+
+
+
+  [38;5;252m  [1;38;5;203m✗ Muse answered that this machine is not paired[0m [38;5;245m·[0m [38;5;252mpress p to pair again with[0m
+  [38;5;252m  the current token[0m [38;5;245m·[0m [38;5;245mnothing was verified[0m[0m
+
+  [38;5;245mr tries again · esc leaves the chat open in the shell[0m

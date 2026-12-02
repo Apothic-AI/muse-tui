@@ -1,0 +1,464 @@
+package ui
+
+// S5 registration and S6 live verification (docs/design/wizard.md section 4;
+// swarm-erj.61).
+//
+// The step that makes the wizard's promise real. Two things follow from that and
+// neither is a matter of taste:
+//
+//   - a success is the four facts and a real reply, never one of them. The frame
+//     is built from wizard.Registration, which refuses to be ready without all
+//     four, so a screen cannot show green on three.
+//   - a reply that says "not paired" is a failure. It is drawn as one, with the
+//     next action, because a person who reads it as an answer will believe the
+//     wizard verified something it did not.
+//
+// The words come from wizard.SentenceFor and wizard.RegistrationOf: this file
+// joins them with the tier's separator so a mono frame stays ASCII, and adds the
+// phase list, which is the one thing the facts alone cannot draw.
+
+import (
+	"strings"
+	"time"
+
+	tea "github.com/charmbracelet/bubbletea"
+
+	"github.com/Apothic-AI/muse-tui/internal/wizard"
+)
+
+// registerPhases are S5's four rows, in the design's order.
+var registerPhases = []string{
+	"talking to Muse",
+	"registering this machine",
+	"opening a Link session",
+	"ready",
+}
+
+// RegisterScreen is S5's state.
+type RegisterScreen struct {
+	Facts   wizard.RegistrationFacts
+	Elapsed time.Duration
+	Mock    bool
+}
+
+// WizardRegisterScreen is S5: what is happening, which phase is done, and the
+// SDK's real ten-second bound as a visible deadline rather than a hope.
+func WizardRegisterScreen(t Tokens, g Glyphs, mo Motion, width int, s RegisterScreen) []string {
+	reg := wizard.RegistrationOf(s.Facts)
+	body := registerRows(t, g, reg, s.Mock)
+	if reg.Node != "" {
+		body = append([]string{"Connecting this machine to Muse as " + reg.Node + "."}, body...)
+	} else {
+		body = append([]string{"Connecting this machine to Muse."}, body...)
+	}
+	if reg.Muse != "" {
+		// Shown only when the service reported it: an absent muse_name is not an
+		// unknown to guess at.
+		body = append(body, "Muse: "+reg.Muse)
+	}
+	w := Wait{
+		Kind:         WaitWizard,
+		HeadOverride: "connecting",
+		Elapsed:      s.Elapsed,
+		Mock:         s.Mock,
+	}
+	slot := []string{wizardWaitLine(t, g, mo, width, w)}
+	if s.Elapsed >= wizard.RegisterBound {
+		slot = append(slot, wizardNotice(t, g, width, Notice{
+			Class: NoticeFailure,
+			What:  "Muse did not answer the registration in 10 seconds",
+			Do:    "this is a network or firewall problem, not a pairing problem; allow HTTPS to Muse, then press r",
+			Kept:  "not linked",
+		})...)
+	}
+	footer := "esc stops waiting " + g.Text(GlyphSep) + " ctrl+c to quit"
+	if reg.Phase == wizard.RegBlocked {
+		footer = "r checks again " + g.Text(GlyphSep) + " esc goes back " + g.Text(GlyphSep) + " ctrl+c to quit"
+	}
+	return wizardScreen(t, g, mo, width, wizard.Register, "Connecting this machine to Muse.", body, slot, footer, s.Mock)
+}
+
+// registerRows draws the phase list: each row says what it is doing, and a done
+// row says so with the tier's own glyph.
+func registerRows(t Tokens, g Glyphs, reg wizard.Registration, mock bool) []string {
+	done := 0
+	switch reg.Phase {
+	case wizard.RegRegistering:
+		done = 1
+	case wizard.RegReady:
+		done = 4
+	case wizard.RegBlocked:
+		done = 1
+		if len(reg.Missing) == 0 {
+			done = 0
+		}
+	}
+	rows := make([]string, 0, len(registerPhases))
+	for i, name := range registerPhases {
+		mark := g.Text(GlyphWorkingHollow)
+		style := RoleInkDim
+		if i < done {
+			mark = verifiedMark(g, mock)
+			style = RoleInk
+		} else if i == done && reg.Phase != wizard.RegBlocked {
+			mark = g.Text(GlyphWorking)
+			style = RoleInk
+		}
+		rows = append(rows, t.Style(style).Render(mark+" "+name))
+	}
+	if reg.Phase == wizard.RegBlocked {
+		rows = append(rows, t.Style(RoleInkDim).Render("missing: "+strings.Join(reg.Missing, ", ")))
+	}
+	return rows
+}
+
+// WizardRegisterBlockedScreen is S5 when waiting cannot help: the facts are
+// missing something only a person can supply, so the frame says which and stops.
+func WizardRegisterBlockedScreen(t Tokens, g Glyphs, mo Motion, width int, s RegisterScreen) []string {
+	reg := wizard.RegistrationOf(s.Facts)
+	body := []string{
+		"Connecting this machine to Muse.",
+		"Registration needs all four: a real transport, a pairing, registration and a node id.",
+		registerSentence(reg),
+	}
+	notice := Notice{
+		Class: NoticeFailure,
+		What:  "Muse cannot register this machine yet",
+		Do:    "press r to check again, or esc to go back",
+		Kept:  "not linked",
+	}
+	if reg.Blocked != "" {
+		notice.Do = reg.Blocked + "; press r to check again"
+	}
+	return wizardScreen(t, g, mo, width, wizard.Register, "Connecting this machine to Muse.", body,
+		wizardNotice(t, g, width, notice), "r checks again "+g.Text(GlyphSep)+" esc goes back", s.Mock)
+}
+
+// registerSentence names what is missing in one line.
+func registerSentence(reg wizard.Registration) string {
+	if len(reg.Missing) == 0 {
+		return "Nothing is missing."
+	}
+	return "Missing: " + strings.Join(reg.Missing, ", ") + "."
+}
+
+// WizardVerifyScreen is S6: the fixed hello, the stream as it arrives, and the
+// sixty-second bound.
+func WizardVerifyScreen(t Tokens, g Glyphs, mo Motion, width int, elapsed time.Duration, reply string, mock bool) []string {
+	body := []string{
+		"Sending one message to Muse on this machine's own link.",
+		"The message is fixed: " + wizard.HelloMessage,
+		"A real reply is the only thing that proves the link works.",
+	}
+	reg := wizard.RegistrationOf(wizard.RegistrationFacts{Transport: "real", Paired: true, Registered: true, NodeID: "x"})
+	_ = reg
+	w := Wait{
+		Kind:         WaitWizard,
+		HeadOverride: "waiting for Muse to answer",
+		Elapsed:      elapsed,
+		Mock:         mock,
+	}
+	slot := []string{wizardWaitLine(t, g, mo, width, w)}
+	if trimmed := strings.TrimSpace(reply); trimmed != "" {
+		// The reply is drawn as it arrives, wrapped by the width contract, so a
+		// stream that stops mid-sentence is visible as one.
+		for _, row := range strings.Split(WrapBody(trimmed, ContentWidth(width)), "\n") {
+			slot = append(slot, t.Style(RoleInk).Render(row))
+		}
+	}
+	return wizardScreen(t, g, mo, width, wizard.Verify, "Checking the link with one message.", body, slot,
+		"esc stops the message and leaves the chat open in the shell", mock)
+}
+
+// WizardVerifyOutcomeScreen draws what one attempt produced: a success is a
+// stamped fact, a failure is a sentence with the next action.
+func WizardVerifyOutcomeScreen(t Tokens, g Glyphs, mo Motion, width int, outcome wizard.VerifyOutcome, chars int, at time.Time, mock bool) []string {
+	if mock {
+		// A rehearsal has no Muse to answer, so there is no success screen to reach:
+		// the frame returns the rehearsal sentence before it looks at the outcome.
+		// This is the structural half of "a mock frame cannot show verified".
+		return WizardRehearsalDoneFrame(t, g, mo, width)
+	}
+	words := wizard.SentenceFor(outcome, chars)
+	if outcome == wizard.VerifyOk {
+		body := []string{
+			words.What + ".",
+			"One message went out on the real link and one reply came back.",
+			"Verified at " + at.UTC().Format("15:04 UTC") + ".",
+		}
+		return wizardScreen(t, g, mo, width, wizard.Verify, "Verified.", body,
+			[]string{t.Style(RoleInk).Render(verifiedMark(g, mock) + " " + strings.ToLower(words.What))},
+			"enter to finish the wizard", mock)
+	}
+	body := []string{
+		"One message went out and this is what came back.",
+		"The wizard records nothing as verified until a real reply arrives.",
+	}
+	return wizardScreen(t, g, mo, width, wizard.Verify, "The link is not verified.", body,
+		wizardNotice(t, g, width, Notice{
+			Class: NoticeFailure, What: words.What, Do: words.Do, Kept: words.Kept,
+		}), "r tries again "+g.Text(GlyphSep)+" esc leaves the chat open in the shell", mock)
+}
+
+// verifiedMark is the only way a frame draws the verified glyph.
+//
+// The guarantee is structural rather than editorial: a frame asks for the mark
+// with its own mode, and in a rehearsal the answer is the empty string. A frame
+// that does not route through here is caught by a source scan, so "a mock frame
+// never shows verified" is a property of the code rather than of the tests we
+// remembered to write.
+func verifiedMark(g Glyphs, mock bool) string {
+	if mock {
+		return ""
+	}
+	return g.Text(GlyphVerified)
+}
+
+// -- the model's side -------------------------------------------------------
+
+// registerFacts is S5's evidence, from the same source the Devices panel reads.
+// A failed status read is not a fact: it is the reason there are no facts, and
+// RegistrationOf blocks on it rather than guessing.
+func (m Model) registerFacts() wizard.RegistrationFacts {
+	facts := wizard.RegistrationFacts{
+		Transport: m.transport,
+		Mock:      m.pairingMock(),
+	}
+	if m.surfaces != nil {
+		d := m.surfaces.devices
+		if d.read {
+			facts.Transport = d.transport
+			if facts.Transport == "" {
+				facts.Transport = m.transport
+			}
+			facts.Paired = d.paired
+			facts.Registered = d.registered
+			facts.NodeID = d.nodeID
+			facts.MuseName = d.museName
+			facts.Detail = d.detail
+		}
+		if d.statusErr != nil {
+			facts.Detail = d.statusErr.Error()
+		}
+	}
+	return facts
+}
+
+// enterRegister opens S5: it asks for a fresh link/status read and starts the
+// clock. The registration bound is the SDK's, and the frame shows it as a
+// deadline rather than letting the wait run forever.
+func (m *Model) enterRegister() {
+	m.registerStarted = m.nowFunc()
+	m.motion = m.motion.With(SignalClock, SignalPulse)
+	m.refreshWizard()
+}
+
+// registerCmd re-reads the live facts. It is the same command the Devices panel
+// uses, so there is one reader of link/status in this app.
+func (m *Model) registerCmd() tea.Cmd {
+	send := m.sender()
+	if send == nil {
+		return nil
+	}
+	return devicesCmd(send)
+}
+
+// registerTick moves S5 along: it refreshes the facts once a second while the
+// bound has not passed, records the step when all four hold, and stops the clock
+// when waiting cannot help.
+func (m *Model) registerTick() tea.Cmd {
+	if m.wizard == nil || m.wizard.step != wizard.Register {
+		return nil
+	}
+	facts := m.registerFacts()
+	reg := wizard.RegistrationOf(facts)
+	if reg.Ready {
+		m.recordVerifiedFacts(facts)
+		if next, ok := nextStep(wizard.Register); ok {
+			m.replaceWizard(next.ID)
+			return m.startVerify()
+		}
+		return nil
+	}
+	if reg.Phase == wizard.RegBlocked {
+		m.motion = m.motion.Stop()
+		return nil
+	}
+	if m.nowFunc().Sub(m.registerStarted) >= wizard.RegisterBound {
+		m.motion = m.motion.Stop()
+		return nil
+	}
+	// One fresh read a second: the status call is the only authority, and a cached
+	// answer would let the screen show old facts as if they were current.
+	if m.nowFunc().Sub(m.lastRegisterRead) >= time.Second {
+		m.lastRegisterRead = m.nowFunc()
+		return m.registerCmd()
+	}
+	return nil
+}
+
+// recordVerifiedFacts stores registration's share of the four facts. It is not a
+// verification: VerifiedAt is set by .61's reply check, and nothing here claims it.
+func (m *Model) recordVerifiedFacts(facts wizard.RegistrationFacts) {
+	doc := m.wizardDocument()
+	if doc == nil {
+		return
+	}
+	if doc.Evidence == nil {
+		doc.Evidence = wizard.Evidence{}
+	}
+	ev := doc.Evidence[wizard.Register]
+	ev.At = m.nowFunc()
+	ev.Transport = "real"
+	ev.Registered = facts.Registered
+	ev.NodeID = facts.NodeID
+	doc.Evidence[wizard.Register] = ev
+	doc.Complete(wizard.Register, m.nowFunc())
+	m.saveWizardDocument()
+}
+
+// startVerify opens S6 and sends the fixed hello through the ordinary prompt path,
+// so the verification goes over the same client a chat uses.
+func (m *Model) startVerify() tea.Cmd {
+	m.verifyStarted = m.nowFunc()
+	m.verifyOutcome = ""
+	m.verifyChars = 0
+	m.verifyReply = ""
+	m.motion = m.motion.With(SignalClock, SignalPulse)
+	if m.pairingMock() {
+		// A rehearsal has no Muse to answer. It shows the waiting frame and never a
+		// result: the outcome screen's mock branch is unreachable by construction.
+		m.refreshWizard()
+		return nil
+	}
+	if m.client == nil {
+		m.setVerifyOutcome(wizard.VerifyNoReply, 0)
+		return nil
+	}
+	m.working = true
+	m.turnStart = m.nowFunc()
+	m.sendVerifyHello = true
+	m.refreshWizard()
+	return m.verifyHelloCmd()
+}
+
+// verifyHelloCmd sends the fixed message. It is separate from the chat's send so
+// the text cannot be edited: verification of a message the person chose would be
+// verification of the person.
+func (m Model) verifyHelloCmd() tea.Cmd {
+	return m.sendPromptCmd(wizard.HelloMessage)
+}
+
+// setVerifyOutcome records one attempt and, when it verified, the evidence that
+// makes the promise real.
+func (m *Model) setVerifyOutcome(outcome wizard.VerifyOutcome, chars int) {
+	m.verifyOutcome = outcome
+	m.verifyChars = chars
+	m.verifyAt = m.nowFunc()
+	m.motion = m.motion.Stop()
+	if outcome == wizard.VerifyOk {
+		facts := m.registerFacts()
+		doc := m.wizardDocument()
+		if doc != nil {
+			if doc.Evidence == nil {
+				doc.Evidence = wizard.Evidence{}
+			}
+			doc.Evidence[wizard.Verify] = wizard.VerifiedEvidence(m.verifyAt, facts)
+			doc.Complete(wizard.Verify, m.verifyAt)
+			m.saveWizardDocument()
+		}
+	}
+	m.refreshWizard()
+}
+
+// verifyTick is S6's clock: the sixty-second bound, and the streaming reply as it
+// arrives. A reply that stopped mid-sentence is caught by CheckVerify, not here.
+func (m *Model) verifyTick() {
+	if m.wizard == nil || m.wizard.step != wizard.Verify || m.verifyOutcome != "" {
+		return
+	}
+	if m.pairingMock() {
+		return
+	}
+	if m.nowFunc().Sub(m.verifyStarted) >= wizard.VerifyBound {
+		m.setVerifyOutcome(wizard.VerifyNoReply, len(m.pending))
+	}
+}
+
+// verifyFrame picks between S6's three states: an outcome, a stream in flight, or
+// the wait before the first token.
+func (m Model) verifyFrame() []string {
+	t, g, mo := m.tokens(), m.glyphsFor(), m.motionFor()
+	width := m.contentWidthOr(0)
+	if m.verifyOutcome != "" {
+		return WizardVerifyOutcomeScreen(t, g, mo, width, m.verifyOutcome, m.verifyChars, m.verifyAt, m.pairingMock())
+	}
+	reply := m.pending
+	if reply == "" {
+		reply = m.verifyReply
+	}
+	return WizardVerifyScreen(t, g, mo, width, m.motionFor().Elapsed(), reply, m.pairingMock())
+}
+
+// registerFrame picks between S5's three states.
+func (m Model) registerFrame() []string {
+	t, g, mo := m.tokens(), m.glyphsFor(), m.motionFor()
+	width := m.contentWidthOr(0)
+	screen := RegisterScreen{Facts: m.registerFacts(), Elapsed: m.motionFor().Elapsed(), Mock: m.pairingMock()}
+	if wizard.RegistrationOf(screen.Facts).Phase == wizard.RegBlocked {
+		return WizardRegisterBlockedScreen(t, g, mo, width, screen)
+	}
+	return WizardRegisterScreen(t, g, mo, width, screen)
+}
+
+// handleRegisterKey is S5's keyboard: r checks again, esc goes back one step.
+func (m *Model) handleRegisterKey(msg tea.KeyMsg) (bool, tea.Cmd) {
+	if m.wizard == nil || m.wizard.step != wizard.Register {
+		return false, nil
+	}
+	switch {
+	case msg.Type == tea.KeyRunes && len(msg.Runes) == 1 && msg.Runes[0] == 'r':
+		m.enterRegister()
+		return true, m.registerCmd()
+	case msg.Type == tea.KeyEsc:
+		if prev, ok := prevStep(wizard.Register); ok {
+			m.replaceWizard(prev.ID)
+		} else {
+			m.closeWizard()
+		}
+		return true, nil
+	}
+	return true, nil
+}
+
+// handleVerifyKey is S6's keyboard. Every key the copy names is bound here, because
+// a footer that offers a key the app does not have is the same defect as a sentence
+// that claims a state the app does not hold.
+func (m *Model) handleVerifyKey(msg tea.KeyMsg) (bool, tea.Cmd) {
+	if m.wizard == nil || m.wizard.step != wizard.Verify {
+		return false, nil
+	}
+	switch {
+	case msg.Type == tea.KeyRunes && len(msg.Runes) == 1 && msg.Runes[0] == 'r':
+		if m.working && m.cancelTurn != nil {
+			_ = m.cancelTurn()
+		}
+		return true, m.startVerify()
+	case msg.Type == tea.KeyRunes && len(msg.Runes) == 1 && msg.Runes[0] == 'p':
+		// The reply-to-pair path: the copy offers p, so p opens the pairing window
+		// rather than telling the person to go and find it.
+		m.replaceWizard(wizard.Pairing)
+		m.enterPairing()
+		return true, nil
+	case msg.Type == tea.KeyEsc:
+		// Cancel interrupts the message and leaves the chat open in the shell, marked
+		// not verified: the turn is stopped, the wizard stays where it is.
+		if m.working && m.cancelTurn != nil {
+			_ = m.cancelTurn()
+		}
+		m.sendVerifyHello = false
+		m.setVerifyOutcome(wizard.VerifyDropped, len([]rune(m.pending)))
+		return true, nil
+	}
+	return true, nil
+}

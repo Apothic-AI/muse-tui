@@ -1,0 +1,14 @@
+# golden tier=mono width=80
+* muse   link: unlinked                                            first message
+--------------------------------------------------------------------------------
+  Checking the link with one message.
+  Sending one message to Muse on this machine's own link.
+  The message is fixed: hello Muse
+  A real reply is the only thing that proves the link works.
+
+
+
+  o . . waiting for Muse to answer - 3s - esc to stop
+  Muse heard: hello Muse
+
+  esc stops the message and leaves the chat open in the shell
