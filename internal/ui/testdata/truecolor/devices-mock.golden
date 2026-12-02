@@ -1,0 +1,28 @@
+# golden tier=truecolor width=72
+[1;38;5;111m▣ Devices[0m
+────────────────────────────────────────────────────────────────────────
+This machine, the Link it holds, and the device health muse-core
+reports.
+
+[1;38;5;252mLink[0m
+  transport    mock
+  paired       no
+  registered   no
+  muse         — none: no Muse is paired
+  node id      — none: mock Link has no pairing identity
+  detail       mock transport: no gadget, no pairing
+mock Link — no gadget and no live Muse are involved: the health below is
+this host's, answered by muse-core's mock transport, not read from a
+device.
+
+[1;38;5;252mDevice health · device.health[0m
+  hostname     vici
+  version      muse-core/0.1.0
+  uptime       3d 0h
+  load 1/5/15  0.42 0.31 0.28
+  memory       11.8 GiB free of 31.2 GiB
+  disk         123.4 GB free of 456.7 GB
+  temperature  not reported
+
+alt+d reads link/status and device.health again
+esc back to the conversation · alt+<key> opens another surface

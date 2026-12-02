@@ -1,0 +1,14 @@
+# golden tier=mono width=72
+* Feed
+------------------------------------------------------------------------
+Muse's daily briefing: what it read, noticed and posted since yesterday.
+
+! unavailable over Link
+Link has no feed method, so muse-core cannot read Muse's daily briefing
+and this panel shows the Feed's layout with no posts in it: unavailable,
+not empty.
+closing it: swarm-72k - Link read methods for these surfaces
+
+No rows are drawn here: a placeholder would read as real content.
+
+esc back to the conversation * alt+<key> opens another surface

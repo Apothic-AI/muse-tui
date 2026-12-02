@@ -603,9 +603,7 @@ func devicesCmd(send sendFunc) tea.Cmd {
 // The panel styles live here rather than in styles.go so this file and the
 // shell work do not have to edit the same small file.
 var (
-	panelTitleStyle = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("13"))
-	sectionStyle    = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("14"))
-	rowStyle        = lipgloss.NewStyle()
+	rowStyle = lipgloss.NewStyle()
 	// gapBoxStyle is gone: the box shape is the tier's (borderFor), so a mono
 	// frame gets an ASCII box instead of rounded corners.
 )
@@ -683,7 +681,7 @@ func (s *Surfaces) bodyLines(sf surface) []panelLine {
 	// An advertised read that came back is stated before any state word: what the
 	// core answered outranks what this build guessed it could read.
 	if answer, ok := s.answered[sf.id]; ok {
-		return append(lines, answeredLines(sf, answer)...)
+		return append(lines, s.answeredLines(sf, answer)...)
 	}
 	switch s.State(sf.id) {
 	case PanelLoading:
@@ -751,7 +749,7 @@ func (s *Surfaces) loadingLines(detail string, hasValues bool) []panelLine {
 // frame a dumb terminal mangles (swarm-mueb).
 func (s *Surfaces) headerLines(sf surface, width int) []panelLine {
 	return []panelLine{
-		{text: s.icon(sf) + "  " + sf.title, style: panelTitleStyle},
+		{text: s.icon(sf) + "  " + sf.title, style: s.panelTitleStyle()},
 		{text: strings.Repeat(s.rule(), width), style: muted},
 		{text: sf.blurb, style: muted},
 	}
@@ -861,7 +859,7 @@ func (s *Surfaces) devicesLines(sf surface) []panelLine {
 		lines = append(lines, s.loadingLines("device status", s.devices.read)...)
 	}
 	lines = append(lines, panelLine{text: "", style: muted})
-	lines = append(lines, panelLine{text: "Link", style: sectionStyle})
+	lines = append(lines, panelLine{text: "Link", style: s.sectionStyle()})
 
 	transport := s.facts.Transport
 	if s.devices.read && s.devices.transport != "" {
@@ -945,7 +943,7 @@ func (s *Surfaces) devicesLines(sf surface) []panelLine {
 	}
 
 	lines = append(lines, panelLine{text: "", style: muted})
-	lines = append(lines, panelLine{text: "Device health · device.health", style: sectionStyle})
+	lines = append(lines, panelLine{text: "Device health · device.health", style: s.sectionStyle()})
 	switch {
 	case !s.devices.read:
 		lines = append(lines, panelLine{
@@ -962,7 +960,7 @@ func (s *Surfaces) devicesLines(sf surface) []panelLine {
 	default:
 		// The values are drawn first and the failed refresh is stated after them:
 		// a stale number with its reason beats a blank panel.
-		lines = append(lines, healthLines(s.devices.health)...)
+		lines = append(lines, s.healthLines(s.devices.health)...)
 		if s.devices.healthErr != nil {
 			lines = append(lines, panelLine{text: "", style: muted})
 			lines = append(lines, s.boxLines(
@@ -976,7 +974,7 @@ func (s *Surfaces) devicesLines(sf surface) []panelLine {
 
 // healthLines renders the device.health payload field by field. A field the core
 // did not report says so; nothing is substituted for it.
-func healthLines(h map[string]any) []panelLine {
+func (s *Surfaces) healthLines(h map[string]any) []panelLine {
 	lines := []panelLine{fieldLine("hostname", orNotReported(deviceString(h, "hostname")))}
 	lines = append(lines, fieldLine("version", orNotReported(deviceString(h, "version"))))
 	if secs, ok := deviceNumber(h, "uptime_s"); ok {
@@ -992,7 +990,7 @@ func healthLines(h map[string]any) []panelLine {
 	lines = append(lines, fieldLine("memory", memoryPair(h)))
 	lines = append(lines, fieldLine("disk", sizePair(h, "disk_gb", "GB")))
 	if c, ok := numberFloat(mustField(h, "temperature_c")); ok {
-		lines = append(lines, fieldLine("temperature", fmt.Sprintf("%.1f °C", c)))
+		lines = append(lines, fieldLine("temperature", fmt.Sprintf("%.1f%s", c, s.degreeUnit())))
 	} else {
 		lines = append(lines, fieldLine("temperature", "not reported"))
 	}
@@ -1003,7 +1001,7 @@ func healthLines(h map[string]any) []panelLine {
 // fact this client holds or a control it really has; a control it does not have
 // is named as missing rather than drawn as if it worked.
 func (s *Surfaces) settingsLines(sf surface) []panelLine {
-	lines := []panelLine{{text: "", style: muted}, {text: "Connection", style: sectionStyle}}
+	lines := []panelLine{{text: "", style: muted}, {text: "Connection", style: s.sectionStyle()}}
 	core := "connected over ACP stdio"
 	if !s.facts.Connected {
 		core = "not connected — no core has answered initialize in this session"
@@ -1021,17 +1019,17 @@ func (s *Surfaces) settingsLines(sf surface) []panelLine {
 		lines = append(lines, fieldLine("muse", "— none: no Muse is paired"))
 	}
 	if s.facts.SessionID != "" {
-		lines = append(lines, fieldLine("session", shortID(s.facts.SessionID)+"…"))
+		lines = append(lines, fieldLine("session", shortID(s.facts.SessionID)+s.ellipsis()))
 	}
 
 	lines = append(lines, panelLine{text: "", style: muted})
-	lines = append(lines, panelLine{text: "Appearance", style: sectionStyle})
+	lines = append(lines, panelLine{text: "Appearance", style: s.sectionStyle()})
 	lines = append(lines, fieldLine("theme", s.themeNote))
 
-	lines = append(lines, diagnosticsLines(s.diagnostics, s.diagnosticsWhere)...)
+	lines = append(lines, s.diagnosticsLines(s.diagnostics, s.diagnosticsWhere)...)
 
 	lines = append(lines, panelLine{text: "", style: muted})
-	lines = append(lines, panelLine{text: "Keys", style: sectionStyle})
+	lines = append(lines, panelLine{text: "Keys", style: s.sectionStyle()})
 	for _, entry := range RailEntries() {
 		lines = append(lines, fieldLine("alt+"+string(entry.Key), entry.Title))
 	}
@@ -1318,6 +1316,23 @@ func humanUptime(seconds int) string {
 	}
 }
 
+// ellipsis is the truncation mark for this tier. The glyph table already carries
+// "…" and its "..." fallback, so the panel asks for it rather than pasting the
+// unicode form into a sentence (the defect class swarm-mueb found).
+func (s *Surfaces) ellipsis() string {
+	return s.chrome.glyphs.Text(GlyphEllipsis)
+}
+
+// degreeUnit is the temperature unit in the form the tier can draw. The degree
+// sign is copy rather than a state glyph, so it is not in the fold table: mono
+// prints "C" and says what it means without a symbol a dumb terminal mangles.
+func (s *Surfaces) degreeUnit() string {
+	if s.tier == TierMono {
+		return " C"
+	}
+	return " °C"
+}
+
 // monoProse folds a sentence to ASCII for the mono tier and leaves it alone at
 // every other tier: the copy keeps its typography, the mono frame keeps the
 // tier's ASCII promise (swarm-mueb).
@@ -1328,12 +1343,30 @@ func monoProse(tier Tier, text string) string {
 	return text
 }
 
+// panelTitleStyle is the panel's title: emphasis on the accent role, resolved
+// from the panel's own tier. It is a method rather than a package-level style
+// because a package-level one freezes whatever tier the process detected at
+// start - the defect that kept a rounded box in monochrome frames (swarm-erj.71).
+func (s *Surfaces) panelTitleStyle() lipgloss.Style {
+	return s.chrome.tokens.EmphasisStyle(RoleAccent)
+}
+
+// sectionStyle is a second-level heading inside a panel. It takes its emphasis
+// from body ink rather than a second hue, so the hierarchy is weight and a
+// reader without colour still sees a heading.
+func (s *Surfaces) sectionStyle() lipgloss.Style {
+	return s.chrome.tokens.EmphasisStyle(RoleInk)
+}
+
 // boxStyle is the panel's statement box at the panel's tier: rounded corners are
 // chrome for the colour tiers, and ASCII for mono (borderFor already draws that
 // distinction for the rest of the UI).
 func (s *Surfaces) boxStyle() lipgloss.Style {
-	return lipgloss.NewStyle().
-		Border(borderFor(s.tier)).
-		BorderForeground(lipgloss.Color("11")).
-		Padding(0, 1)
+	box := lipgloss.NewStyle().Border(borderFor(s.tier)).Padding(0, 1)
+	if s.chrome.tokens.Tier().HasColour() {
+		// Attention that is not a failure: the same role the panel's warning
+		// words carry, instead of a colour number written here.
+		box = box.BorderForeground(s.chrome.tokens.Colour(RoleWarn))
+	}
+	return box
 }

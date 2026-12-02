@@ -723,6 +723,9 @@ func (m Model) conversationBlock(w, h int) string {
 	// cell too generous and the last character becomes that ellipsis.
 	avail := max(m.input.Width-ansi.StringWidth(m.input.Prompt)-1, 1)
 	m.input.Placeholder = fitWidth(m.input.Placeholder, avail, m.ell())
+	// m.styles.input is tokens.InputStyle for this model's tier: one definition of
+	// the composer's box, so it cannot be rounded in mono while the token set says
+	// otherwise (swarm-erj.33).
 	ls = append(ls, strings.Split(m.styles.input.Render(m.input.View()), "\n")...)
 	ls = append(ls, m.controlLine(w))
 	return styledBlock(ls, w, h, m.paneStyle(), m.ell())

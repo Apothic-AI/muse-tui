@@ -1,0 +1,27 @@
+# golden tier=16 width=72
+[1;95m▣ Devices[0m
+────────────────────────────────────────────────────────────────────────
+This machine, the Link it holds, and the device health muse-core
+reports.
+
+[1;37mLink[0m
+  transport    real
+  paired       yes
+  registered   yes
+  muse         vici-muse
+  node id      node-abc123
+  detail       registered over the paired Link
+registered — these values are served through the Link SDK for the paired
+Muse.
+
+[1;37mDevice health · device.health[0m
+  hostname     vici
+  version      musegadget/0.4.2
+  uptime       1d 1h
+  load 1/5/15  0.50 0.25 0.10
+  memory       11.8 GiB free of 31.2 GiB
+  disk         123.4 GB free of 456.7 GB
+  temperature  52.4 °C
+
+alt+d reads link/status and device.health again
+esc back to the conversation · alt+<key> opens another surface

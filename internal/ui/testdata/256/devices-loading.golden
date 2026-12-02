@@ -1,0 +1,26 @@
+# golden tier=256 width=72
+[1;38;5;111m▣ Devices[0m
+────────────────────────────────────────────────────────────────────────
+This machine, the Link it holds, and the device health muse-core
+reports.
+
+[1;38;5;111m● ○ ○[0m [38;5;252mreading device status[0m [38;5;245m·[0m [38;5;245mesc to leave[0m
+esc leaves at once — the read keeps going in the background
+
+The panel is waiting for the core, not empty: no values are shown yet.
+
+[1;38;5;252mLink[0m
+  transport    mock
+  paired       no
+  registered   not read yet
+  muse         — none: no Muse is paired
+  node id      not read yet
+mock Link — no gadget and no live Muse are involved: the health below is
+this host's, answered by muse-core's mock transport, not read from a
+device.
+
+[1;38;5;252mDevice health · device.health[0m
+not read yet — no device.health reply has arrived in this session
+
+alt+d reads link/status and device.health again
+esc back to the conversation · alt+<key> opens another surface

@@ -213,11 +213,17 @@ func monoText(text string) string {
 
 // monoFallback is the ASCII form of everything the panels draw that is not a
 // GlyphID: box drawing, the surface icons, and the punctuation the copy uses.
+//
+// Every entry is ONE cell wide. monoText can run after the layout has chosen where
+// lines break - the shell folds its finished view - so a fallback that is wider
+// than the rune it replaces would push a fitted line past the width it was fitted
+// to. That is why "…" folds to "." and not to the glyph table's "..." : the table
+// form is for copy drawn before layout, the one-cell form is for a finished frame.
 var monoFallback = map[rune]string{
 	'─': "-", '│': "|", '┌': "+", '┐': "+", '└': "+", '┘': "+",
 	'├': "+", '┤': "+", '┬': "+", '┴': "+", '┼': "+",
 	'╭': "+", '╮': "+", '╰': "+", '╯': "+", '╴': "+", '╵': "+",
-	'—': "-", '·': "*", '⚠': "!",
+	'—': "-", '·': "*", '⚠': "!", '…': ".",
 	'●': "*", '○': "o", '◧': "#", '◈': "*", '✧': "*", '◎': "o",
 	'▤': "#", '▣': "#", '⌗': "#", '☰': "=", '✦': "*",
 }

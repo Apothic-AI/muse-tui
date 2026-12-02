@@ -1,0 +1,32 @@
+# golden tier=truecolor width=72
+[1;38;5;111m▣ Devices[0m
+────────────────────────────────────────────────────────────────────────
+This machine, the Link it holds, and the device health muse-core
+reports.
+
+[1;38;5;252mLink[0m
+  transport    mock
+  paired       no
+  registered   no
+  muse         — none: no Muse is paired
+  node id      — none: mock Link has no pairing identity
+mock Link — no gadget and no live Muse are involved: the health below is
+this host's, answered by muse-core's mock transport, not read from a
+device.
+
+[38;5;221m╭─────────────────────────────────────────────────────────────────────╮[0m
+[38;5;221m│[0m link/status did not answer: muse-core closed the connection.        [38;5;221m│[0m
+[38;5;221m│[0m Transport and pairing above are from the launch handshake; anything [38;5;221m│[0m
+[38;5;221m│[0m only a fresh read supplies is marked not read. Press alt+d to read  [38;5;221m│[0m
+[38;5;221m│[0m again.                                                              [38;5;221m│[0m
+[38;5;221m╰─────────────────────────────────────────────────────────────────────╯[0m
+
+[1;38;5;252mDevice health · device.health[0m
+[38;5;221m╭───────────────────────────────────────────────────────────────────╮[0m
+[38;5;221m│[0m device.health did not answer: muse-core closed the connection. No [38;5;221m│[0m
+[38;5;221m│[0m health numbers are shown, because none were read. Press alt+d to  [38;5;221m│[0m
+[38;5;221m│[0m read again.                                                       [38;5;221m│[0m
+[38;5;221m╰───────────────────────────────────────────────────────────────────╯[0m
+
+alt+d reads link/status and device.health again
+esc back to the conversation · alt+<key> opens another surface

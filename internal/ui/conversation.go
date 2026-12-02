@@ -209,7 +209,10 @@ func (m Model) agentHeaderLines(w int) []string {
 	// middle, keeping both ends, because the end is usually what distinguishes
 	// two chats that start the same way.
 	room := w - ansi.StringWidth("Muse  ") - ansi.StringWidth(right) - 1
-	title = truncateLabel(title, max(room, 4), m.glyphsFor().Text(GlyphEllipsis))
+	// The mark is the tier's - m.ell() is m.glyphsFor().Text(GlyphEllipsis) - and
+	// truncateLabel measures it, so "..." at mono costs three cells of room and
+	// still cannot push the row past w.
+	title = truncateLabel(title, max(room, 4), m.ell())
 	left := assistantStyle.Render("Muse") + "  " + title
 	return []string{m.row(left, right, w), m.statusStyledAt(w)}
 }

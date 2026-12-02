@@ -245,14 +245,14 @@ func readCmd(send sendFunc, id SurfaceID, method string) tea.Cmd {
 // answer is one fact and "this build has no row renderer" is another; both are
 // said, so a reader cannot mistake the second for the first and take an unparsed
 // reply for an empty surface.
-func answeredLines(sf surface, answer surfaceAnswer) []panelLine {
+func (s *Surfaces) answeredLines(sf surface, answer surfaceAnswer) []panelLine {
 	head := "answered · " + answer.method
 	if answer.err != nil {
 		head = "did not answer · " + answer.method
 	}
 	lines := []panelLine{
 		{text: "", style: muted},
-		{text: head, style: sectionStyle},
+		{text: head, style: s.sectionStyle()},
 	}
 	if answer.err != nil {
 		lines = append(lines, panelLine{text: answer.err.Error(), style: warnStyle})

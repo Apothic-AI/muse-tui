@@ -300,28 +300,34 @@ func TestCtrlCQuitsFromASurface(t *testing.T) {
 // The Devices panel inside the real shell frame: rail, chats column and the
 // panel in place of the conversation, with the live read it made when it opened.
 func TestGoldenDevicesInTheShell(t *testing.T) {
-	m := sized(t, fixtureTier(t, Tier256, "chat-main-1", goldenEntries()), 100, 28)
-	m = withDevices(t, m, devicesSource(t, mockHealth()))
-	m, cmd := press(t, m, altKey('d'))
-	m = deliver(t, m, cmd)
-	legacyGolden(t, "shell-devices", trimmed(m.View()))
+	for _, tier := range allTiers {
+		m := sized(t, fixtureTier(t, tier, "chat-main-1", goldenEntries()), 100, 28)
+		m = withDevices(t, m, devicesSource(t, mockHealth()))
+		m, cmd := press(t, m, altKey('d'))
+		m = deliver(t, m, cmd)
+		frame(t, tier, 100, "shell-devices", func(Tokens, Glyphs, Motion) []string { return splitView(trimmed(m.View())) })
+	}
 }
 
 // A failed first read: the reason, and no rows standing in for a device.
 func TestGoldenDevicesFirstReadFailure(t *testing.T) {
-	m := sized(t, fixtureTier(t, Tier256, "chat-main-1", goldenEntries()), 100, 28)
-	m = withDevices(t, m, func(method string, params map[string]any) (map[string]any, error) {
-		return nil, errors.New("muse-core closed the connection")
-	})
-	m, cmd := press(t, m, altKey('d'))
-	m = deliver(t, m, cmd)
-	frame(t, Tier256, 100, "shell-devices-failed", func(Tokens, Glyphs, Motion) []string { return lines(trimmed(m.View())) })
+	for _, tier := range allTiers {
+		m := sized(t, fixtureTier(t, tier, "chat-main-1", goldenEntries()), 100, 28)
+		m = withDevices(t, m, func(method string, params map[string]any) (map[string]any, error) {
+			return nil, errors.New("muse-core closed the connection")
+		})
+		m, cmd := press(t, m, altKey('d'))
+		m = deliver(t, m, cmd)
+		frame(t, tier, 100, "shell-devices-failed", func(Tokens, Glyphs, Motion) []string { return splitView(trimmed(m.View())) })
+	}
 }
 
 // An unavailable surface in the shell: its layout and its gap sentence, with the
 // conversation intact behind it.
 func TestGoldenFeedUnavailableInTheShell(t *testing.T) {
-	m := sized(t, fixtureTier(t, Tier256, "chat-main-1", goldenEntries()), 100, 14)
-	m, _ = press(t, m, altKey('f'))
-	legacyGolden(t, "shell-feed-unavailable", trimmed(m.View()))
+	for _, tier := range allTiers {
+		m := sized(t, fixtureTier(t, tier, "chat-main-1", goldenEntries()), 100, 14)
+		m, _ = press(t, m, altKey('f'))
+		frame(t, tier, 100, "shell-feed-unavailable", func(Tokens, Glyphs, Motion) []string { return splitView(trimmed(m.View())) })
+	}
 }

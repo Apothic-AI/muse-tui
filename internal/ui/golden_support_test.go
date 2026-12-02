@@ -247,8 +247,8 @@ func goldenDiff(recorded, drawn string) string {
 	return fmt.Sprintf("the recording has %d lines and the frame has %d", len(have), len(want))
 }
 
-// lines is a rendered view as frame lines. A View may or may not end in a newline;
+// splitView is a rendered view as frame lines. A View may or may not end in a newline;
 // that newline is not part of the frame, so it is removed before splitting.
-func lines(view string) []string {
+func splitView(view string) []string {
 	return strings.Split(strings.TrimRight(view, "\n"), "\n")
 }

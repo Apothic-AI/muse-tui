@@ -1,0 +1,30 @@
+# golden tier=truecolor width=72
+[1;38;5;111m☰ Settings[0m
+────────────────────────────────────────────────────────────────────────
+Connection, appearance and keys for this client.
+
+[1;38;5;252mConnection[0m
+  core         connected over ACP stdio
+  transport    mock
+  paired       no
+  muse         — none: no Muse is paired
+  session      3f2a1b7c…
+
+[1;38;5;252mAppearance[0m
+  theme        not switchable in this build — light, dark and system
+               themes are the shell's work (swarm-erj.30)
+
+[1;38;5;252mDiagnostics · core stderr (not Muse)[0m
+  stderr       no core is attached to read
+
+[1;38;5;252mKeys[0m
+  alt+c        Chats
+  alt+f        Feed
+  alt+i        Ideas
+  alt+g        Goals
+  alt+l        Library
+  alt+d        Devices
+  alt+s        Spaces
+  alt+,        Settings
+
+esc back to the conversation · alt+<key> opens another surface

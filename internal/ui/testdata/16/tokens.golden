@@ -1,0 +1,9 @@
+# golden tier=16 width=80
+[100m [0m[1;95;100m ✦ muse [0m[100m [0m  [90msession 01a2307b[0m  [90mlink: mock[0m  [90mpaired: no[0m
+
+[1;37myou[0m   hello Muse
+[1;95mMuse[0m  the link is up
+
+[1;95m● working[0m [90m· 4s · esc to stop[0m
+[1;31m✗ failed[0m [90m· link is not registered · press r[0m
+[1;34m◇ mock[0m [90m· nothing verified[0m

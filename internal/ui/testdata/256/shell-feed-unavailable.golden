@@ -1,0 +1,15 @@
+# golden tier=256 width=100
+✦ muse · quality: 256 · session chat-mai… · link: mock · paired: no · theme: dark
+ Chats   │Search chats…                 │◈ Feed
+ Search  │  menu: archived (1)          │───────────────────────────────────────────────────────────
+>Feed    │──────────────────────────────│Muse's daily briefing: what it read, noticed and posted
+ Ideas   │ MAIN CHAT                    │since yesterday.
+ Goals   │>   Fix the build             │
+ Library │──────────────────────────────│⚠ unavailable over Link
+ Devices │ SIDE CHATS              + new│Link has no feed method, so muse-core cannot read Muse's
+         │    Read the plan             │daily briefing and this panel shows the Feed's layout with
+         │                              │no posts in it: unavailable, not empty.
+         │                              │closing it: swarm-72k — Link read methods for these
+         │                              │surfaces
+         │                              │
+› Menu   │                              │No rows are drawn here: a placeholder would read as real

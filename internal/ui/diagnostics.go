@@ -68,10 +68,10 @@ func (m Model) stderrReport() string {
 // diagnosticsLines is the Settings panel's section: where the log is, then the
 // same tail as /logs. A nil reader means no core is wired, which is said rather
 // than drawn as an empty section.
-func diagnosticsLines(read func() ([]string, string), where func() string) []panelLine {
+func (s *Surfaces) diagnosticsLines(read func() ([]string, string), where func() string) []panelLine {
 	lines := []panelLine{
 		{text: "", style: muted},
-		{text: "Diagnostics · core stderr (not Muse)", style: sectionStyle},
+		{text: "Diagnostics · core stderr (not Muse)", style: s.sectionStyle()},
 	}
 	if where != nil {
 		lines = append(lines, panelLine{text: where(), style: muted})

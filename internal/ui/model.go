@@ -755,7 +755,21 @@ func (m Model) View() string {
 	if m.quitting {
 		return "Goodbye.\n"
 	}
-	return m.shellView()
+	return m.foldForTier(m.shellView())
+}
+
+// foldForTier is the shell's last step on the way to the terminal: at mono every
+// symbol the frame draws outside the glyph table - separators in prose, an em
+// dash, a box that a style rather than a line drew - becomes its ASCII form.
+//
+// It is a fold at the draw site, not a second copy of the copy: the strings keep
+// their typography, and the colour tiers are untouched. The glyph table still
+// owns everything that carries state; this owns the punctuation between it.
+func (m Model) foldForTier(view string) string {
+	if m.motion.Tier() != TierMono {
+		return view
+	}
+	return monoText(view)
 }
 
 func (m *Model) render() {
@@ -817,6 +831,9 @@ func (m Model) runSlash(text string) tea.Cmd {
 	case "new":
 		return m.newSessionCmd
 	case "health":
+		// swarm-erj.54's decoder: one reply layer for every device command, so
+		// /health and the Devices panel read the same payload through the same
+		// decoder instead of each formatting it (swarm-erj.33 resolves here).
 		return m.extRender(deviceHealthMethod, nil, "health", healthReply)
 	case "status":
 		return m.extRender(linkStatusMethod, nil, "link status", statusReply)
@@ -875,6 +892,7 @@ const (
 
 const (
 	// inputHint is the input placeholder while no confirmation is pending.
+	// No ellipsis: it is prose, not truncation, and mono may not draw U+2026.
 	inputHint = "Message Muse  ( /help for commands )"
 
 	fileWriteMethod = "_ai.apothic/muse/device/file_write"

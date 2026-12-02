@@ -14,7 +14,12 @@ import "github.com/charmbracelet/lipgloss"
 
 // uiStyles is one tier's resolved style set.
 type uiStyles struct {
-	muted, header, user, assistant, tool, failure, warn, input, err lipgloss.Style
+	muted, header, user, assistant, tool, failure, warn, err lipgloss.Style
+
+	// input is the composer's box. It is tokens.InputStyle and nothing else: the
+	// shape decision (rounded or ASCII) belongs to the token layer, and a second
+	// copy of the style here is what kept a rounded box in monochrome frames.
+	input lipgloss.Style
 }
 
 // stylesForTokens resolves the chrome for a tier. It never reads the
@@ -26,16 +31,12 @@ func stylesForTokens(t Tokens) uiStyles {
 		// Mono: padding is layout and stays; weight and colour go.
 		header = lipgloss.NewStyle().Padding(0, 1)
 	}
-	// The box's shape is chrome, not a state marker, so it is the same box at
-	// every colour tier. Its CHARACTERS are not though: mono is ASCII only
-	// (swarm-mueb), and a rounded box is box-drawing characters. borderFor owns
-	// that decision so the composer cannot drift from the rest of the chrome.
-	input := lipgloss.NewStyle().
-		Border(borderFor(t.Tier())).
-		Padding(0, 1)
-	if t.Tier().HasColour() {
-		input = input.BorderForeground(t.Colour(RoleAccent))
-	}
+	// The composer's box is not built here. tokens.InputStyle owns it, because a
+	// second copy of this style is what kept a rounded box in monochrome frames:
+	// the copy is what the shell painted, so the token set's ASCII border was true
+	// of the method and false of the screen (swarm-erj.33, swarm-mueb). .69's
+	// tier-resolved borderFor call and this decision agree; only one of them may
+	// hold the style.
 	failure := t.EmphasisStyle(RoleError)
 	if t.Bolds() {
 		failure = failure.Underline(true)
@@ -48,8 +49,8 @@ func stylesForTokens(t Tokens) uiStyles {
 		tool:      t.EmphasisStyle(RoleOK),
 		failure:   failure,
 		warn:      t.EmphasisStyle(RoleWarn),
-		input:     input,
 		err:       t.EmphasisStyle(RoleError),
+		input:     t.InputStyle(),
 	}
 }
 
@@ -75,8 +76,6 @@ var (
 	// warnStyle marks a deliberate non-error outcome, such as a cancelled
 	// write or a pending confirmation: attention, not failure.
 	warnStyle = defaultStyles.warn
-
-	inputStyle = defaultStyles.input
 
 	errStyle = defaultStyles.err
 )

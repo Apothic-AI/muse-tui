@@ -259,8 +259,10 @@ func devicesSourceStatus(t *testing.T) DeviceStatus {
 // The loading panel has a golden frame of its own: the shell around it must not
 // change when a wait is added.
 func TestGoldenDevicesLoadingInTheShell(t *testing.T) {
-	m := loadingModel(t, Tier256, 100, 28)
-	frame(t, Tier256, 100, "shell-devices-loading", func(Tokens, Glyphs, Motion) []string {
-		return lines(trimmed(m.View()))
-	})
+	for _, tier := range allTiers {
+		m := loadingModel(t, tier, 100, 28)
+		frame(t, tier, 100, "shell-devices-loading", func(Tokens, Glyphs, Motion) []string {
+			return splitView(trimmed(m.View()))
+		})
+	}
 }
