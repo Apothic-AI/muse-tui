@@ -10,9 +10,9 @@ package lifecycle
 //
 //	go test -tags wall ./internal/lifecycle -run TestWall -v
 //
-// A clause that headless cannot honestly express is a Skip with the reason, not
-// a fake green. The restart loop and the conversation it preserves live in the
-// interactive TUI; inventing a headless assertion for them would prove nothing.
+// There are no Skips: the clauses headless could not express were promoted into
+// internal/ui's scripted-core tests (swarm-ldb4), which drive the supervisor
+// with real cores instead of a terminal.
 
 import (
 	"bytes"
@@ -106,22 +106,6 @@ func holder(t *testing.T, app, core, stateDir string) (*exec.Cmd, *bytes.Buffer,
 	return cmd, &buf, stop
 }
 
-// TestWallRestartAfterMidTurnDeath (swarm-erj.36): the conversation survives the
-// core dying mid-turn: the TUI stays up, reports "restarting (1/5)", the
-// interrupted turn is labelled rather than rewritten as success, and the next
-// prompt reaches a new core. Headless is one prompt and exit, so it cannot
-// honestly express any of that; this is a Skip until the supervisor exists.
-func TestWallRestartAfterMidTurnDeath(t *testing.T) {
-	t.Skip("swarm-erj.36 owes the supervisor: restart, interrupted-turn labelling and the next prompt are interactive-TUI behaviour, and headless exits after one prompt")
-}
-
-// TestWallGiveUpAfterExhaustion (swarm-erj.36): six kills in a bounded window
-// end in a give-up banner and no further spawns. Same reason as above: the
-// assertion is about a process that keeps running.
-func TestWallGiveUpAfterExhaustion(t *testing.T) {
-	t.Skip("swarm-erj.36 owes the supervisor: exhaustion is a property of the restart loop, which headless does not have")
-}
-
 // TestWallSecondInstanceRefused (swarm-erj.39): while one instance is live in a
 // state root, a second with the same state root must refuse to start rather than
 // race it for the core. Asserted against the lock the contract names.
@@ -167,7 +151,7 @@ func TestWallCorePidRecordWritten(t *testing.T) {
 	}
 }
 
-// TestLifecycleSIGINTLeavesNoCore (swarm-erj.36): an interrupt to the app must
+// TestLifecycleSIGINTLeavesNoCore (swarm-njji): an interrupt to the app must
 // take the core with it. The child is only in a group of its own if the app put
 // it there; today the core is orphaned and outlives its parent.
 func TestLifecycleSIGINTLeavesNoCore(t *testing.T) {
@@ -215,5 +199,5 @@ func TestLifecycleSIGINTLeavesNoCore(t *testing.T) {
 			return // the core is gone: the clause holds
 		}
 	}
-	t.Fatalf("swarm-erj.36 owes this: the core (pid %d) was still alive 2s after SIGINT; the app does not put the core in its own process group", corePID)
+	t.Fatalf("swarm-njji owes this: the core (pid %d) was still alive 2s after SIGINT; the app does not put the core in its own process group", corePID)
 }

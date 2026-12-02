@@ -157,6 +157,13 @@ func main() {
 			result(r.ID, map[string]any{"sessionId": sessionID})
 		case "session/load":
 			result(r.ID, map[string]any{})
+			if fault == "crash_after_new" {
+				// Let the reply cross the pipe first: this models a core that
+				// crashed, not one that refused the handshake.
+				time.Sleep(50 * time.Millisecond)
+				os.Stderr.WriteString("fake core: dying after the handshake now" + string([]byte{10}))
+				os.Exit(17)
+			}
 		case "session/prompt":
 			if fault == "die_mid_turn" || fault == "exit_17" {
 				update("agent_message_chunk", "partial before the fall: ")
