@@ -24,7 +24,9 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -44,12 +46,48 @@ import (
 // the glyph table.
 var parityTiers = []Tier{Tier16, Tier256, TierTruecolor}
 
-// fourTierOwedElsewhere names the frames whose four-tier coverage belongs to a
-// test this lane does not own. They are listed rather than skipped silently: a gap
-// with an owner is still a gap, and the next person should see whose it is.
-var fourTierOwedElsewhere = map[string]string{
-	"shell-devices-failed":  "swarm-erj.71 (surfaces owns surfaces_shell_test.go)",
-	"shell-devices-loading": "swarm-erj.71 (surfaces owns surfaces_wait_test.go)",
+// pendingFourTierCoverage is a RATCHET, not an exemption list.
+//
+// TARGET: EMPTY, before v1 signs off. A tier nobody recorded is a tier nobody
+// looked at, and the whole point of swift-jrbn was that a believed tier hides real
+// defects (a rounded composer box, a placeholder ellipsis, U+00B7 separators, all
+// of which looked fine). Every entry here is a family whose frames are drawn at
+// fewer than four tiers because the TEST THAT DRAWS THEM loops over fewer tiers.
+// UPDATE_GOLDEN cannot create them; the owning test must draw them.
+//
+// The two edges that make it a ratchet rather than a bin of excuses:
+//
+//   - it cannot GROW silently. A family that is not listed and is not recorded at
+//     all four tiers still fails, so adding a two-tier family means editing this
+//     map in a reviewed change, which is the point of review.
+//   - it must SHRINK. An entry that is no longer needed is a red, not a comment
+//     (see TestPendingTierCoverageOnlyShrinks): once the owning bead extends its
+//     loop, the recordings appear and the stale entry fails until it is removed.
+//
+// The owner is required and must name a bead, because "we know" is not
+// attributable and a debt without a debtor is how tolerance creeps in.
+var pendingFourTierCoverage = map[string]string{
+	// swarm-erj.52 (wizard-ux): its golden test loops over mono and 256 only.
+	"approval_card":              "swarm-erj.52",
+	"artread":                    "swarm-erj.52",
+	"artwrite":                   "swarm-erj.52",
+	"artwrite_failed":            "swarm-erj.52",
+	"bubble_assistant_streaming": "swarm-erj.52",
+	"bubble_failed":              "swarm-erj.52",
+	"bubble_user":                "swarm-erj.52",
+	"chip_collapsed":             "swarm-erj.52",
+	"chip_expanded":              "swarm-erj.52",
+	"question_card":              "swarm-erj.52",
+	"status_failed":              "swarm-erj.52",
+	"status_idle":                "swarm-erj.52",
+	"status_mock":                "swarm-erj.52",
+	"status_needs_you":           "swarm-erj.52",
+	"status_restored":            "swarm-erj.52",
+	"status_thinking":            "swarm-erj.52",
+	"status_tool":                "swarm-erj.52",
+	// swarm-erj.71 (surfaces): recorded only at 256 by its own shell test.
+	"shell-devices-failed":  "swarm-erj.71",
+	"shell-devices-loading": "swarm-erj.71",
 }
 
 // tierVariantReason reports whether a frame name declares a legitimate per-tier
@@ -203,8 +241,9 @@ func TestEveryTierInvariantFrameIsRecordedAtAllFourTiers(t *testing.T) {
 			t.Logf("%s varies by tier: %s", name, reason)
 			continue
 		}
-		if owner, owed := fourTierOwedElsewhere[name]; owed {
-			t.Logf("%s: four-tier coverage is owed by %s", name, owner)
+		if owner, owed := pendingFourTierCoverage[name]; owed {
+			// One debt line, not one per missing tier: the debt is per family.
+			t.Logf("DEBT %s: four-tier coverage owed by %s (target: this list empty before v1)", name, owner)
 			continue
 		}
 		for _, tier := range allTiers {
@@ -354,5 +393,92 @@ func TestFrameEscapesBelongToTheirTierFamily(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+// TestPendingTierCoverageOnlyShrinks is the ratchet's closing edge.
+//
+// A debt entry is only allowed while it is BOTH attributable and still owed:
+//
+//   - the owner must name a bead, because "we know" is not attributable;
+//   - the family must still exist at 256, or the entry is a ghost;
+//   - the family must STILL be missing at least one tier. The moment the owning
+//     bead extends its loop, the recordings appear, and this entry becomes a red
+//     telling the next person to delete it. That is what stops the list becoming
+//     a permanent home for families nobody will ever finish: a ratchet with no
+//     closing rule is just tolerance with better manners.
+//
+// The growing edge is enforced in the coverage test: an unlisted family that is
+// not recorded at all four tiers fails there, so the only way onto this list is a
+// reviewed edit to the map above.
+func TestPendingTierCoverageOnlyShrinks(t *testing.T) {
+	recordedAt := func(tier Tier, name string) bool {
+		_, err := os.Stat(filepath.Join("testdata", tier.String(), name+".golden"))
+		return err == nil
+	}
+	names := map[string]bool{}
+	for _, n := range frameNamesAt(t, Tier256) {
+		names[n] = true
+	}
+	// Bead ids in this space look like swarm-erj.52, swarm-51sj and swarm-njji, so
+	// the pattern allows letters, digits, dots and hyphens after the prefix.
+	for family, owner := range pendingFourTierCoverage {
+		if problem := pendingEntryProblem(family, owner, names[family], func(tier Tier) bool {
+			return recordedAt(tier, family)
+		}); problem != "" {
+			t.Errorf("%s", problem)
+		}
+	}
+}
+
+// beadIDPattern is what an attributable owner looks like. Bead ids in this space
+// are swarm-erj.52, swarm-51sj and swarm-njji, so letters, digits, dots and hyphens
+// are allowed after the prefix.
+var beadIDPattern = regexp.MustCompile("^swarm-[a-z0-9][a-z0-9.-]*$")
+
+// pendingEntryProblem returns what is wrong with one debt entry, or "". It is a
+// value-returning function so the closing rules can be proved by a test rather
+// than only exercised by whatever the tree happens to contain today.
+func pendingEntryProblem(family, owner string, existsAt256 bool, recorded func(Tier) bool) string {
+	if !beadIDPattern.MatchString(owner) {
+		return family + ": owner " + strconv.Quote(owner) +
+			" does not name a bead; a debt without a debtor is how tolerance creeps in"
+	}
+	if !existsAt256 {
+		return family + " is on the pending list but has no frame at 256: a ghost entry must be removed"
+	}
+	missing := 0
+	for _, tier := range allTiers {
+		if !recorded(tier) {
+			missing++
+		}
+	}
+	if missing == 0 {
+		return family + " is now recorded at all four tiers: remove it from pendingFourTierCoverage " +
+			"(the list only shrinks - target: empty before v1)"
+	}
+	return ""
+}
+
+// The closing rules have teeth: a stale entry, a ghost and an unattributable owner
+// are all reported by name, so the ratchet cannot quietly become a permanent home.
+func TestPendingEntryRulesCatchStaleGhostAndUnattributed(t *testing.T) {
+	all := func(Tier) bool { return true }
+	none := func(Tier) bool { return false }
+
+	stale := pendingEntryProblem("status_idle", "swarm-erj.52", true, all)
+	if !strings.Contains(stale, "remove it from pendingFourTierCoverage") {
+		t.Fatalf("a fully recorded family was not reported as stale: %q", stale)
+	}
+	ghost := pendingEntryProblem("no_such_frame", "swarm-erj.52", false, none)
+	if !strings.Contains(ghost, "ghost") {
+		t.Fatalf("a missing family was not reported as a ghost: %q", ghost)
+	}
+	unowned := pendingEntryProblem("status_idle", "someone-said-so", true, none)
+	if !strings.Contains(unowned, "does not name a bead") {
+		t.Fatalf("an unattributable owner was accepted: %q", unowned)
+	}
+	if ok := pendingEntryProblem("status_idle", "swarm-erj.52", true, none); ok != "" {
+		t.Fatalf("a live, attributable, still-owed entry was reported as a problem: %q", ok)
 	}
 }
