@@ -81,8 +81,21 @@ func TestSpawnMirrorsStderrToTheDiagnosticsLog(t *testing.T) {
 
 // A failing log must not stop the stderr capture or the ACP call: diagnostics are
 // never the reason a session fails.
+//
+// swarm-1hw9: both facts are WAITED for, never sampled once. The old version polled
+// the ring and read DiagnosticsErr() the moment the ring had a line, assuming "the
+// ring captured" implies "the sink was tried". It does not: the pump is
+// io.MultiWriter(ring, sink), so the ring is written first and the sink's lock is
+// taken after, and a read landing between them sees "not yet failed" and calls it
+// "did not fail". Measured, the window is a few instructions wide and is CLOSED by
+// a slow sink rather than widened by it (DiagnosticsErr blocks on the mutex the
+// write holds), which is exactly why the old shape failed once in ten thousand
+// loaded runs instead of always. Same class as swarm-erj.36 (stdout EOF read as an
+// exit) and swarm-erj.39 (/proc cmdline read inside the fork/exec window): an
+// observation of "not yet" reported as "did not". The product is right and the
+// TEST was wrong, so the fix is a poll with a deadline.
 func TestFailingDiagnosticsLogDoesNotBreakTheClient(t *testing.T) {
-	script := "echo 'noise on stderr' >&2; " +
+	script := "echo 'noise on stderr' >&2; ( sleep 0.2; echo 'noise after the failure' >&2 ) & " +
 		"printf '{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"ok\":true}}\\n'; sleep 1"
 	c, err := Spawn([]string{"/bin/sh", "-c", script}, nil, WithDiagnostics(failingWriter{}))
 	if err != nil {
@@ -98,14 +111,25 @@ func TestFailingDiagnosticsLogDoesNotBreakTheClient(t *testing.T) {
 		t.Fatalf("result = %s, want %s", got, want)
 	}
 
-	deadline := time.Now().Add(3 * time.Second)
-	for c.StderrEmpty() {
-		if time.Now().After(deadline) {
-			t.Fatal("the in-memory ring stopped capturing after the log failed")
+	// The failed write is an EVENT the sink records once, so poll for it. Reading
+	// it the instant the ring has a line is what swarm-1hw9 did: that samples the
+	// gap between the ring write and the sink write and reports "not yet failed"
+	// as "did not fail".
+	waitFor(t, "diagnostics error", func() string {
+		if err := c.DiagnosticsErr(); err != nil {
+			return err.Error()
 		}
-		time.Sleep(5 * time.Millisecond)
-	}
-	if c.DiagnosticsErr() == nil {
-		t.Fatal("the log failure was not recorded for the UI")
+		return ""
+	}, "no space left on device")
+
+	// And the capture continued past that failure: this line is written by the core
+	// in a later chunk, after the log was already broken, so it can only arrive if
+	// the copy goroutine survived the write error. Returning that error to io.Copy
+	// instead of swallowing it stops the pump and the line never appears.
+	tail := waitFor(t, "stderr ring", func() string {
+		return strings.Join(c.StderrTail(10), "\n")
+	}, "noise after the failure")
+	if !strings.Contains(tail, "noise on stderr") {
+		t.Fatalf("the ring kept %q; the line written before the log failed is missing", tail)
 	}
 }
