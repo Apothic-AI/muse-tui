@@ -5,16 +5,21 @@ package ui
 // utk1's clause (swarm-ww00): a REAL core that answers SLOWLY, so the bound's
 // sentence is measured from a process rather than invented by a clock.
 //
-// This file is a debt ledger, not a slow-test bucket: it stays tagged and red
-// until swarm-utk1's product change lands, and then it is MOVED into the default
-// suite, never copied.
+// swarm-utk1 HAS LANDED: at expiry the outcome is still-waiting and the frame draws
+// "the reply had not arrived within 60 seconds", which names the bound. That half is
+// green here.
 //
-// Mock Link against a real process. The TUI's transport field is set to real
-// because S6 refuses to send the hello in mock by design, and that refusal is
-// asserted in verify_realcore_test.go. Because of that the mock tag on the S6 frame
-// is NOT asserted here: a frame tagged mock is the rehearsal, and the rehearsal
-// never sends, so the two cannot both be true. This clause measures the wiring and
-// leaves the tag to the clause that can see it.
+// The other half is RED BY DESIGN and belongs to swarm-9x62, filed by the leader from
+// this clause's first run: the expiry screen no longer draws the message being
+// verified, so still-waiting's kept line ("the message is still in the chat") is not
+// what the screen shows. This clause stays tagged until 9x62 lands, then it is MOVED
+// into the default suite, never copied.
+//
+// Mock Link against a real process. The TUI's transport field is set to real because
+// S6 refuses to send the hello in mock by design (asserted in verify_realcore_test.go).
+// The S6 frame's mock tag is therefore NOT asserted here: a mock-tagged frame is the
+// rehearsal, and the rehearsal never sends, so the two cannot both hold. The leader
+// accepted that as the ruling; the rehearsal's S6 meaning is a copy decision.
 //
 // It pays the real 60 seconds on purpose. A test that shrinks the bound proves the
 // shrunken bound.
@@ -92,10 +97,16 @@ func TestWallSlowReplyDoesNotBecomeAVerdict(t *testing.T) {
 		t.Fatalf("the bound did not expire after %s; frame:\n%s", elapsed, flat)
 	}
 
-	timeSentence := wizard.SentenceFor(wizard.VerifyNoReply, m.verifyChars).What
+	// What the product says THIS outcome means, derived from the outcome the model
+	// recorded rather than named here. Naming an outcome lets a frame draw a
+	// different outcome's words and still pass, which is the defect this clause
+	// exists to catch - and it is how the first version of this line reported a
+	// false failure against utk1's correct copy.
+	outcome := m.verifyOutcome
+	words := wizard.SentenceFor(outcome, m.verifyChars)
 	seconds := fmt.Sprint(int(wizard.VerifyBound.Seconds()))
 	showsMessage := strings.Contains(flat, wizard.HelloMessage)
-	t.Logf("at the bound: outcome=%q sentence=%q showsMessage=%v", m.verifyOutcome, timeSentence, showsMessage)
+	t.Logf("at the bound: outcome=%q showsMessage=%v frame=%q", outcome, showsMessage, flat)
 
 	// The real reply now lands, after the bound.
 	var finished tea.Msg
@@ -128,21 +139,25 @@ func TestWallSlowReplyDoesNotBecomeAVerdict(t *testing.T) {
 	lateOutcome := m.verifyOutcome
 	t.Logf("after the late reply: outcome=%q chars=%d transcript=%q", lateOutcome, m.verifyChars, strings.TrimSpace(transcript))
 
-	// The bead's three items, each decided by what was measured rather than by a
-	// paraphrase of it.
-
-	// 1. A sentence about TIME, naming the bound, not a bare verdict.
-	if !strings.Contains(flat, timeSentence) || !strings.Contains(timeSentence, seconds) {
-		t.Errorf("item 1 FAILS: the expired screen does not carry a time sentence naming the %s second bound; sentence=%q frame:\n%s", seconds, timeSentence, flat)
+	// 1. A sentence about TIME, naming the bound, and never a verdict: at expiry the
+	// app has an absence of an answer, not an answer.
+	if outcome == wizard.VerifyNoReply {
+		t.Errorf("item 1 FAILS: the bound expired into %q - a verdict about a reply the app has not heard, decided at the moment it had only an absence of an answer", outcome)
+	}
+	if !strings.Contains(words.What, seconds) {
+		t.Errorf("item 1 FAILS: the sentence for %q (%q) does not name the %s second bound", outcome, words.What, seconds)
+	}
+	if !strings.Contains(flat, words.What) {
+		t.Errorf("item 1 FAILS: the frame does not draw the sentence belonging to the outcome it recorded (%q -> %q); frame:\n%s", outcome, words.What, flat)
 	}
 
-	// 2. The attempt survives: the message being verified stays inspectable, and a
-	// late reply is not frozen into the verdict the app reached before it arrived.
+	// 2. The attempt survives. Two halves: the person can still see what was being
+	// verified, and a reply that arrives late is not frozen out of the screen.
 	if !showsMessage {
-		t.Errorf("item 2 FAILS: after the bound the screen no longer shows the message being verified (%q), so the attempt is not inspectable; frame:\n%s", wizard.HelloMessage, flat)
+		t.Errorf("swarm-9x62 owes this (found while measuring utk1): after the bound the screen no longer draws the message being verified (%q), so its kept line (%q) is not what the screen shows; frame:\n%s", wizard.HelloMessage, words.Kept, flat)
 	}
-	if lateOutcome == wizard.VerifyNoReply {
-		t.Errorf("item 2 FAILS: the reply arrived after the bound and the outcome is still %q - a verdict reached when the app had only an absence of an answer", timeSentence)
+	if lateOutcome == outcome {
+		t.Errorf("item 2 FAILS: the reply arrived after the bound and the outcome is still %q (%q) - the late answer never reached the screen", outcome, words.What)
 	}
 	if !strings.Contains(strings.ToLower(transcript), "mock") {
 		t.Errorf("item 2 FAILS: the late reply is not visible in the transcript; transcript:\n%s", transcript)
