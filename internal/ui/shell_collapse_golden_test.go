@@ -31,7 +31,7 @@ func collapseDraw(t *testing.T, level Tier, width, height int) func(Tokens, Glyp
 // The middle shape: below the full-layout threshold the chats column folds into
 // the rail, and everything the rail names is still named.
 func TestGoldenCollapsedRailAtTwoTiers(t *testing.T) {
-	for _, level := range []Tier{TierMono, Tier256} {
+	for _, level := range allTiers {
 		level := level
 		t.Run(level.String(), func(t *testing.T) {
 			frame(t, level, 40, "shell-collapsed-40x12", collapseDraw(t, level, 40, 12))
@@ -43,7 +43,7 @@ func TestGoldenCollapsedRailAtTwoTiers(t *testing.T) {
 // This is where a "clip by model" regression would show up first, because there
 // is no second pane to absorb the overflow.
 func TestGoldenRailGoneAtTwoTiers(t *testing.T) {
-	for _, level := range []Tier{TierMono, Tier256} {
+	for _, level := range allTiers {
 		level := level
 		t.Run(level.String(), func(t *testing.T) {
 			frame(t, level, 20, "shell-rail-gone-20x10", collapseDraw(t, level, 20, 10))

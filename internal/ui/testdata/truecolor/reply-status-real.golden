@@ -1,0 +1,6 @@
+# golden tier=truecolor width=80
+  transport     real
+  paired        yes
+  registered    yes
+  node          a1b2c3
+  muse          Spark

@@ -1,0 +1,6 @@
+# golden tier=truecolor width=80
+  transport     mock
+  pairing       not available in mock
+  registered    not available in mock
+  node          not reported
+mock transport: no pairing, no live Muse

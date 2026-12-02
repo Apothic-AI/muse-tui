@@ -65,10 +65,11 @@ func replyLines(t *testing.T, f replyFixture) []string {
 	return strings.Split(body, "\n")
 }
 
-// TestReplyGoldens records every fixture at mono and 256. A reply that changes
-// its copy shows up as a diff of the whole block, at both tiers.
+// TestReplyGoldens records every fixture at all four tiers (swarm-jrbn): a tier
+// that is not recorded is a tier nobody has looked at. A reply that changes its
+// copy shows up as a diff of the whole block, at every tier.
 func TestReplyGoldens(t *testing.T) {
-	for _, tier := range []Tier{TierMono, Tier256} {
+	for _, tier := range allTiers {
 		for _, f := range replyFixtures() {
 			f := f
 			frame(t, tier, 80, f.name, func(Tokens, Glyphs, Motion) []string {
