@@ -3,11 +3,14 @@ package coreinstall
 import (
 	"context"
 	"fmt"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/Apothic-AI/muse-tui/internal/lifecycle"
 )
 
 // VersionInfo is what an installed launcher reports about itself.
@@ -21,17 +24,49 @@ type VersionInfo struct {
 // milliseconds; a launcher that hangs must not hang an install.
 const VerifyTimeout = 30 * time.Second
 
+// VerifyEnv is the environment a verification run gets: the SAME one the app
+// spawns the core with. It is not a convenience.
+//
+// A verifier that runs under a different environment from the runtime decides a
+// different fact: it either refuses a tree the app would run (a false negative)
+// or accepts one that dies at launch (a false positive, and the worse one,
+// because the fault then looks like a broken install). swarm-7jr2 measured the
+// negative on this machine: a release built with the PATH's python 3.14 passes
+// --version under the builder's PATH and exits 78 under the runtime's
+// /usr/bin:/bin, because the launcher checks the python it will actually get.
+func VerifyEnv(home string) []string {
+	return lifecycle.ChildEnv(home, os.Environ())
+}
+
 // VerifyDir runs <dir>/bin/muse-core --version and parses the one line it
 // prints: "muse-core <semver> protocol <int>" (muse-core's contract since
 // swarm-erj.34).
 //
 // This is the check that decides whether a directory may become current, so a
 // failure names the directory and what was printed rather than saying "invalid".
+// It runs under VerifyEnv, so what it proves is what the app will get, and it
+// gives the probe the caller's HOME because that is the home the app will give
+// the core it launches. A caller with no user session - a build - wants
+// VerifyDirAt with a throwaway home instead of inheriting a developer's.
 func VerifyDir(dir string) (VersionInfo, error) {
+	return VerifyDirAt(dir, os.Getenv(lifecycle.HomeKey))
+}
+
+// VerifyDirAt is VerifyDir with the home the probe is given stated explicitly, so
+// a build step can verify the artifact without putting a real user's home in
+// front of a process it is only asking to print its version.
+func VerifyDirAt(dir, home string) (VersionInfo, error) {
+	return VerifyDirIn(dir, VerifyEnv(home))
+}
+
+// VerifyDirIn is VerifyDir with an explicit environment, for a caller that has
+// already resolved the home the core will be given.
+func VerifyDirIn(dir string, env []string) (VersionInfo, error) {
 	exe := filepath.Join(dir, "bin", "muse-core")
 	ctx, cancel := context.WithTimeout(context.Background(), VerifyTimeout)
 	defer cancel()
 	command := exec.CommandContext(ctx, exe, "--version")
+	command.Env = env
 	output, err := command.CombinedOutput()
 	if err != nil {
 		return VersionInfo{}, fmt.Errorf("%s --version failed: %w (output: %s)",

@@ -259,3 +259,76 @@ func TestConfigCorePath(t *testing.T) {
 		t.Fatal("an empty [core] path was accepted")
 	}
 }
+
+// -- a launcher that refuses says why, and that is what a person is shown --
+// (swarm-7jr2: the launcher's sentence names both python versions and the fix;
+// "exit status 78" names nothing anybody can act on)
+
+const launcherSentence = "muse-core: this core was built for python 3.14 and this machine has python 3.13. [reinstall]: reinstall Muse, or install python 3.14."
+
+func refusingArtifact(t *testing.T, root string) string {
+	t.Helper()
+	dir := artifact(t, root, "0.1.0", 1)
+	entry := filepath.Join(dir, "bin", "muse-core")
+	script := "#!/bin/sh\necho \"" + launcherSentence + "\" >&2\nexit 78\n"
+	if err := os.WriteFile(entry, []byte(script), 0o700); err != nil {
+		t.Fatalf("write launcher: %v", err)
+	}
+	return entry
+}
+
+func TestARefusingLauncherIsReportedInItsOwnWords(t *testing.T) {
+	root := t.TempDir()
+	refusingArtifact(t, root)
+
+	_, err := Resolve(Options{ExeDir: root, DataRoot: filepath.Join(root, "data")})
+	if err == nil {
+		t.Fatal("a refusing tree resolved as a core")
+	}
+	message := err.Error()
+	if !strings.Contains(message, "built for python 3.14") {
+		t.Fatalf("the refusal sentence did not reach the person:\n%s", message)
+	}
+	// The exit code alone is what this bead is about: it must not be the whole
+	// account, and it should not be dressed up as one.
+	if strings.Contains(message, "(exit status 78)") {
+		t.Fatalf("the refusal was collapsed into a bare exit code:\n%s", message)
+	}
+	if !strings.Contains(message, "reinstall") {
+		t.Fatalf("the actionable half of the sentence was dropped:\n%s", message)
+	}
+}
+
+func TestARefusingOverrideIsReportedInItsOwnWords(t *testing.T) {
+	root := t.TempDir()
+	entry := refusingArtifact(t, root)
+
+	_, err := Resolve(Options{Override: entry})
+	if err == nil {
+		t.Fatal("a refusing --core resolved as a core")
+	}
+	if !strings.Contains(err.Error(), "built for python 3.14") {
+		t.Fatalf("the refusal sentence did not reach the person:\n%s", err)
+	}
+	if !strings.Contains(err.Error(), "from --core") {
+		t.Fatalf("the message does not say which tier refused:\n%s", err)
+	}
+}
+
+func TestALauncherThatDiesSilentlyStillSaysWhatHappened(t *testing.T) {
+	// No sentence to quote: fall back to the exit, but keep saying which check
+	// failed, because "exit status 3" alone would leave a person nowhere.
+	root := t.TempDir()
+	dir := artifact(t, root, "0.1.0", 1)
+	entry := filepath.Join(dir, "bin", "muse-core")
+	if err := os.WriteFile(entry, []byte("#!/bin/sh\nexit 3\n"), 0o700); err != nil {
+		t.Fatalf("write launcher: %v", err)
+	}
+	_, err := Resolve(Options{ExeDir: root, DataRoot: filepath.Join(root, "data")})
+	if err == nil {
+		t.Fatal("a silently dying tree resolved as a core")
+	}
+	if !strings.Contains(err.Error(), "did not answer --version") {
+		t.Fatalf("a silent exit was not described as a failed check:\n%s", err)
+	}
+}

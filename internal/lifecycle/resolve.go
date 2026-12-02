@@ -165,6 +165,10 @@ func validateOverride(o Options) (Core, error) {
 	// cannot say what it is is not a core, however explicitly it was named.
 	line, err := probe(path, fields[1:], o.Home)
 	if err != nil {
+		var refusal *Refusal
+		if errors.As(err, &refusal) {
+			return Core{}, fmt.Errorf("%s could not start (from --core): %s", path, refusal.Sentence)
+		}
 		return Core{}, fmt.Errorf("%s did not answer --version (from --core): %v", path, err)
 	}
 	if _, proto, ok := parseVersionLine(line); !ok {
@@ -215,6 +219,13 @@ func validateArtifact(source Source, root string, o Options) (Core, string, erro
 	}
 	line, err := probe(entry, nil, o.Home)
 	if err != nil {
+		// A launcher that refuses and says why is not "did not answer": it
+		// answered with the reason, and that reason is the only part a person can
+		// act on. An exit code is not a sentence anybody can use (swarm-7jr2).
+		var refusal *Refusal
+		if errors.As(err, &refusal) {
+			return Core{}, fmt.Sprintf("%s could not start: %s", entry, refusal.Sentence), nil
+		}
 		return Core{}, fmt.Sprintf("%s did not answer --version (%v)", entry, err), nil
 	}
 	version, proto, ok := parseVersionLine(line)
@@ -291,6 +302,31 @@ func runnable(path string) error {
 	return nil
 }
 
+// Refusal is a launcher that would not start and said why. Sentence is the
+// launcher's own words - "this core was built for python 3.14 and this machine
+// has python 3.13. [reinstall]: ..." - and it is what a person is shown, because
+// an exit code names nothing they can act on.
+type Refusal struct {
+	Sentence string
+	Err      error
+}
+
+func (r *Refusal) Error() string { return r.Sentence }
+func (r *Refusal) Unwrap() error { return r.Err }
+
+// lastSentence is the launcher's own account of a refusal: the last non-empty
+// line it printed. The launcher writes its sentence to stderr after any earlier
+// noise, so the last line is the one that states the reason.
+func lastSentence(out []byte) string {
+	lines := strings.Split(string(out), "\n")
+	for i := len(lines) - 1; i >= 0; i-- {
+		if line := strings.TrimSpace(lines[i]); line != "" {
+			return line
+		}
+	}
+	return ""
+}
+
 // probe runs entry --version with the child's own environment and returns the
 // first non-empty line of what it printed.
 func probe(path string, extra []string, home string) (string, error) {
@@ -299,10 +335,17 @@ func probe(path string, extra []string, home string) (string, error) {
 	argv := append([]string{path}, extra...)
 	cmd := exec.CommandContext(ctx, argv[0], append(argv[1:], "--version")...)
 	cmd.Env = ChildEnv(home, os.Environ())
-	out, err := cmd.Output()
+	// CombinedOutput, not Output: a launcher that refuses says WHY on stderr and
+	// exits 78, and stderr is the half a person can act on. Discarding it left
+	// "exit status 78" as the whole report of a tree that could not start
+	// (swarm-7jr2).
+	out, err := cmd.CombinedOutput()
 	if err != nil {
 		if ctx.Err() != nil {
 			return "", fmt.Errorf("no answer in %s", handshakeTimeout)
+		}
+		if refused := lastSentence(out); refused != "" {
+			return "", &Refusal{Sentence: refused, Err: err}
 		}
 		return "", err
 	}
