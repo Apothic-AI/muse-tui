@@ -39,7 +39,10 @@ func Rollback(l Layout) (RollbackResult, error) {
 		return RollbackResult{}, err
 	}
 	if _, err := VerifyDir(previous.Dir); err != nil {
-		return RollbackResult{}, fmt.Errorf("%w: %s: %v", ErrBrokenVersion, previous.ID, err)
+		// Both facts wrapped, for the same reason as install.go: the ID says which
+		// version refused, and the refusal's type survives for a caller that wants
+		// the launcher's own sentence (swarm-ozw7).
+		return RollbackResult{}, fmt.Errorf("%w: %s: %w", ErrBrokenVersion, previous.ID, err)
 	}
 	if err := writeLink(l.Current(), previous.ID); err != nil {
 		return RollbackResult{}, err

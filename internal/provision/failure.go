@@ -140,15 +140,17 @@ func unreadableJournal(err error) bool {
 	return errors.Is(err, ErrCorrupt) && !errors.Is(err, ErrJournalDamaged) && !errors.As(err, &mismatch)
 }
 
-// JournalFailureForAt is JournalFailureFor for a screen that knows the state root,
-// so the one sentence a person needs the FILE for can name it. The path is a fact,
-// not prose: passing it here is what lets the screen type nothing at all (rule 10).
+// JournalFailureForAt is JournalFailureFor for a screen that knows the state root, so
+// the record's location arrives as data instead of the screen constructing it. The
+// path lands in File, NEVER in the sentence: a path inside prose wraps with it, and
+// at 60 columns that produced two half-paths pointing at neither (measured by wizard,
+// swarm-x1n2). The catalogue owns the fact; the screen draws the row.
 func JournalFailureForAt(err error, stateRoot string) (Failure, bool) {
 	failure, ok := JournalFailureFor(err)
 	if !ok || strings.TrimSpace(stateRoot) == "" || !unreadableJournal(err) {
 		return failure, ok
 	}
-	failure.Sentence += " It is at " + Path(stateRoot) + "."
+	failure.File = Path(stateRoot)
 	return failure, true
 }
 
@@ -167,6 +169,12 @@ type Failure struct {
 	Class    Class
 	Sentence string
 	Remedies []Remedy
+	// File is a path the SENTENCE deliberately does not contain. A path inside a
+	// sentence wraps with the prose and breaks across rows at 60 columns - two
+	// half-paths pointing at neither - while a path in its own field can be drawn
+	// as one row and middle-clipped. The catalogue owns the fact; the screen owns
+	// the layout (swarm-x1n2, measured by wizard).
+	File string
 }
 
 // FailureFor is the catalogue: the one sentence for class, and its actions.
@@ -241,14 +249,18 @@ func failure(class Class, sentence string, remedies ...Remedy) Failure {
 func JournalFailureFor(err error) (Failure, bool) {
 	var mismatch *VersionMismatch
 	if errors.As(err, &mismatch) {
-		sentence := fmt.Sprintf("This machine's install record was written by an older Muse (record version %d, this build reads %d). Start this machine's setup over; starting over keeps the record.", mismatch.Found, mismatch.Want)
+		// The fact is its own sentence, then the instruction: "), or start the
+		// install over" had nothing to be the alternative of, because the
+		// parenthetical is not a clause a person can choose between (wizard read
+		// it back verbatim). Grammar is not something a containment test can see.
+		sentence := fmt.Sprintf("This machine's install record was written by an older Muse (record version %d, this build reads %d). Start the install over; starting over keeps the record.", mismatch.Found, mismatch.Want)
 		if mismatch.Newer {
 			// "Install the newer Muse", not "update the app": this build has no
 			// update path, and naming a mechanism the app does not have is the
 			// same defect as a remedy whose label disagrees with its kind. Both
 			// options are the person's to take outside the app or through it, and
 			// the second one is offered as a button because the sentence names it.
-			sentence = fmt.Sprintf("This machine's install record was written by a newer Muse (record version %d, this build reads %d). Install the newer Muse, or start this machine's setup over; starting over keeps the record.", mismatch.Found, mismatch.Want)
+			sentence = fmt.Sprintf("This machine's install record was written by a newer Muse (record version %d, this build reads %d). Install the newer Muse, or start the install over; starting over keeps the record.", mismatch.Found, mismatch.Want)
 		}
 		// ResetJournal in both directions, and never automatically: starting over
 		// ARCHIVES the record rather than clearing it, so a newer record's history
@@ -258,7 +270,7 @@ func JournalFailureFor(err error) (Failure, bool) {
 	}
 	if errors.Is(err, ErrJournalDamaged) {
 		return Failure{Class: JournalUnusable,
-			Sentence: "This machine's install record is damaged, so this screen can't say what was done. Starting over keeps the damaged record.",
+			Sentence: "This machine's install record is damaged, so this screen can't say what was done. Start the install over; doing so keeps the damaged record.",
 			Remedies: []Remedy{mustRemedy(ResetJournal)},
 		}, true
 	}

@@ -304,15 +304,20 @@ func recordFixtures() []wizardFixture {
 	return []wizardFixture{
 		{"provision_record_older", func(t Tokens, g Glyphs, mo Motion, w int) []string {
 			f, _ := provision.JournalFailureFor(&provision.VersionMismatch{Found: 0, Want: 1})
-			return WizardProvisionFailureScreen(t, g, mo, w, f, "", false)
+			return WizardProvisionFailureScreen(t, g, mo, w, f, false)
 		}},
 		{"provision_record_newer", func(t Tokens, g Glyphs, mo Motion, w int) []string {
 			f, _ := provision.JournalFailureFor(&provision.VersionMismatch{Found: 99, Want: 1, Newer: true})
-			return WizardProvisionFailureScreen(t, g, mo, w, f, "", false)
+			return WizardProvisionFailureScreen(t, g, mo, w, f, false)
+		}},
+		{"provision_record_damaged", func(t Tokens, g Glyphs, mo Motion, w int) []string {
+			f, _ := provision.JournalFailureFor(provision.ErrJournalDamaged)
+			return WizardProvisionFailureScreen(t, g, mo, w, f, false)
 		}},
 		{"provision_record_unreadable", func(t Tokens, g Glyphs, mo Motion, w int) []string {
-			f, _ := provision.JournalFailureFor(provision.ErrCorrupt)
-			return WizardProvisionFailureScreen(t, g, mo, w, f, "/home/you/.local/state/muse-tui/provision.json", false)
+			// The At form is what fills File; the screen draws it and types nothing.
+			f, _ := provision.JournalFailureForAt(provision.ErrCorrupt, "/home/you/.local/state/muse-tui")
+			return WizardProvisionFailureScreen(t, g, mo, w, f, false)
 		}},
 	}
 }
@@ -340,13 +345,18 @@ func TestWizardRecordGoldens(t *testing.T) {
 // middle-clipped row of its own.
 func TestTheRecordPathIsNeverBrokenAcrossRows(t *testing.T) {
 	tok, g, mo := NewTokens(TierMono, Dark), GlyphsFor(TierMono), NewMotion(TierMono, false)
-	f, ok := provision.JournalFailureFor(provision.ErrCorrupt)
+	f, ok := provision.JournalFailureForAt(provision.ErrCorrupt, "/home/you/.local/state/muse-tui")
 	if !ok {
 		t.Fatal("the catalogue did not recognise an unreadable record")
 	}
-	const path = "/home/you/.local/state/muse-tui/provision.json"
+	if strings.Contains(f.Sentence, "It is at") || strings.Contains(f.Sentence, f.File) {
+		t.Fatalf("the path is back inside the sentence, so the row below draws it twice: %q", f.Sentence)
+	}
+	if f.File == "" {
+		t.Fatal("the catalogue did not fill File, so the screen has nothing to draw")
+	}
 	for _, width := range []int{80, 60, 40} {
-		rows := WizardProvisionFailureScreen(tok, g, mo, width, f, path, false)
+		rows := WizardProvisionFailureScreen(tok, g, mo, width, f, false)
 		body := squash(plain(strings.Join(rows, "\n")))
 		if !strings.Contains(body, "couldn't be read") {
 			t.Fatalf("width %d: the sentence did not survive:\n%s", width, body)

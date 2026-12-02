@@ -211,7 +211,7 @@ func WizardProvisionBlockedScreen(t Tokens, g Glyphs, mo Motion, width int, s Pr
 
 // WizardProvisionFailureScreen draws one class's sentence through the notice
 // component, with the remedies the catalogue lists.
-func WizardProvisionFailureScreen(t Tokens, g Glyphs, mo Motion, width int, failure provision.Failure, recordPath string, mock bool) []string {
+func WizardProvisionFailureScreen(t Tokens, g Glyphs, mo Motion, width int, failure provision.Failure, mock bool) []string {
 	done := ""
 	if len(failure.Remedies) > 0 {
 		// The first remedy is the one the catalogue puts first; the rest are named in
@@ -243,11 +243,11 @@ func WizardProvisionFailureScreen(t Tokens, g Glyphs, mo Motion, width int, fail
 	// Only the unreadable case carries one - the other three are told what is wrong,
 	// not where to look (lifecycle's ruling).
 	var slot []string
-	if recordPath != "" && len(failure.Remedies) == 0 {
+	if failure.File != "" && len(failure.Remedies) == 0 {
 		// A path is one unbreakable fact: it is clipped in the middle through the width
 		// contract (both ends stay visible) rather than wrapped, because a wrapped path
 		// reads as two paths and points at neither.
-		slot = []string{truncateLabel(recordPath, frameBodyWidth(width), g.Text(GlyphEllipsis))}
+		slot = []string{truncateLabel(failure.File, frameBodyWidth(width), g.Text(GlyphEllipsis))}
 	}
 	if len(body) > WizardBodyRows {
 		// Narrow width: the sentence is the fact a person acts on, so the reassurance
@@ -320,13 +320,10 @@ func (m *Model) enterProvision() {
 func (m *Model) loadJournal() {
 	journal, err := provision.Load(m.stateDir)
 	if err != nil {
-		root := m.stateRootOr()
-		m.provFailure = journalFailure(err)
-		m.provRecordPath = provision.Path(root)
+		m.provFailure = journalFailure(err, m.stateRootOr())
 		m.provJournal = provision.NewJournal()
 		return
 	}
-	m.provRecordPath = ""
 	m.provJournal = journal
 }
 
@@ -341,8 +338,11 @@ func (m *Model) loadJournal() {
 // path. The catalogue now names the two options that exist and offers the archive it
 // names, so the exception is gone - and it went in the same commit that took their
 // sentence, which is the rule for a capability and the copy describing it.
-func journalFailure(err error) *provision.Failure {
-	if failure, ok := provision.JournalFailureFor(err); ok {
+func journalFailure(err error, stateRoot string) *provision.Failure {
+	// The At form fills failure.File, so the path is the catalogue's fact like the
+	// sentence and the action are: this package draws it and constructs nothing
+	// (lifecycle's Failure.File, taken in the commit that fixed the older prose).
+	if failure, ok := provision.JournalFailureForAt(err, stateRoot); ok {
 		return &failure
 	}
 	// Not a journal fault at all: say the generic true thing rather than dressing it
@@ -409,7 +409,7 @@ func (m Model) provisionFrame() []string {
 		CancelMsg: m.provCancelMessage(),
 	}
 	if m.provFailure != nil {
-		return WizardProvisionFailureScreen(t, g, mo, width, *m.provFailure, m.provRecordPath, screen.Mock)
+		return WizardProvisionFailureScreen(t, g, mo, width, *m.provFailure, screen.Mock)
 	}
 	if blocked(m.provJournal) {
 		return WizardProvisionBlockedScreen(t, g, mo, width, screen)
@@ -657,7 +657,6 @@ func (m *Model) resetInstallRecord() tea.Cmd {
 	}
 	_ = archived // kept readable on disk; nothing here needs the name
 	m.provFailure = nil
-	m.provRecordPath = ""
 	m.enterProvision()
 	return m.startProvisionRun(provision.Secret{})
 }

@@ -3,8 +3,8 @@
 [90m················································································[0m
   [1;37mThe install stopped.[0m
   [37m  [1;31m✗ This machine's install record was written by an older Muse (record version[0m
-  [37m  0, this build reads 1). Start this machine's setup over; starting over keeps[0m
-  [37m  the record.[0m [90m·[0m [37mstart the install over[0m [90m·[0m [90mnothing installed was changed[0m[0m
+  [37m  0, this build reads 1). Start the install over; starting over keeps the[0m
+  [37m  record.[0m [90m·[0m [37mstart the install over[0m [90m·[0m [90mnothing installed was changed[0m[0m
 
 
 

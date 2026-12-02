@@ -111,7 +111,11 @@ func parseVersionOutput(output string) (VersionInfo, error) {
 func verifyAgainst(dir string, manifest Manifest) error {
 	info, err := VerifyDir(dir)
 	if err != nil {
-		return fmt.Errorf("%w: %v", ErrBrokenVersion, err)
+		// Both facts wrap: the artifact is broken, and a launcher that refused
+		// keeps its typed sentence for a caller that wants it. %v here would
+		// flatten the refusal into text at the exact step every install goes
+		// through (swarm-ozw7).
+		return fmt.Errorf("%w: %w", ErrBrokenVersion, err)
 	}
 	if info.Version != manifest.Version {
 		return fmt.Errorf("%w: %s reports version %q, manifest says %q",

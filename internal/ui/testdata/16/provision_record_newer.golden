@@ -3,9 +3,9 @@
 [90m················································································[0m
   [1;37mThe install stopped.[0m
   [37m  [1;31m✗ This machine's install record was written by a newer Muse (record version[0m
-  [37m  99, this build reads 1). Install the newer Muse, or start this machine's[0m
-  [37m  setup over; starting over keeps the record.[0m [90m·[0m [37mstart the install over[0m [90m·[0m[0m
-  [37m  [90mnothing installed was changed[0m[0m
+  [37m  99, this build reads 1). Install the newer Muse, or start the install over;[0m
+  [37m  starting over keeps the record.[0m [90m·[0m [37mstart the install over[0m [90m·[0m [90mnothing installed[0m
+  [37m  was changed[0m[0m
 
 
 

@@ -1,7 +1,9 @@
 package coreinstall
 
 import (
+	"crypto/sha256"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -154,5 +156,56 @@ echo "muse-core 0.1.0 protocol 1"
 	// And the home is not decorative: a different one is a different result.
 	if _, err := VerifyDirAt(dir, filepath.Join(t.TempDir(), "other")); err == nil {
 		t.Fatal("the probe accepted a home it was not built for, so HOME is not being passed")
+	}
+}
+
+func TestTheRefusalSurvivesTheWrappingIntoInstall(t *testing.T) {
+	// Shell's rule, one level out: a sentence must be carried by a TYPE a caller
+	// can branch on, and the type has to survive the frames the callers add. Every
+	// install goes through verifyAgainst, and Install wraps the verifier again; if
+	// either frame flattens the refusal to text with %v, errors.As stops working at
+	// the place a caller is most likely to be (swarm-ozw7).
+	source := t.TempDir()
+	dir := launcherTree(t, `#!/bin/sh
+echo "muse-core: this core was built for python 3.14 and this machine has python 3.13. [reinstall]: reinstall Muse." >&2
+exit 78
+`)
+	// A manifest whose hash actually matches its artifact, so the install gets as
+	// far as the launcher check rather than failing on the hash.
+	artifact := filepath.Join(dir, "artifact.tar.gz")
+	if err := os.WriteFile(artifact, []byte("not really a tarball"), 0o600); err != nil {
+		t.Fatalf("write artifact: %v", err)
+	}
+	sum := sha256.Sum256([]byte("not really a tarball"))
+	manifest := fmt.Sprintf(
+		`{"name":"muse-core","version":"0.1.0","core_protocol":1,"artifact":"artifact.tar.gz","artifact_sha256":"%x"}`,
+		sum)
+	if err := os.WriteFile(filepath.Join(dir, "manifest.json"), []byte(manifest), 0o600); err != nil {
+		t.Fatalf("write manifest: %v", err)
+	}
+
+	_, err := Install(NewLayout(source), dir)
+	if err == nil {
+		t.Fatal("a refusing artifact was installed")
+	}
+	// Fact one: it is a broken artifact, and that must not change.
+	if !errors.Is(err, ErrBrokenVersion) {
+		t.Fatalf("the install error is not ErrBrokenVersion: %v", err)
+	}
+	// Fact two: the launcher's sentence is still a typed refusal.
+	var refusal *lifecycle.Refusal
+	if !errors.As(err, &refusal) {
+		t.Fatalf("the refusal did not survive the wrap: %v", err)
+	}
+	if !strings.Contains(refusal.Sentence, "built for python 3.14") {
+		t.Fatalf("the refusal lost its sentence: %q", refusal.Sentence)
+	}
+	// And nothing was published: a tree that only refuses must not look installed.
+	if entries, readErr := os.ReadDir(filepath.Join(source, "core")); readErr == nil {
+		for _, entry := range entries {
+			if strings.HasPrefix(entry.Name(), "v") {
+				t.Fatalf("a refused artifact was published as %q", entry.Name())
+			}
+		}
 	}
 }

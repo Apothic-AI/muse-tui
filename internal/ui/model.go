@@ -192,9 +192,6 @@ type Model struct {
 	provFailure *provision.Failure
 	provStarted time.Time
 	provStopped bool
-	// provRecordPath is where the install record lives, drawn as a fact when the
-	// record itself is the failure.
-	provRecordPath string
 	// The runner seam (swarm-h8tp): the wizard supplies the context so cancel can
 	// reach a running step, and passes the token in for the length of one call.
 	provisionRun ProvisionRun

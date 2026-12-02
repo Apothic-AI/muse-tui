@@ -2236,6 +2236,15 @@ func TestTheJournalFactsCarryCatalogueWordsAndKinds(t *testing.T) {
 				t.Fatalf("the sentence does not name the action %q it offers:\n%s",
 					got.Label, failure.Sentence)
 			}
+			// Containment is a property of the string; grammar is a property of the
+			// sentence, and a containment test cannot see the difference between
+			// "X). Start it over" and "X), or start it over" - the second has
+			// nothing to be the alternative of. The instruction must therefore
+			// begin after a completed sentence, not inside the fact's own clause.
+			if !instructionFollowsAFullStop(failure.Sentence, got.Label) {
+				t.Fatalf("the instruction %q is spliced into the fact rather than following it:\n%s",
+					got.Label, failure.Sentence)
+			}
 			// And it must not name a mechanism this build does not have: there is
 			// no in-app update path, so the sentence says "install", not "update".
 			if strings.Contains(failure.Sentence, "Update the app") {
@@ -2254,10 +2263,11 @@ func versionErr(found int) error {
 
 func damagedErr() error { return damagedError("it names no version") }
 
-func TestTheUnreadableFactNamesTheFileSoTheScreenTypesNothing(t *testing.T) {
-	// The screen knows where the record lives; it should not have to write the
-	// sentence that says so, and the sentence should not be silently different
-	// from the one the catalogue owns.
+func TestTheUnreadableFactCarriesItsPathAsDataAndNeverInTheSentence(t *testing.T) {
+	// The catalogue owns the fact; the screen owns the layout. A path inside the
+	// sentence wraps with the prose - at 60 columns it broke into two half-paths
+	// pointing at neither (wizard's measurement) - so it arrives in File instead,
+	// and the sentence must not smuggle it back in.
 	root := stateRoot(t)
 	err := fmt.Errorf("%w: permission denied", ErrCorrupt)
 
@@ -2265,42 +2275,45 @@ func TestTheUnreadableFactNamesTheFileSoTheScreenTypesNothing(t *testing.T) {
 	if !ok {
 		t.Fatal("the unreadable fact was not recognised")
 	}
+	if plain.File != "" {
+		t.Fatalf("a caller that gave no root was handed the file %q", plain.File)
+	}
 	if strings.Contains(plain.Sentence, root) {
-		t.Fatalf("the root leaked into a sentence that was not given one: %q", plain.Sentence)
+		t.Fatalf("the root leaked into a sentence: %q", plain.Sentence)
 	}
 
 	at, ok := JournalFailureForAt(err, root)
 	if !ok {
 		t.Fatal("the unreadable fact was not recognised with a root")
 	}
-	if !strings.Contains(at.Sentence, Path(root)) {
-		t.Fatalf("the sentence does not name the file: %q", at.Sentence)
+	if at.File != Path(root) {
+		t.Fatalf("File = %q, want %q", at.File, Path(root))
+	}
+	// The whole point: the sentence stays prose, and the path has its own row.
+	if strings.Contains(at.Sentence, root) || strings.Contains(at.Sentence, "It is at") {
+		t.Fatalf("the path was put back inside a sentence that wraps: %q", at.Sentence)
 	}
 	if at.Class != plain.Class {
-		t.Fatalf("the two entry points disagree about the class: %d vs %d",
-			int(plain.Class), int(at.Class))
+		t.Fatalf("the two entry points disagree about the class: %d vs %d", int(plain.Class), int(at.Class))
 	}
 	if len(at.Remedies) != 0 {
 		t.Fatalf("naming the file grew an action: %v", at.Remedies)
 	}
 
-	// A fact that DOES have an action is not given the file sentence: only the
-	// unreadable case needs the path, and the others would be noise.
+	// A fact with an action is not given a file: only the unreadable case has
+	// nothing else to offer, and a damaged record is told what is wrong with it.
 	damaged, ok := JournalFailureForAt(damagedErr(), root)
 	if !ok {
 		t.Fatal("the damaged fact was not recognised")
 	}
-	if strings.Contains(damaged.Sentence, Path(root)) {
-		t.Fatalf("a damaged record was told to look at the file: %q", damaged.Sentence)
+	if damaged.File != "" {
+		t.Fatalf("a damaged record grew a file row: %q", damaged.File)
 	}
 	if len(damaged.Remedies) != 1 || damaged.Remedies[0].Kind != ResetJournal {
 		t.Fatalf("the damaged record lost its reset: %v", damaged.Remedies)
 	}
 }
 
-// sentenceNamesAction says whether the sentence a person reads mentions the action
-// offered with it. A button the sentence never mentions is a button nobody agreed
-// to, and it is how "start the install over" came to be wired to a cache delete.
 func sentenceNamesAction(sentence string, kind Kind) bool {
 	marker := map[Kind]string{
 		ResetJournal: "start",
@@ -2313,4 +2326,24 @@ func sentenceNamesAction(sentence string, kind Kind) bool {
 		return true // no marker defined for this act; the label check still applies
 	}
 	return strings.Contains(strings.ToLower(sentence), want)
+}
+
+// instructionFollowsAFullStop says whether the action's words begin after the fact
+// has finished being a sentence. It is a SHAPE check, the neighbour of the
+// containment check above: containment says the sentence names the action, this says
+// the sentence can be read aloud. "…reads 1), or start the install over" passes
+// containment and fails this, which is exactly how the older sentence shipped once.
+//
+// The rule is deliberately weak enough to permit both good forms - "Fact. Act;
+// reason." and "Fact. Do A, or do B; reason." - and strong enough to reject an
+// instruction introduced from inside a parenthetical clause. Limitation: a fact
+// sentence that itself contains a full stop (a version like 0.1.0) would satisfy it
+// early; the journal's facts are integers, so this holds today and the comment is
+// here so the next person sees the edge rather than trusting it blindly.
+func instructionFollowsAFullStop(sentence, label string) bool {
+	i := strings.Index(strings.ToLower(sentence), strings.ToLower(label))
+	if i < 0 {
+		return false
+	}
+	return strings.Contains(sentence[:i], ".")
 }

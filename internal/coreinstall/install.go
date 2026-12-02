@@ -138,7 +138,12 @@ func install(l Layout, artifactDir string, h hooks) (Result, error) {
 func flip(l Layout, id string, manifest Manifest, result Result, h hooks) (Result, error) {
 	info, err := VerifyDir(result.Dir)
 	if err != nil {
-		return Result{}, fmt.Errorf("%w: %v", ErrBrokenVersion, err)
+		// Both facts wrapped, so a caller can branch on either: the artifact is
+		// broken (ErrBrokenVersion) AND, when the launcher refused and said why,
+		// the *lifecycle.Refusal is still reachable with errors.As. Flattening the
+		// second with %v loses the sentence's type at the one place a caller is
+		// most likely to be (swarm-ozw7).
+		return Result{}, fmt.Errorf("%w: %w", ErrBrokenVersion, err)
 	}
 	result.Info = info
 
