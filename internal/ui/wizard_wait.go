@@ -45,11 +45,11 @@ const (
 	WizardPairSlowPulse = 5 * time.Minute
 	WizardPairWarn      = time.Minute
 	// WizardPairWindow is the SDK's own window (pair.py:32).
-	WizardPairWindow = 10 * time.Minute
+	WizardPairWindow = wizard.PairWindow
 	// WizardRegisterBound is the SDK's registration wait (link.py).
 	WizardRegisterBound = 10 * time.Second
 	// WizardVerifyBound is the live-verification deadline (S6).
-	WizardVerifyBound = 60 * time.Second
+	WizardVerifyBound = wizard.VerifyBound
 	// WizardRehearsal is the mock footer's line: the one sentence a mock run
 	// must carry so it can never be read as a device result.
 	WizardRehearsal = "rehearsal - mock link, nothing here is verified on a device"
@@ -227,7 +227,13 @@ func WizardElevationFrame(t Tokens, g Glyphs, mo Motion, width int, elapsed time
 func WizardPairingFrame(t Tokens, g Glyphs, mo Motion, width int, openedAt, now time.Time, device string, mock bool) []string {
 	// The decision uses the real remaining time; the display uses whole seconds.
 	// Comparing the truncated value would fire the one-minute warning at 60.9 s.
-	remaining := openedAt.Add(WizardPairWindow).Sub(now)
+	window := WizardPairWindow
+	if mock {
+		// A rehearsal runs the same screen at RehearsalSpeed: a developer should not
+		// wait ten minutes to see the next one.
+		window = WizardPairWindow / wizard.RehearsalSpeed
+	}
+	remaining := openedAt.Add(window).Sub(now)
 	display := remaining.Truncate(time.Second)
 	body := []string{
 		"In the Muse app: Settings - Devices - Developer mode - Add Device (+)",
@@ -388,4 +394,31 @@ func WizardCancelledFrame(t Tokens, g Glyphs, mo Motion, width int, step wizard.
 	}
 	return wizardScreen(t, g, mo, width, step, "Stopped.", nil,
 		wizardNotice(t, g, width, notice), "", mock)
+}
+
+// WizardDoneFrame is S7: the terminal step. In mock it says what a rehearsal
+// proved and, in the same breath, what it did not - a completed rehearsal is the
+// most likely place for a developer to mistake the app working for a gadget
+// working.
+func WizardDoneFrame(t Tokens, g Glyphs, mo Motion, width int, level wizard.Level, device string, mock bool) []string {
+	if mock {
+		return wizardScreen(t, g, mo, width, wizard.Done, "Rehearsal finished - mock link.",
+			[]string{
+				// The terminal sentence is a body row, not the wait line's detail:
+				// it is the result, and a result that only existed as a status-line
+				// segment would be the first thing a narrow screen dropped.
+				wizard.MockTerminal,
+				"Nothing here was verified on a device.",
+				"No gadget is paired and no message left this machine.",
+				"Starting the shell in mock mode.",
+			},
+			[]string{wizardWaitLine(t, g, mo, width, Wait{Kind: WaitIdle, Mock: true})}, "", true)
+	}
+	body := []string{"transport real - registered"}
+	if device != "" {
+		body = append(body, "node "+device)
+	}
+	body = append(body, level.LinkWords(), "Starting your first chat.")
+	return wizardScreen(t, g, mo, width, wizard.Done, "Linked to Muse.", body,
+		[]string{wizardWaitLine(t, g, mo, width, Wait{Kind: WaitIdle})}, "", false)
 }

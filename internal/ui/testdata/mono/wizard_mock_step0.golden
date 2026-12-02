@@ -1,0 +1,14 @@
+# golden tier=mono width=80
+* muse   link: mock                                      step 1 of 6 - readiness
+--------------------------------------------------------------------------------
+  Checking this machine.
+  o core              running (muse-core 0.1.0)
+  o transport         mock
+  o state directory   /home/vici/.local/state/muse   (writable)
+  o musegadget        installed 0.4.0 at /opt/musegadget
+  o previous attempt  none
+
+  o . . checking this machine - esc to stop - m mock link
+  continuing
+
+  rehearsal - mock link, nothing here is...ice - esc to go back - ctrl+c to quit

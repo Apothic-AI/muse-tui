@@ -802,6 +802,7 @@ func (m Model) runSlash(text string) tea.Cmd {
 /doctor           device.doctor — setup checks and troubleshooting
 /raw <name>       a reply as the core sent it — developer view, not a surface
 /link             open the linking wizard — check the machine, pair a gadget
+                  mock mode rehearses the whole flow and proves the app, not the gadget
 /history          newest events for this chat (≤ 50)
 /logs             the core's own stderr tail — diagnostics, not Muse
 /run <cmd>        system.run — run a shell command here

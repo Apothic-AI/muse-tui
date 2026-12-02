@@ -12,7 +12,6 @@ package ui
 
 import (
 	"fmt"
-	"strings"
 
 	tea "github.com/charmbracelet/bubbletea"
 
@@ -190,6 +189,8 @@ func (m Model) wizardFrame(step wizard.StepID) []string {
 		return WizardReadinessFrame(t, g, mo, width, m.readiness(), mock)
 	case wizard.Bluetooth:
 		return WizardBluetoothFrame(t, g, mo, width, m.adapter(), mock)
+	case wizard.Done:
+		return WizardDoneFrame(t, g, mo, width, m.wizardLevel(), m.wizardNode(), mock)
 	}
 	// A step whose screen is another bead's (provisioning, token, pairing,
 	// registration, verification) says which one instead of drawing a placeholder
@@ -232,6 +233,22 @@ func (m *Model) closeWizard() {
 		m.input.Placeholder = workingHint
 	}
 	m.render()
+}
+
+// wizardLevel is the level the open block was opened at.
+func (m Model) wizardLevel() wizard.Level {
+	if m.wizard == nil {
+		return wizard.Classify(m.wizardStatus())
+	}
+	return m.wizard.level
+}
+
+// wizardNode is the node id the done screen reports, empty when there is none.
+func (m Model) wizardNode() string {
+	if m.surfaces == nil || !m.surfaces.devices.read {
+		return ""
+	}
+	return m.surfaces.devices.nodeID
 }
 
 // WizardStepName is the current step's name, for a status line or a test.
@@ -282,18 +299,8 @@ type openWizardMsg struct{ step wizard.StepID }
 // wizardHint is the composer hint while the wizard is open.
 func wizardHint() string { return "wizard: enter next - esc leaves - pgup/pgdn scroll" }
 
-// linkedWordIn reports whether a rendered frame claims the machine is linked.
-// The rule is about the claim, not the substring: "unlinked" is honest at L0.
-func linkedWordIn(text string) bool {
-	for _, f := range strings.FieldsFunc(strings.ToLower(text), func(r rune) bool {
-		return !(r >= 'a' && r <= 'z')
-	}) {
-		if f == "linked" {
-			return true
-		}
-	}
-	return false
-}
+// linkedWordIn lives in claims.go: one tokeniser for every claim word, so the
+// wizard's frames and the guard test cannot disagree about what a claim is.
 
 // adapter is this launch's Bluetooth answer. It is a real read (the kernel's
 // adapter directory plus BlueZ), made once when the S1 screen is opened rather
