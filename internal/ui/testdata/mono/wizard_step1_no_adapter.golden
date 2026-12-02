@@ -8,7 +8,7 @@
 
 
 
-    X this machine has no Bluetooth adapter - plug in an adapter, or press m for
-    mock link - nothing was changed
-
+    X this machine has no Bluetooth adapter - plug in an adapter, or start the
+  app
+    with --mock to rehearse without one - nothing was changed
   m mock link - esc to go back

@@ -82,8 +82,11 @@ func WizardBluetoothFrame(t Tokens, g Glyphs, mo Motion, width int, b wizard.Ada
 		notice := Notice{
 			Class: NoticeFailure,
 			What:  "this machine has no Bluetooth adapter",
-			Do:    "plug in an adapter, or press m for mock link",
-			Kept:  "nothing was changed",
+			// No key is offered here: mock is a LAUNCH choice (--mock), and .62's rule is
+			// that the wizard never sets or suggests the transport variable. A screen
+			// that offered "press m" would be promising a key it cannot bind honestly.
+			Do:   "plug in an adapter, or start the app with --mock to rehearse without one",
+			Kept: "nothing was changed",
 		}
 		return wizardScreen(t, g, mo, width, wizard.Bluetooth, "This machine has no Bluetooth adapter.",
 			[]string{"Muse pairs over Bluetooth LE, so the wizard needs one.",

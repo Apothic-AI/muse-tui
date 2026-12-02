@@ -8,7 +8,7 @@
 
 
 
-  [37m  [1;31m✗ this machine has no Bluetooth adapter[0m [90m·[0m [37mplug in an adapter, or press m for[0m
-  [37m  mock link[0m [90m·[0m [90mnothing was changed[0m[0m
-
+  [37m  [1;31m✗ this machine has no Bluetooth adapter[0m [90m·[0m [37mplug in an adapter, or start the[0m
+  [37mapp[0m
+  [37m  with --mock to rehearse without one[0m [90m·[0m [90mnothing was changed[0m[0m
   [90mm mock link - esc to go back[0m
