@@ -28,7 +28,9 @@ package release
 
 import (
 	"context"
+	"crypto/sha256"
 	_ "embed"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -72,11 +74,22 @@ type Options struct {
 	Python string
 }
 
-// Manifest is what build_artifact.py writes beside the wheel.
-type Manifest struct {
+// builderFacts are the keys THIS PACKAGE needs to read, decoded from the builder's
+// manifest. They are never re-encoded: the manifest written into the tree is the
+// builder's own bytes, because managed-core-seam.md says neither side may invent a
+// second manifest shape.
+//
+// swarm-gy5x: this package used to declare its own Manifest and WRITE it, which
+// dropped name and source_commit. coreinstall.LoadManifest then rejected the tree
+// this build had just made ("name is \"\", want \"muse-core\""), so adoption failed
+// on a first run and no managed copy ever existed. A reader refusing a second shape
+// is the reader doing its job; the writer was wrong.
+type builderFacts struct {
+	Name           string   `json:"name"`
 	Version        string   `json:"version"`
 	Artifact       string   `json:"artifact"`
 	ArtifactSHA256 string   `json:"artifact_sha256"`
+	SourceCommit   string   `json:"source_commit"`
 	CoreProtocol   int      `json:"core_protocol"`
 	RequiresPython string   `json:"requires_python"`
 	Dependencies   []string `json:"dependencies"`
@@ -96,8 +109,14 @@ type Tree struct {
 	// BuildPython is the python major.minor the dependencies were installed for;
 	// the launcher refuses to run under a different one.
 	BuildPython string
-	LibBytes    int64
-	TotalBytes  int64
+	// SourceCommit and ManifestSHA256 are what the copied manifest said: the commit
+	// the artifact was built from (the seam doc's basis for the directory name) and
+	// the hash of the exact bytes written, so a test can prove the file was copied
+	// rather than composed.
+	SourceCommit   string
+	ManifestSHA256 string
+	LibBytes       int64
+	TotalBytes     int64
 }
 
 // Build produces the tree. Every failure is one sentence naming the step.
@@ -130,33 +149,44 @@ func Build(ctx context.Context, o Options) (Tree, error) {
 	}
 
 	dist := filepath.Join(root, ".dist")
-	m, err := buildArtifact(ctx, o.Python, core, dist)
+	facts, manifestBytes, err := buildArtifact(ctx, o.Python, core, dist)
 	if err != nil {
 		return Tree{}, err
 	}
-	sha8 := m.ArtifactSHA256
+	// The seam doc names the directory after the CODE (first 8 of source_commit) and
+	// falls back to the build's artifact_sha256 only when the build ran outside a git
+	// tree. Naming it after the artifact when source_commit exists gives one commit
+	// several directories, which is what rollback and GC are then asked to reason about.
+	sha8 := facts.SourceCommit
 	if len(sha8) > 8 {
 		sha8 = sha8[:8]
 	}
 	if sha8 == "" {
-		return Tree{}, fmt.Errorf("release: the artifact manifest carried no artifact_sha256, so the version directory cannot be named")
+		sha8 = facts.ArtifactSHA256
+		if len(sha8) > 8 {
+			sha8 = sha8[:8]
+		}
 	}
-	versionDir := filepath.Join(root, CoreDir, m.Version+"-"+sha8)
+	if sha8 == "" {
+		return Tree{}, fmt.Errorf("release: the artifact manifest carried neither source_commit nor artifact_sha256, so the version directory cannot be named")
+	}
+	if facts.Version == "" {
+		return Tree{}, fmt.Errorf("release: the artifact manifest carried no version")
+	}
+	versionDir := filepath.Join(root, CoreDir, facts.Version+"-"+sha8)
 	if err := os.MkdirAll(filepath.Join(versionDir, filepath.Dir(EntryPoint)), 0o755); err != nil {
 		return Tree{}, fmt.Errorf("release: cannot create %s: %v", versionDir, err)
 	}
 
 	// The wheel travels with the tree: it is what a later verification and a
 	// rollback compare against, and manifest.json is what the resolver reads.
-	wheel := filepath.Join(dist, m.Artifact)
-	if err := copyFile(wheel, filepath.Join(versionDir, m.Artifact), 0o644); err != nil {
+	wheel := filepath.Join(dist, facts.Artifact)
+	if err := copyFile(wheel, filepath.Join(versionDir, facts.Artifact), 0o644); err != nil {
 		return Tree{}, err
 	}
-	manifestBytes, err := json.MarshalIndent(m, "", "  ")
-	if err != nil {
-		return Tree{}, fmt.Errorf("release: cannot encode the manifest: %v", err)
-	}
-	if err := os.WriteFile(filepath.Join(versionDir, ManifestName), append(manifestBytes, newlineByte), 0o644); err != nil {
+	// Verbatim. Not re-encoded, not filtered, not prettified: the bytes the builder
+	// wrote are the bytes the tree carries, so the two readers see one shape.
+	if err := os.WriteFile(filepath.Join(versionDir, ManifestName), manifestBytes, 0o644); err != nil {
 		return Tree{}, fmt.Errorf("release: cannot write %s: %v", versionDir, err)
 	}
 
@@ -202,9 +232,10 @@ func Build(ctx context.Context, o Options) (Tree, error) {
 	}
 
 	t := Tree{
-		Root: root, Binary: binary, VersionDir: versionDir, Version: m.Version,
-		Artifact: m.Artifact, ArtifactSHA256: m.ArtifactSHA256, CoreProtocol: m.CoreProtocol,
-		RequiresPython: m.RequiresPython, Dependencies: m.Dependencies, BuildPython: buildPython,
+		Root: root, Binary: binary, VersionDir: versionDir, Version: facts.Version,
+		Artifact: facts.Artifact, ArtifactSHA256: facts.ArtifactSHA256, CoreProtocol: facts.CoreProtocol,
+		RequiresPython: facts.RequiresPython, Dependencies: facts.Dependencies, BuildPython: buildPython,
+		SourceCommit: facts.SourceCommit, ManifestSHA256: manifestSum(manifestBytes),
 	}
 	if t.LibBytes, err = dirBytes(lib); err != nil {
 		return Tree{}, err
@@ -216,33 +247,37 @@ func Build(ctx context.Context, o Options) (Tree, error) {
 }
 
 // buildArtifact runs muse-core's own builder and parses the manifest it prints.
-func buildArtifact(ctx context.Context, python, core, dist string) (Manifest, error) {
+func buildArtifact(ctx context.Context, python, core, dist string) (builderFacts, []byte, error) {
 	script := filepath.Join(core, "scripts", "build_artifact.py")
 	if _, err := os.Stat(script); err != nil {
-		return Manifest{}, fmt.Errorf("release: no artifact builder at %s: %v", script, err)
+		return builderFacts{}, nil, fmt.Errorf("release: no artifact builder at %s: %v", script, err)
 	}
 	out, err := run(ctx, core, python, script, "--dist", dist)
 	if err != nil {
-		return Manifest{}, fmt.Errorf("release: building the core artifact failed: %v: %s", err, firstLine(out))
+		return builderFacts{}, nil, fmt.Errorf("release: building the core artifact failed: %v: %s", err, firstLine(out))
 	}
-	var m Manifest
-	found := false
-	for _, line := range strings.Split(out, string(newlineByte)) {
-		line = strings.TrimSpace(line)
-		if !strings.HasPrefix(line, "{") {
-			continue
-		}
-		if json.Unmarshal([]byte(line), &m) == nil && m.Version != "" {
-			found = true
-		}
+	// The file the builder wrote, not the JSON it printed: one source of truth, and
+	// the bytes travel unchanged.
+	path := filepath.Join(dist, ManifestName)
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return builderFacts{}, nil, fmt.Errorf("release: the builder left no manifest at %s (%v); composing one here would be a second shape, so the build stops", path, err)
 	}
-	if !found {
-		return Manifest{}, fmt.Errorf("release: the artifact builder printed no manifest JSON: %s", firstLine(out))
+	var facts builderFacts
+	if err := json.Unmarshal(raw, &facts); err != nil {
+		return builderFacts{}, nil, fmt.Errorf("release: the builder's manifest at %s is not JSON: %v", path, err)
 	}
-	if m.Artifact == "" || m.ArtifactSHA256 == "" {
-		return Manifest{}, fmt.Errorf("release: the artifact manifest is missing artifact or artifact_sha256")
+	if facts.Artifact == "" || facts.ArtifactSHA256 == "" {
+		return builderFacts{}, nil, fmt.Errorf("release: the builder's manifest is missing artifact or artifact_sha256")
 	}
-	return m, nil
+	return facts, raw, nil
+}
+
+// manifestSum identifies the exact manifest bytes the tree carries, so a test can
+// prove the file was copied rather than composed.
+func manifestSum(raw []byte) string {
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:])
 }
 
 // pythonMinor asks the build interpreter what it is, so the tree can state the ABI
