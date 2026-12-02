@@ -40,6 +40,11 @@ func main() {
 	printlnf("built for:    python %s", t.BuildPython)
 	printlnf("runtime pins: %s - the child looks this up, not the builder's PATH", t.RuntimePython)
 	printlnf("dependencies: %v", t.Dependencies)
+	if t.VerificationSkipped != "" {
+		printlnf("verified:     SKIPPED - %s", t.VerificationSkipped)
+	} else {
+		printlnf("verified:     the tree answered --version under the runtime environment")
+	}
 	printlnf("total:        %s", mebibytes(t.TotalBytes))
 }
 

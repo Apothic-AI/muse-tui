@@ -44,6 +44,7 @@ import (
 	"os/exec"
 	"path/filepath"
 
+	"github.com/Apothic-AI/muse-tui/internal/coreinstall"
 	"github.com/Apothic-AI/muse-tui/internal/lifecycle"
 	"strings"
 )
@@ -132,8 +133,11 @@ type Tree struct {
 	// RuntimePython is the interpreter the child will look up, resolved through
 	// lifecycle.FixedPATH. "It built" and "it runs" name the same interpreter.
 	RuntimePython string
-	LibBytes      int64
-	TotalBytes    int64
+	// VerificationSkipped is non-empty only for a deliberate foreign build, and says
+	// why the gate could not run. An empty value means the tree verified.
+	VerificationSkipped string
+	LibBytes            int64
+	TotalBytes          int64
 }
 
 // Build produces the tree. Every failure is one sentence naming the step.
@@ -221,17 +225,18 @@ func Build(ctx context.Context, o Options) (Tree, error) {
 	// Refuse BEFORE installing dependencies: a tree built for a python the runtime does
 	// not use is a tree this machine refuses to run, and finding that out after a full
 	// pip install wastes the one thing the message needs - attention.
-	if runtimePython != "" && !o.AllowForeignPython {
-		want, werr := pythonMinor(ctx, runtimePython, root)
-		if werr != nil {
+	runtimeMinor := ""
+	if runtimePython != "" {
+		var werr error
+		if runtimeMinor, werr = pythonMinor(ctx, runtimePython, root); werr != nil {
 			return Tree{}, werr
 		}
-		if want != buildPython {
-			return Tree{}, fmt.Errorf(
-				"release: this build installs for python %s (%s), but the runtime runs the core with %s, which is python %s. "+
-					"Build with -python %s, or pass -allow-foreign-python to build for another series deliberately",
-				buildPython, o.Python, runtimePython, want, runtimePython)
-		}
+	}
+	if runtimePython != "" && !o.AllowForeignPython && runtimeMinor != buildPython {
+		return Tree{}, fmt.Errorf(
+			"release: this build installs for python %s (%s), but the runtime runs the core with %s, which is python %s. "+
+				"Build with -python %s, or pass -allow-foreign-python to build for another series deliberately",
+			buildPython, o.Python, runtimePython, runtimeMinor, runtimePython)
 	}
 	if err := os.WriteFile(filepath.Join(versionDir, "python-version"), []byte(buildPython+string(newlineByte)), 0o644); err != nil {
 		return Tree{}, fmt.Errorf("release: cannot record the build interpreter in %s: %v", versionDir, err)
@@ -256,6 +261,33 @@ func Build(ctx context.Context, o Options) (Tree, error) {
 		return Tree{}, fmt.Errorf("release: cannot write the launcher %s: %v", launcher, err)
 	}
 
+	// THE GATE (swarm-9q32): the tree must verify under the environment the runtime
+	// uses, not the builder's. VerifyDirAt with a throwaway home, never VerifyDir:
+	// a build must not put a developer's real home in front of a process it only asks
+	// to print its version, and that is exactly what VerifyDirAt exists for.
+	//
+	// This runs BEFORE current is written, so a tree that fails verification is never
+	// left looking runnable. A foreign build cannot verify here by definition, so it
+	// says so on the Tree instead of pretending.
+	verificationSkipped := ""
+	if o.AllowForeignPython {
+		verificationSkipped = fmt.Sprintf("built for python %s while this machine runs python %s: -allow-foreign-python skips verification because it cannot pass here", buildPython, runtimeMinor)
+	} else {
+		home, herr := os.MkdirTemp("", "muse-verify-home-")
+		if herr != nil {
+			return Tree{}, fmt.Errorf("release: cannot make a throwaway home for the verification probe: %v", herr)
+		}
+		info, verr := verifyTree(versionDir, home)
+		_ = os.RemoveAll(home)
+		if verr != nil {
+			return Tree{}, fmt.Errorf(
+				"release: the tree was built but does not verify under the environment the runtime uses, so it would not be adopted: %w", verr)
+		}
+		if info.Version != facts.Version {
+			return Tree{}, fmt.Errorf("release: the tree verified as version %q but its manifest says %q", info.Version, facts.Version)
+		}
+	}
+
 	// current is RELATIVE: an absolute link would make the tree non-relocatable and
 	// would point outside itself as soon as the tree moved.
 	current := filepath.Join(root, CoreDir, CurrentLink)
@@ -272,7 +304,7 @@ func Build(ctx context.Context, o Options) (Tree, error) {
 		Artifact: facts.Artifact, ArtifactSHA256: facts.ArtifactSHA256, CoreProtocol: facts.CoreProtocol,
 		RequiresPython: facts.RequiresPython, Dependencies: facts.Dependencies, BuildPython: buildPython,
 		SourceCommit: facts.SourceCommit, ManifestSHA256: manifestSum(manifestBytes),
-		RuntimePython: runtimePython,
+		RuntimePython: runtimePython, VerificationSkipped: verificationSkipped,
 	}
 
 	if t.LibBytes, err = dirBytes(lib); err != nil {
@@ -310,6 +342,10 @@ func buildArtifact(ctx context.Context, python, core, dist string) (builderFacts
 	}
 	return facts, raw, nil
 }
+
+// verifyTree asks coreinstall to run the tree's own entry point under the runtime
+// environment. It is a variable so a test can prove the gate fails closed.
+var verifyTree = coreinstall.VerifyDirAt
 
 // manifestSum identifies the exact manifest bytes the tree carries, so a test can
 // prove the file was copied rather than composed.
