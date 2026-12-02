@@ -27,6 +27,7 @@ import (
 	"github.com/Apothic-AI/muse-tui/internal/coreinstall"
 	"github.com/Apothic-AI/muse-tui/internal/diagnostics"
 	"github.com/Apothic-AI/muse-tui/internal/lifecycle"
+	"github.com/Apothic-AI/muse-tui/internal/provision"
 	"github.com/Apothic-AI/muse-tui/internal/session"
 	"github.com/Apothic-AI/muse-tui/internal/supervisor"
 	"github.com/Apothic-AI/muse-tui/internal/ui"
@@ -59,6 +60,8 @@ func main() {
 	mock := flag.Bool("mock", false, "use the mock Link transport (no gadget, no pairing, no Muse)")
 	real := flag.Bool("real", false, "use the real Link transport (needs a paired gadget)")
 	stateDir := flag.String("state-dir", "", "app state root (default: the resolved muse-for-linux XDG state root)")
+	cleanLegacy := flag.Bool("clean-legacy-state", false,
+		"delete the retired ~/.musegadget-state pairing copy and exit (it holds credentials, so this is never automatic)")
 	tier := flag.String("tier", "", "colour tier: mono, 16, 256 or truecolor (default: detect)")
 	sdkSrc := flag.String("sdk-src", "", "developer override: the musegadget source tree the core should use")
 	endpoint := flag.String("endpoint", "", "developer override: the musegadget service socket")
@@ -86,6 +89,22 @@ func main() {
 	if err != nil {
 		fatal(err)
 	}
+	// The retired pairing copy is deleted only on an explicit request: it holds
+	// credentials, and deleting someone's file without asking is not a repair
+	// (docs/design/provisioning.md section 5). Offered once, never automatic.
+	if *cleanLegacy {
+		home, homeErr := os.UserHomeDir()
+		if homeErr != nil {
+			home = os.Getenv("HOME")
+		}
+		if err := provision.RemoveLegacyState(home); err != nil {
+			fmt.Fprintln(os.Stderr, "muse-tui: could not delete the old pairing copy:", err)
+			os.Exit(1)
+		}
+		fmt.Println("muse-tui: deleted the retired pairing copy at ~/.musegadget-state.")
+		return
+	}
+
 	if *newInstance {
 		// A second instance is only honest in mock mode: a real Link is one
 		// gadget, and two processes on one chat steal each other's replies
@@ -170,6 +189,35 @@ func main() {
 			fatal(err)
 		}
 	}
+	resolveCore := func() error {
+		_, resolveErr := lifecycle.Resolve(lifecycle.Options{
+			Override:         override,
+			ExeDir:           exeDir(),
+			DataRoot:         roots.Data,
+			Home:             roots.Home,
+			RequiredProtocol: coreProtocol,
+		})
+		return resolveErr
+	}
+
+	// Provisioning runs before the core is spawned (swarm-erj.47). It repairs a
+	// half-extracted artifact, journals the seven steps, and turns a failure
+	// into one sentence rather than a Go error: the journal is written here, at
+	// launch, so a run that dies mid-install resumes instead of starting over.
+	launch := provision.Provision(context.Background(), provision.Environment{
+		DataRoot:  roots.Data,
+		StateRoot: roots.State,
+		CacheRoot: roots.Cache,
+		Home:      roots.Home,
+		ExeDir:    exeDir(),
+		Mock:      wantTransport == "mock",
+	}, provision.NewInstaller(roots.Data), resolveCore, os.Stderr)
+	if launch.Fatal {
+		// Provision already printed the sentence and its actions, so there is
+		// nothing to add and no error value to print.
+		os.Exit(1)
+	}
+
 	resolved, err := lifecycle.Resolve(lifecycle.Options{
 		Override:         override,
 		ExeDir:           exeDir(),

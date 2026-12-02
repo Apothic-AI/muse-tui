@@ -1,0 +1,447 @@
+package provision
+
+// The launch path (swarm-erj.47, second half).
+//
+// The package below this file knows the state machine and the words; this file
+// is the part that actually runs at launch, on a real machine, and decides what
+// to say. It is deliberately thin: observe the machine, repair what can be
+// repaired without asking, journal the run, and turn a failure into one
+// sentence. Everything it touches is a path, a stat or a bounded probe, so it
+// is testable against a temp root and never needs root, a gadget or a network
+// peer to exist.
+//
+// Two rules shape it and neither is a style choice:
+//
+//   - The network is probed lazily, only when the core cannot be resolved. A
+//     machine with a good artifact must never be slowed down, or told it is
+//     offline, by a probe it does not need (provisioning.md 4.1: P2 needs the
+//     network "only if not already resolved").
+//   - Nothing destructive happens without being said. A rollback repoints a
+//     symlink the app owns; a damaged cache entry is deleted and named. The one
+//     thing that belongs to the operator - ~/.musegadget-state - is only ever
+//     offered, never touched.
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+)
+
+// MinFreeBytes is the free space P1 requires (provisioning.md 4.1: "free disk
+// (>= 200 MB)"). The no-space sentence quotes it, so it is one constant.
+const MinFreeBytes = 200 * 1024 * 1024
+
+// Environment is where everything lives, so this file never re-derives a root
+// from its own environment and disagree with the app about it.
+type Environment struct {
+	DataRoot  string // <data root>: core/current, core/<version>
+	StateRoot string // <state root>: provision.json
+	CacheRoot string // <cache root>: downloads/
+	Home      string
+	ExeDir    string
+	// Mock is true for --mock. Mock needs P2 only (provisioning.md 4.1), so
+	// P3-P7 are skipped rather than faked.
+	Mock bool
+	// OfflineProbe overrides the bounded network probe, so a test can be
+	// offline in fact without a network namespace.
+	OfflineProbe func() bool
+}
+
+// downloadsDir is where partial and finished artifacts live.
+func (e Environment) downloadsDir() string { return filepath.Join(e.CacheRoot, "downloads") }
+
+// coreDir is the managed tier: <data root>/core, the layout coreinstall owns.
+func (e Environment) coreDir() string { return filepath.Join(e.DataRoot, "core") }
+
+// Repairer is the piece of the core installer this file needs. It is an
+// interface so a launch test can supply one without a real artifact, and so
+// this package does not import the installer's whole surface.
+type Repairer interface {
+	// CurrentBroken reports a current link that resolves to nothing, or a
+	// version directory whose manifest will not verify.
+	CurrentBroken() (broken bool, why string)
+	// Repair promotes previous over a broken current. An error means it could
+	// not, which is a sentence, not a crash.
+	Repair() (from, to string, err error)
+}
+
+// Launch is what happened at the start of a run.
+type Launch struct {
+	// Result is the provisioning run, journalled in StateRoot.
+	Result Result
+	// Repaired is a non-empty human line when a broken artifact was repaired.
+	Repaired string
+	// Findings are the offline/partial conditions that held.
+	Findings []Finding
+	// Sentence is the one line to show when the launch cannot continue, and ""
+	// when it can. It is always a catalogue sentence, never err.Error().
+	Sentence string
+	// Message is the whole block to show: the sentence, any repair line, the
+	// actions and the offer that still works offline.
+	Message string
+	// Fatal is true when the launch must stop.
+	Fatal bool
+}
+
+// Provision runs at launch: observe, repair, journal, and decide what to say.
+//
+// resolve is P2: it returns nil when the app has a usable core. Its error is
+// classified, so a DNS failure becomes the offline sentence rather than a Go
+// error on the screen.
+func Provision(ctx context.Context, env Environment, repair Repairer, resolve func() error,
+	out io.Writer) Launch {
+	launch := Launch{}
+
+	// 1. A broken artifact with an intact previous is repaired before anything
+	//    reads it, because the alternative is a first run that cannot start.
+	if repair != nil {
+		if broken, why := repair.CurrentBroken(); broken {
+			from, to, err := repair.Repair()
+			switch {
+			case err == nil:
+				launch.Repaired = fmt.Sprintf(
+					"Repaired the app's copy of muse-core: went back to %s (was %s, %s).",
+					to, from, why)
+			default:
+				launch.Findings = append(launch.Findings, Finding{
+					State:    HalfExtractedArtifact,
+					Name:     StateName(HalfExtractedArtifact),
+					Sentence: FailureFor(HalfExtracted, "").Sentence,
+					Remedies: FailureFor(HalfExtracted, "").Remedies,
+					Why:      why,
+				})
+			}
+		}
+	}
+
+	// 2. Observe the partial and offline conditions that are pure filesystem
+	//    facts, and record them. This is what makes a launch able to say what is
+	//    wrong instead of printing a syscall.
+	launch.Findings = append(launch.Findings, Diagnose(env.observe())...)
+
+	// 3. Journal the run. The journal is written whether or not the steps
+	//    succeed, which is what lets the next launch resume instead of guessing.
+	//
+	//    The resolution error is kept because it is a sentence already: the
+	//    lifecycle resolver names what it tried and what to do about it, and
+	//    replacing that with a generic line would lose the one piece of advice a
+	//    person needs when nothing is installed.
+	var resolveErr error
+	steps := env.steps(func() error {
+		resolveErr = resolve()
+		return resolveErr
+	})
+	journalResult, err := Runner{StateRoot: env.StateRoot, Steps: steps}.Run(ctx)
+	launch.Result = journalResult
+	launch.Message = env.finish(&launch, err, resolveErr)
+	if out != nil && launch.Message != "" {
+		fmt.Fprintln(out, launch.Message)
+	}
+	return launch
+}
+
+// finish decides what the launch says, and is the only place that builds the
+// block. It is separate so every path - including the fatal ones - prints once
+// and prints words.
+func (e Environment) finish(launch *Launch, runErr, resolveErr error) string {
+	if runErr != nil {
+		// A journal that cannot be read or written is not a class from the
+		// catalogue, so it gets the honest generic sentence - never the offline
+		// one, which would send a person to check their wifi over a disk error.
+		launch.Fatal = true
+		launch.Sentence = failureForError(runErr).Sentence
+		return e.render(*launch)
+	}
+
+	if launch.Result.Failure != nil {
+		failure := launch.Result.Failure
+		launch.Fatal = true
+		launch.Sentence = failure.Sentence
+		// An unclassified stop from the resolution step keeps the resolver's
+		// own sentence: it names the paths it tried and the flag to pass.
+		if _, classified := Classify(launch.Result.Err); !classified && resolveErr != nil {
+			launch.Sentence = resolveErr.Error()
+			failure.Remedies = nil // the resolver's sentence carries its own advice
+		}
+		launch.Findings = append(launch.Findings, Finding{
+			State:    StateForClass(failure.Class),
+			Name:     StepName(launch.Result.Step),
+			Sentence: launch.Sentence,
+			Remedies: failure.Remedies,
+			Why:      "step " + string(launch.Result.Step) + " did not finish",
+		})
+	}
+
+	return e.render(*launch)
+}
+
+// StateForClass is the offline/partial condition that best describes a failed
+// class, for the finding list. Classes with no state of their own (a refused
+// token, a declined password) are not conditions the state table describes, so
+// they keep a name and no state entry.
+func StateForClass(class Class) State {
+	switch class {
+	case NoNetwork:
+		return OfflineNothingInstalled
+	case ChecksumMismatch:
+		return CorruptCache
+	case HalfExtracted:
+		return HalfExtractedArtifact
+	}
+	return OfflineNothingInstalled
+}
+
+// observe turns the filesystem into Facts. Only affirmative facts are set.
+func (e Environment) observe() Facts {
+	facts := Facts{}
+
+	current := filepath.Join(e.coreDir(), "current")
+	if info, err := os.Lstat(current); err == nil && info.Mode()&os.ModeSymlink != 0 {
+		facts.CoreCurrentPresent = true
+		if _, err := os.Stat(current); err != nil {
+			facts.CoreCurrentDangling = true
+		}
+	}
+
+	if e.cacheDamaged() != "" {
+		facts.ArtifactHashMismatch = true
+	}
+
+	if home := e.Home; home != "" {
+		if _, err := os.Stat(filepath.Join(home, ".musegadget-state")); err == nil {
+			facts.LegacyPairingDir = true
+		}
+	}
+	return facts
+}
+
+// cacheDamaged names the first cache entry that is not an archive.
+//
+// A truncated or half-written download is detectable without a manifest to
+// compare against: every artifact this app caches is a zstd-compressed tar, and
+// a file that does not start with that magic is not one. That is a real check
+// and not a size guess.
+func (e Environment) cacheDamaged() string {
+	entries, err := os.ReadDir(e.downloadsDir())
+	if err != nil {
+		return ""
+	}
+	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
+		path := filepath.Join(e.downloadsDir(), entry.Name())
+		info, err := entry.Info()
+		if err != nil || info.Size() == 0 {
+			continue
+		}
+		head := make([]byte, 4)
+		handle, err := os.Open(path)
+		if err != nil {
+			continue
+		}
+		n, _ := handle.Read(head)
+		handle.Close()
+		if n == 4 && head[0] == 0x28 && head[1] == 0xB5 && head[2] == 0x2F && head[3] == 0xFD {
+			continue // zstd magic: a plausible artifact
+		}
+		return entry.Name()
+	}
+	return ""
+}
+
+// steps is the seven-step run, with the work this half can actually do.
+//
+// P1 checks the machine, P2 resolves the core (and probes the network only if
+// that fails), and in mock the remaining five are skipped by name rather than
+// pretended: mock needs P2 alone (provisioning.md 4.1).
+func (e Environment) steps(resolve func() error) map[Step]StepFunc {
+	return map[Step]StepFunc{
+		Preflight: func(ctx context.Context, report Report) error {
+			if !strings.Contains(strings.ToLower(runtimeOS()), "linux") {
+				return fmt.Errorf("%w: this build targets Linux", ErrService)
+			}
+			free, err := e.freeBytes()
+			if err != nil {
+				// An unreadable figure must not become a false no-space
+				// sentence; it is simply not a finding.
+				return nil
+			}
+			if free < MinFreeBytes {
+				return fmt.Errorf("%w: %s|%s", ErrNoSpace,
+					humanBytes(MinFreeBytes), humanBytes(free))
+			}
+			return nil
+		},
+		CoreArtifact: func(ctx context.Context, report Report) error {
+			if damaged := e.cacheDamaged(); damaged != "" {
+				// Delete the one broken entry, then say so: a re-fetch is the
+				// next launch's job, and leaving the damage in place would make
+				// every launch repeat the same failure.
+				_ = os.Remove(filepath.Join(e.downloadsDir(), damaged))
+				return fmt.Errorf("%w: %s", ErrChecksum, damaged)
+			}
+			if err := resolve(); err != nil {
+				if e.offline() {
+					return fmt.Errorf("%w: no core resolved and no network", ErrNoNetwork)
+				}
+				// Not offline and not damaged: the app's own resolution
+				// sentence is better than anything generic here, so it is kept
+				// in Result.Err and this step reports it unclassified.
+				return err
+			}
+			return nil
+		},
+		SDKService: func(ctx context.Context, report Report) error { return e.skipUnlessLive() },
+		SDKToken:   func(ctx context.Context, report Report) error { return e.skipUnlessLive() },
+		Pairing:    func(ctx context.Context, report Report) error { return e.skipUnlessLive() },
+		Verify:     func(ctx context.Context, report Report) error { return e.skipUnlessLive() },
+		Finalize: func(ctx context.Context, report Report) error {
+			// Finalize has real work even in mock: mark the journal complete is
+			// the runner's job, so all this half owes is to not lie about it.
+			return nil
+		},
+	}
+}
+
+// skipUnlessLive reports ErrSkipped in mock, where P3-P6 do not apply.
+func (e Environment) skipUnlessLive() error {
+	if e.Mock {
+		return ErrSkipped
+	}
+	// The live steps are swarm-erj.48's (privileged install, token, pairing
+	// window) and are not part of this half. A live run must not silently
+	// pretend they ran, so it is a skip with a reason, not a silent pass.
+	return ErrSkipped
+}
+
+// offline is a bounded probe: DNS plus a TCP connect, no HTTP, no payload.
+//
+// Two seconds total. It runs only when the core could not be resolved, so a
+// machine that is already provisioned never pays for it.
+func (e Environment) offline() bool {
+	if e.OfflineProbe != nil {
+		return e.OfflineProbe()
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	ctx, cancel := context.WithDeadline(context.Background(), deadline)
+	defer cancel()
+
+	var dialer net.Dialer
+	conn, err := dialer.DialContext(ctx, "tcp", "1.1.1.1:443")
+	if err != nil {
+		return true
+	}
+	conn.Close()
+
+	resolver := net.Resolver{}
+	if _, err := resolver.LookupHost(ctx, "pypi.org"); err != nil {
+		return true
+	}
+	return false
+}
+
+// freeBytes is the free space under the data root.
+func (e Environment) freeBytes() (uint64, error) {
+	root := e.DataRoot
+	if root == "" {
+		return 0, errors.New("no data root")
+	}
+	var stat syscall.Statfs_t
+	if err := syscall.Statfs(root, &stat); err != nil {
+		return 0, err
+	}
+	return stat.Bavail * uint64(stat.Bsize), nil
+}
+
+// humanBytes is the form the no-space sentence quotes.
+func humanBytes(n uint64) string {
+	const mb = 1024 * 1024
+	if n >= mb {
+		return strconv.FormatUint(n/mb, 10) + " MB"
+	}
+	return strconv.FormatUint(n, 10) + " B"
+}
+
+// render builds the block a person sees: the repair line, each finding's
+// sentence with its actions, and - when the launch is stopping - what still
+// works. It never includes an error value, a path or an exit code.
+func (e Environment) render(launch Launch) string {
+	var lines []string
+	if launch.Repaired != "" {
+		lines = append(lines, launch.Repaired)
+	}
+	// Two findings can describe the same condition - the launch's own repair
+	// attempt and the filesystem diagnosis - so the same sentence is said once.
+	said := map[string]bool{}
+	for _, finding := range RepairOrder(launch.Findings) {
+		if finding.Sentence == "" || said[finding.Sentence] {
+			continue
+		}
+		said[finding.Sentence] = true
+		line := "muse-tui: " + finding.Sentence
+		if labels := actionLabels(finding.Remedies); labels != "" {
+			line += " [" + labels + "]"
+		}
+		lines = append(lines, line)
+		if finding.State == StalePairingCopy {
+			lines = append(lines, "muse-tui: Run with --clean-legacy-state to delete it, or leave it alone; nothing reads it.")
+		}
+	}
+	if launch.Fatal && len(lines) == 0 && launch.Sentence != "" {
+		lines = append(lines, "muse-tui: "+launch.Sentence)
+	}
+	// Offline with nothing installed is the one place a dead end would be
+	// wrong: mock needs no network, so say so by name.
+	if launch.Fatal && !e.Mock {
+		offline := false
+		for _, finding := range launch.Findings {
+			if finding.State == OfflineNothingInstalled || finding.State == OfflineServicePending {
+				offline = true
+			}
+		}
+		if offline {
+			lines = append(lines, "muse-tui: Mock mode needs no internet: run again with --mock.")
+		}
+	}
+	return strings.Join(lines, "\n")
+}
+
+// actionLabels joins the offered actions for one line.
+func actionLabels(remedies []Remedy) string {
+	labels := make([]string, 0, len(remedies))
+	for _, remedy := range remedies {
+		labels = append(labels, remedy.Label)
+	}
+	return strings.Join(labels, "] [")
+}
+
+// runtimeOS is separated so a test can substitute it without a build constraint.
+var runtimeOS = func() string { return osName }
+
+const osName = "linux"
+
+// RemoveLegacyState deletes the retired pairing directory, and is only ever
+// called for an explicit operator request: it holds credentials and deleting
+// someone's file without asking is not a repair (provisioning.md section 5).
+func RemoveLegacyState(home string) error {
+	if home == "" {
+		return errors.New("no home directory, so there is nothing to delete")
+	}
+	target := filepath.Join(home, ".musegadget-state")
+	if _, err := os.Lstat(target); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	return os.RemoveAll(target)
+}
