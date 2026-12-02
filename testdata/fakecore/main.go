@@ -69,6 +69,10 @@ func flagValue(args []string, name string) string {
 // binary cannot say anything but the version it was built with.
 var versionOverride string
 
+// slowDelay is how long the slow_success fault takes to answer: past the app's
+// 60-second verification bound, by enough that a loaded machine cannot race it.
+var slowDelay = 62 * time.Second
+
 // stamp is what --version claims.
 func stamp() (string, int) {
 	if versionOverride != "" {
@@ -194,6 +198,11 @@ func main() {
 			}
 			if fault == "exit_17" {
 				os.Exit(17)
+			}
+			if fault == "slow_success" {
+				// A core that answers well, but only after the app has stopped waiting
+				// for it: the case a slow gadget produces on a real link.
+				time.Sleep(slowDelay)
 			}
 			if fault == "says_not_paired" {
 				// A core that answers the hello by saying the link is not paired: the turn
