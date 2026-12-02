@@ -462,11 +462,25 @@ func (w PairWindow) save(record windowRecord) error {
 	return os.Rename(tmp, w.path())
 }
 
-// DeviceName is the name the phone must look for: MuseGadget plus the last six
-// MAC hex digits, uppercase (identity.py:46,96-99).
+// DeviceName is the name the phone must look for, or "" when the address did
+// not yield one.
 //
-// The rule lives here, in the mechanics, because the screen must not re-derive
-// it: two derivations disagree eventually, and the person reads the wrong name.
+// The suffix IS the discriminator: wizard.md:376 defines the name as
+// MuseGadget + the last six hex digits, because that is what makes it findable
+// in a phone's Bluetooth list. Without it the value is name-SHAPED but names
+// nothing - no phone can show "MuseGadget" - and a person would be told to look
+// for a device that cannot exist (swarm-tugt).
+//
+// So there is no fallback name. "" means the identity could not be read: it is
+// unambiguous here precisely because no legitimate device name is empty, so the
+// zero value cannot be mistaken for a real one. Callers word the instruction
+// with a pronoun (PhoneSteps does exactly that). This is testing.md:33 applied
+// to a name rather than a verdict - an unreadable observation is not a licence
+// to invent a reading.
+//
+// The guarantee, and the guard asserts the PROPERTY rather than cases: a
+// non-empty return is exactly "MuseGadget" + six uppercase hex digits, and an
+// empty return never carries the prefix.
 func DeviceName(mac string) string {
 	hexDigits := make([]byte, 0, 12)
 	for _, r := range mac {
@@ -480,19 +494,27 @@ func DeviceName(mac string) string {
 		}
 	}
 	if len(hexDigits) < 6 {
-		return "MuseGadget"
+		return ""
 	}
 	return "MuseGadget" + string(hexDigits[len(hexDigits)-6:])
 }
 
-// PhoneSteps is the exact instruction the pairing screen shows. It is here for
-// the same reason as DeviceName: one copy, so the screen cannot drift from the
-// mechanics it is describing.
+// PhoneSteps is the exact instruction the pairing screen shows.
+//
+// One copy, because two derivations of "what to look for" eventually disagree and
+// the person reads the wrong one. With no name - DeviceName returned "" because
+// the identity could not be read - it says "your gadget": a pronoun loses nothing
+// and claims nothing, where an invented name would send someone looking for a
+// device that cannot appear (swarm-tugt).
 func PhoneSteps(name string) []string {
+	device := "your gadget"
+	if name != "" {
+		device = name
+	}
 	return []string{
 		"On your phone, open Settings, then Bluetooth.",
 		"Turn Bluetooth on if it is off.",
-		"Wait for " + name + " to appear, then tap it.",
+		"Wait for " + device + " to appear, then tap it.",
 		"Confirm the pairing code on both screens.",
 	}
 }

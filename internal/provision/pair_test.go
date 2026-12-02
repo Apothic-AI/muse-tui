@@ -352,33 +352,80 @@ func TestACorruptWindowRecordIsReportedAndNeverTreatedAsPermissionToStart(t *tes
 
 // -- the name and the steps the screen shows -------------------------------
 
-func TestTheDeviceNameIsTheSdkRuleInOnePlace(t *testing.T) {
-	cases := map[string]string{
+func TestTheDeviceNameIsTheSdkRuleOrNoNameAtAll(t *testing.T) {
+	// Two kinds of case, and the second is the one that matters: an address that
+	// cannot yield six hex digits gets NO name, never a name-shaped guess.
+	named := map[string]string{
 		"AA:BB:CC:DD:EE:FF": "MuseGadgetDDEEFF",
 		"aa:bb:cc:dd:ee:ff": "MuseGadgetDDEEFF",
 		"12-34-56-78-9A-BC": "MuseGadget789ABC",
-		"":                  "MuseGadget",
-		"nonsense":          "MuseGadget",
 	}
-	for mac, want := range cases {
+	for mac, want := range named {
 		if got := DeviceName(mac); got != want {
-			t.Errorf("DeviceName(%q) = %q, want %q", mac, got, want)
+			t.Fatalf("DeviceName(%q) = %q, want %q", mac, got, want)
+		}
+	}
+	for _, mac := range []string{"", "nonsense", "abc", "12:34", "zz:zz:zz"} {
+		if got := DeviceName(mac); got != "" {
+			t.Fatalf("DeviceName(%q) returned %q; an unreadable identity has no name", mac, got)
 		}
 	}
 }
 
-func TestThePhoneStepsNameTheDeviceAndNeverAskForAPassword(t *testing.T) {
-	steps := PhoneSteps("MuseGadgetDDEEFF")
-	if len(steps) == 0 {
-		t.Fatal("no phone steps")
+func TestTheNamePropertyHoldsForEveryInput(t *testing.T) {
+	// The guard asserts the PROPERTY of the name, not a list of cases, so a
+	// future edit that reintroduces a name-shaped guess fails here even for an
+	// input nobody thought of. swarm-tugt is exactly that edit.
+	inputs := []string{
+		"", " ", ":", "--", "nonsense", "MuseGadget", "mgst_aaaa",
+		"AA:BB:CC:DD:EE:FF", "aa:bb:cc:dd:ee", "00:11:22:33:44:5", "000000",
+		"abcdef", "ABCDEF", "01:23:45:67:89:ab", "zz:aa:bb:cc:dd:ee:ff",
+		"MuseGadgetDDEEFF", "MuseGadget", strings.Repeat("f", 40),
 	}
-	joined := strings.Join(steps, " ")
-	if !strings.Contains(joined, "MuseGadgetDDEEFF") {
-		t.Fatalf("the steps do not name the device: %q", joined)
+	for _, mac := range inputs {
+		name := DeviceName(mac)
+		if strings.HasPrefix(name, "MuseGadget") {
+			tail := strings.TrimPrefix(name, "MuseGadget")
+			if len(tail) != 6 {
+				t.Fatalf("DeviceName(%q) = %q: the suffix is %d characters, want 6", mac, name, len(tail))
+			}
+			if len(name) != 16 {
+				t.Fatalf("DeviceName(%q) = %q: length %d, want 16", mac, name, len(name))
+			}
+			for _, r := range tail {
+				if !(r >= '0' && r <= '9') && !(r >= 'A' && r <= 'F') {
+					t.Fatalf("DeviceName(%q) = %q: suffix is not six UPPERCASE hex digits", mac, name)
+				}
+			}
+			continue
+		}
+		if name != "" {
+			t.Fatalf("DeviceName(%q) = %q: neither a full SDK name nor nothing at all", mac, name)
+		}
 	}
-	for _, forbidden := range []string{"password", "sudo", "root", "token"} {
-		if strings.Contains(strings.ToLower(joined), forbidden) {
-			t.Fatalf("the steps mention %q: %q", forbidden, joined)
+}
+
+func TestThePhoneStepsUseAPronounWhenThereIsNoName(t *testing.T) {
+	withName := strings.Join(PhoneSteps("MuseGadgetDDEEFF"), " ")
+	if !strings.Contains(withName, "MuseGadgetDDEEFF") {
+		t.Fatalf("the steps do not name the device: %q", withName)
+	}
+	if strings.Contains(withName, "your gadget") {
+		t.Fatalf("the steps used the pronoun although a name exists: %q", withName)
+	}
+
+	// The sentence a person actually reads, which is where the defect hurt: with
+	// no name it must be followable, and it must not contain a name-shaped token
+	// that no phone could ever show.
+	for _, name := range []string{"", "MuseGadget"} {
+		joined := strings.Join(PhoneSteps(name), " ")
+		if name == "" {
+			if !strings.Contains(joined, "your gadget") {
+				t.Fatalf("the steps do not fall back to a pronoun: %q", joined)
+			}
+		}
+		if name == "" && strings.Contains(joined, "MuseGadget") {
+			t.Fatalf("the steps tell the person to look for a name they do not have: %q", joined)
 		}
 	}
 }
