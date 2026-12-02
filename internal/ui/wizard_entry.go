@@ -155,6 +155,9 @@ func (m *Model) openWizard(step wizard.StepID) {
 		m.replaceWizard(step)
 		return
 	}
+	// Load the document once, before the first frame: a resumed token step must
+	// show the fingerprint it already recorded, not an empty field.
+	m.wizardDocument()
 	block := &wizardBlock{level: level, step: step, at: len(m.messages)}
 	m.wizard = block
 	frame := m.wizardFrame(step)
@@ -191,6 +194,8 @@ func (m Model) wizardFrame(step wizard.StepID) []string {
 		return WizardBluetoothFrame(t, g, mo, width, m.adapter(), mock)
 	case wizard.Done:
 		return WizardDoneFrame(t, g, mo, width, m.wizardLevel(), m.wizardNode(), mock)
+	case wizard.Token:
+		return WizardTokenFrame(t, g, mo, width, m.tokenScreen())
 	}
 	// A step whose screen is another bead's (provisioning, token, pairing,
 	// registration, verification) says which one instead of drawing a placeholder

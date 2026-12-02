@@ -1,0 +1,14 @@
+# golden tier=truecolor width=80
+[38;5;111m✦[0m [38;5;252mmuse[0m   [38;5;245mlink: unlinked[0m                                      [38;5;245mstep 4 of 6 · token[0m
+[38;5;238m················································································[0m
+  [1;38;5;252mPaste your SDK token.[0m
+  [38;5;252mMuse issues it to you at gadgets.muse.ai, under Account then SDK tokens.[0m
+  [38;5;252mIt starts with mgst_ and is 48 characters. The device sends it to Muse once,[0m
+  [38;5;252mwhen it pairs, so Muse knows this machine is yours.[0m
+  [38;5;252mIt is stored on this machine, readable only by you. It is never shown again,[0m
+  [38;5;252mnever written to the transcript and never logged.[0m
+
+  [38;5;252m[38;5;252mSDK token  [0m[38;5;252m••••••••••••••••••••••••••••••••••••••••••••[0m▌[0m
+  [38;5;252m[38;5;245menter to check it - nothing is saved until the privileged step reports it[0m[0m
+
+  [38;5;245mpaste with ctrl+shift+v or ctrl+v · enter to continue · esc to go back[0m

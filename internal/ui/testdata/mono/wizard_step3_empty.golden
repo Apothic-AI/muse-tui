@@ -1,0 +1,14 @@
+# golden tier=mono width=80
+* muse   link: unlinked                                      step 4 of 6 - token
+--------------------------------------------------------------------------------
+  Paste your SDK token.
+  Muse issues it to you at gadgets.muse.ai, under Account then SDK tokens.
+  It starts with mgst_ and is 48 characters. The device sends it to Muse once,
+  when it pairs, so Muse knows this machine is yours.
+  It is stored on this machine, readable only by you. It is never shown again,
+  never written to the transcript and never logged.
+
+  SDK token  (nothing pasted yet)
+
+
+  paste with ctrl+shift+v or ctrl+v - enter to continue - esc to go back

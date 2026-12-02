@@ -1,0 +1,14 @@
+# golden tier=mono width=80
+* muse   link: unlinked                                      step 4 of 6 - token
+--------------------------------------------------------------------------------
+  This machine already has a token.
+  Muse issues it to you at gadgets.muse.ai, under Account then SDK tokens.
+  It starts with mgst_ and is 48 characters. The device sends it to Muse once,
+  when it pairs, so Muse knows this machine is yours.
+  It is stored on this machine, readable only by you. It is never shown again,
+  never written to the transcript and never logged.
+
+  SDK token  48 chars, sha256 8669cd5d
+
+
+  r to replace it - enter to continue - esc to go back

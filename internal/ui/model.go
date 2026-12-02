@@ -22,6 +22,7 @@ import (
 
 	"github.com/Apothic-AI/muse-tui/internal/acp"
 	"github.com/Apothic-AI/muse-tui/internal/chats"
+	"github.com/Apothic-AI/muse-tui/internal/provision"
 	"github.com/Apothic-AI/muse-tui/internal/supervisor"
 	"github.com/Apothic-AI/muse-tui/internal/wizard"
 )
@@ -156,6 +157,14 @@ type Model struct {
 	wizardDoc        *wizard.Document
 	stateDir         string
 	adapterProbe     wizard.AdapterProbe
+	// The token field's state (S3, swarm-erj.59). The draft is a
+	// provision.Secret, so no verb can print it and no JSON can carry it; only
+	// the length is kept beside it because the mask draws one mark per character.
+	tokenDraft   provision.Secret
+	tokenTyped   int
+	tokenProblem wizard.TokenProblem
+	tokenFailed  string
+	tokenSink    func(provision.Secret) error
 }
 
 type errMsg struct{ err error }
@@ -441,6 +450,12 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				return m, tea.Quit
 			}
 			return m, nil
+		}
+		// The token field holds the keyboard while S3 is open: a pasted credential
+		// must not land in the composer, and the field is the only place in the app
+		// that accepts text without showing it.
+		if handled, cmd := m.tokenKey(msg); handled {
+			return m, cmd
 		}
 		if handled, cmd := m.handleShellKey(shellKeyOf(msg)); handled {
 			return m, cmd
