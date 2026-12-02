@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 )
@@ -72,6 +73,23 @@ var versionOverride string
 // slowDelay is how long the slow_success fault takes to answer: past the app's
 // 60-second verification bound, by enough that a loaded machine cannot race it.
 var slowDelay = 62 * time.Second
+
+// The slow_stream fault answers in pieces so a cancel has something to interrupt.
+// Nothing here is a stub: the turn really is in flight when session/cancel arrives,
+// and the stop reason it reports is decided by whether the cancel was seen.
+const streamChunks = 40
+
+var (
+	streamPiece = "abcdefgh" // 8 runes, so a count from the message length cannot match
+	streamGap   = 60 * time.Millisecond
+	// cancelled is set by the session/cancel handler and read by the streaming
+	// turn, which is the only reason the prompt goroutine can stop early.
+	cancelled atomic.Bool
+	// streamSent is how many runes have gone on the wire so far. The cancel handler
+	// records it, so a clause can hold the core to stopping near the moment it was
+	// told, rather than merely stopping eventually.
+	streamSent atomic.Int64
+)
 
 // stamp is what --version claims.
 func stamp() (string, int) {
@@ -160,6 +178,14 @@ func main() {
 		// from the exit status.
 		note(dir, "fake-core-methods.log", r.Method)
 		switch r.Method {
+		case "session/cancel":
+			// A notification, not a request: there is no id to answer. Recorded on
+			// disk because a clause that asserts "the cancel took effect" must be
+			// able to see that the core was told at all, and how much had been sent
+			// by then - a core that keeps writing past this cannot be trusted about
+			// what it sent.
+			cancelled.Store(true)
+			note(dir, "fake-core-cancel.log", "cancel-received sent="+fmt.Sprint(streamSent.Load()))
 		case "initialize":
 			result(r.ID, map[string]any{
 				"protocolVersion": 1,
@@ -198,6 +224,32 @@ func main() {
 			}
 			if fault == "exit_17" {
 				os.Exit(17)
+			}
+			if fault == "slow_stream" {
+				// Stream in the background so this loop keeps reading stdin: a cancel
+				// that only arrives after the turn ends is not a cancel.
+				go func(id json.RawMessage) {
+					sent := 0
+					for i := 0; i < streamChunks; i++ {
+						time.Sleep(streamGap)
+						if cancelled.Load() {
+							break
+						}
+						update("agent_message_chunk", streamPiece)
+						sent += len([]rune(streamPiece))
+						streamSent.Store(int64(sent))
+						note(dir, "fake-core-chunks.log", fmt.Sprint(sent))
+					}
+					stop := "end_turn"
+					if cancelled.Load() {
+						stop = "cancelled"
+					}
+					// The final line is the total the core ever put on the wire, which
+					// is the bound a dropped count must not exceed.
+					note(dir, "fake-core-chunks.log", "stopped "+fmt.Sprint(sent))
+					result(id, map[string]any{"stopReason": stop})
+				}(r.ID)
+				continue
 			}
 			if fault == "slow_success" {
 				// A core that answers well, but only after the app has stopped waiting
