@@ -10,6 +10,8 @@ package ui
 import (
 	"strconv"
 	"strings"
+
+	"github.com/charmbracelet/x/ansi"
 )
 
 // newline is the contract's line break. It is named because a component writes
@@ -23,6 +25,10 @@ const (
 	// WizardSlotRows is the height reserved for the step's field, device name or
 	// progress row.
 	WizardSlotRows = 3
+	// WizardFooterRows is the height reserved for the key legend: one row, because
+	// a footer that wrapped would change the frame's height with the terminal's
+	// width. A footer wider than the pane is clipped in the middle instead.
+	WizardFooterRows = 1
 )
 
 // WizardStep is one step of the first-run wizard, as data.
@@ -73,9 +79,12 @@ func (w WizardStep) Frame(t Tokens, g Glyphs, mo Motion, width int) []string {
 	mark := t.Style(RoleAccent).Render(g.Text(GlyphMuse))
 	left := mark + " " + t.Style(RoleInk).Render("muse") + "   " + t.Style(RoleInkDim).Render("link: "+w.Link)
 	right := t.Style(RoleInkDim).Render(w.StepHeader(g))
-	out := []string{styledRow(left, right, inner)}
+	out := []string{headRow(left, right, inner, g)}
 	out = append(out, t.Style(RoleInkFaint).Render(strings.Repeat(g.Text(GlyphSep), inner)))
-	out = append(out, "  "+t.Emphasise(RoleInk, w.Title))
+	// The heading is one row by contract: a title that does not fit is clipped
+	// through the width module (middle ellipsis keeps both the subject and the
+	// distinguishing end) rather than wrapped into the reserved body height.
+	out = append(out, "  "+t.Emphasise(RoleInk, TruncateLabel(w.Title, max(inner-2, 1))))
 	for _, b := range w.BodyRows(inner - 2) {
 		if b == "" {
 			out = append(out, "")
@@ -106,6 +115,26 @@ func (w WizardStep) Frame(t Tokens, g Glyphs, mo Motion, width int) []string {
 	if footer == "" {
 		footer = "esc to go back " + g.Text(GlyphSep) + " ctrl+c to quit"
 	}
-	out = append(out, "  "+t.Style(RoleInkDim).Render(footer))
+	// The footer is a key legend and a label, not prose: it is ONE row, always, and a
+	// footer too wide for the pane is clipped through the width contract's label
+	// rule (middle ellipsis) so both ends survive - the way back on the left and the
+	// way out on the right. Wrapping would add a row on narrow terminals, which is
+	// exactly how a fixed-height frame becomes a frame that jumps.
+	out = append(out, "  "+t.Style(RoleInkDim).Render(truncateLabel(footer, max(inner-2, 1), g.Text(GlyphEllipsis))))
 	return out
+}
+
+// headRow places the step header at the right edge of the top row. The step number
+// and name are the one thing on this screen a person must always be able to see,
+// so when the app mark and the step header cannot both fit, the app mark's words
+// go first - not the step's.
+func headRow(left, right string, w int, g Glyphs) string {
+	lw, rw := ansi.StringWidth(left), ansi.StringWidth(right)
+	if lw+rw+1 <= w {
+		return styledRow(left, right, w)
+	}
+	if rw <= w {
+		return strings.Repeat(" ", w-rw) + right
+	}
+	return truncateLabel(right, w, g.Text(GlyphEllipsis))
 }

@@ -240,7 +240,11 @@ func TestStepFrameHeightIsConstant(t *testing.T) {
 	if len(a) != len(b) {
 		t.Fatalf("2-line step is %d rows, 6-line step is %d rows", len(a), len(b))
 	}
-	want := 3 + WizardBodyRows + WizardSlotRows + 1
+	// Header, rule and heading; the reserved body; the reserved slot; the reserved
+	// footer. Every term is a constant from wizard.go, so a step cannot change the
+	// frame's height by having a shorter or longer body, and the footer cannot grow
+	// to two rows on a narrow terminal and push the frame past the pane.
+	want := 3 + WizardBodyRows + WizardSlotRows + WizardFooterRows
 	if len(a) != want {
 		t.Fatalf("frame is %d rows, want header+heading+body+slot+footer = %d", len(a), want)
 	}
