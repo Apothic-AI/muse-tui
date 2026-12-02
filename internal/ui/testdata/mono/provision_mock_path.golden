@@ -1,0 +1,14 @@
+# golden tier=mono width=80
+* muse   link: mock                             step 3 of 6 - installing runtime
+--------------------------------------------------------------------------------
+  Installing what Muse needs. This runs once.
+  ###-------  2/7 - Installing the Muse SDK
+  ok Checking this machine
+  ok Installing muse-core
+  o Installing the Muse SDK
+  . Waiting for the SDK token
+  . Pairing with your Muse
+  o . . Installing the Muse SDK - 30s - esc to stop - m mock link
+  installing the runtime - mock link stays available the whole time
+
+  rehearsal - mock link, nothing here is... it - logs: ~/.local/state/muse/logs/

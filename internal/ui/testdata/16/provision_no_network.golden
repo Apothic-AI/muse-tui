@@ -1,0 +1,14 @@
+# golden tier=16 width=80
+[95m✦[0m [37mmuse[0m   [90mlink: unlinked[0m                         [90mstep 3 of 6 · installing runtime[0m
+[90m················································································[0m
+  [1;37mThe install stopped.[0m
+  [37mCan't reach the internet to finish setup.[0m
+  [37mThe install stopped here. Nothing that was already installed was removed or[0m
+  [37mchanged.[0m
+
+
+
+  [37m  [1;31m✗ Can't reach the internet to finish setup.[0m [90m·[0m [37mretry[0m [90m·[0m [90mnothing that was[0m
+  [37malready[0m
+  [37m  installed was changed[0m[0m
+  [90mr tries again · esc leaves the wizard[0m

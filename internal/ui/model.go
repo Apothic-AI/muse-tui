@@ -185,6 +185,12 @@ type Model struct {
 	verifyChars      int
 	verifyReply      string
 	sendVerifyHello  bool
+	// S2's state (swarm-erj.58): the journal this launch's provisioner wrote, when
+	// the screen opened, and whether the person stopped it.
+	provJournal provision.Journal
+	provFailure *provision.Failure
+	provStarted time.Time
+	provStopped bool
 	// adapterAddress and its probe: the one fact the device name needs, read once at
 	// launch and injectable so a test can describe a machine.
 	adapterAddress      string
@@ -490,6 +496,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if handled, cmd := m.handleVerifyKey(msg); handled {
 			return m, cmd
 		}
+		if handled, cmd := m.handleProvisionKey(msg); handled {
+			return m, cmd
+		}
 		if handled, cmd := m.handleShellKey(shellKeyOf(msg)); handled {
 			return m, cmd
 		}
@@ -624,6 +633,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, m.expirePermission()
 		}
 		m.pairTick()
+		m.provTick()
 		registerCmd := m.registerTick()
 		m.verifyTick()
 		if registerCmd != nil {

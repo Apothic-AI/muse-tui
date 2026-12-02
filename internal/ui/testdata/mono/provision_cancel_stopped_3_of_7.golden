@@ -1,0 +1,14 @@
+# golden tier=mono width=80
+* muse   link: unlinked                         step 3 of 6 - installing runtime
+--------------------------------------------------------------------------------
+  The install is stopped.
+  Installing what Muse needs. This runs once.
+  ####------  3/7 - stopped
+  The phases that finished stay finished.
+
+
+
+    ! stopped after 3 of 7 phases - press r to carry on from the phase that did
+    not finish
+
+  r resumes - esc leaves the wizard

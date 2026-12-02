@@ -200,6 +200,8 @@ func (m Model) wizardFrame(step wizard.StepID) []string {
 		return m.elevationFrame()
 	case wizard.Pairing:
 		return m.pairFrame()
+	case wizard.Provision:
+		return m.provisionFrame()
 	case wizard.Register:
 		return m.registerFrame()
 	case wizard.Verify:

@@ -1,0 +1,14 @@
+# golden tier=256 width=80
+[38;5;111m✦[0m [38;5;252mmuse[0m   [38;5;245mlink: mock[0m                             [38;5;245mstep 3 of 6 · installing runtime[0m
+[38;5;238m················································································[0m
+  [1;38;5;252mInstalling what Muse needs. This runs once.[0m
+  [38;5;252m▊▊▊▁▁▁▁▁▁▁  2/7 - Installing the Muse SDK[0m
+  [38;5;252m[38;5;252m✓ Checking this machine[0m[0m
+  [38;5;252m[38;5;252m✓ Installing muse-core[0m[0m
+  [38;5;252m[38;5;252m● Installing the Muse SDK[0m[0m
+  [38;5;252m[38;5;245m○ Waiting for the SDK token[0m[0m
+  [38;5;252m[38;5;245m○ Pairing with your Muse[0m[0m
+  [38;5;252m[1;38;5;111m● ○ ○[0m [38;5;252mInstalling the Muse SDK[0m [38;5;245m·[0m [38;5;245m30s[0m [38;5;245m·[0m [38;5;245mesc to stop[0m [38;5;245m·[0m [38;5;245m◇ mock link[0m[0m
+  [38;5;252m[38;5;245minstalling the runtime - mock link stays available the whole time[0m[0m
+
+  [38;5;245mrehearsal - mock link, nothing here is …s it · logs: ~/.local/state/muse/logs/[0m
