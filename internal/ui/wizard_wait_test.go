@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Apothic-AI/muse-tui/internal/provision"
 	"github.com/Apothic-AI/muse-tui/internal/wizard"
 )
 
@@ -42,19 +43,31 @@ func wizardFixtures() []wizardFixture {
 			return WizardProvisionFrame(t, g, mo, w, 6, 9, "installing musegadget", 2*time.Minute+10*time.Second, provisionPhases(), false)
 		}},
 		{"wait_elevation", func(t Tokens, g Glyphs, mo Motion, w int) []string {
-			return WizardElevationFrame(t, g, mo, w, 8*time.Second, true, false)
+			return WizardElevationScreen(t, g, mo, w, ElevationScreen{
+				Plan:    provision.PlanElevation(provision.ElevationFacts{PkexecPresent: true, AgentPresent: true}, ""),
+				Elapsed: 8 * time.Second,
+			}, false)
 		}},
 		{"wait_pairing_90s", func(t Tokens, g Glyphs, mo Motion, w int) []string {
-			return WizardPairingFrame(t, g, mo, w, pairOpened, wizardNow(90*time.Second), "MuseGadgetA1B2C3", false)
+			return WizardPairingWindowFrame(t, g, mo, w, PairingScreen{
+				Open: true, OpenedAt: pairOpened, Now: wizardNow(90 * time.Second),
+				Window: provision.PairWindowDuration, Device: "MuseGadgetA1B2C3",
+			})
 		}},
 		{"wait_pairing_5min", func(t Tokens, g Glyphs, mo Motion, w int) []string {
-			return WizardPairingFrame(t, g, mo, w, pairOpened, pairOpened.Add(5*time.Minute), "MuseGadgetA1B2C3", false)
+			return WizardPairingWindowFrame(t, g, mo, w, PairingScreen{
+				Open: true, OpenedAt: pairOpened, Now: pairOpened.Add(5 * time.Minute),
+				Window: provision.PairWindowDuration, Device: "MuseGadgetA1B2C3",
+			})
 		}},
 		{"wait_pairing_60s_left", func(t Tokens, g Glyphs, mo Motion, w int) []string {
-			return WizardPairingFrame(t, g, mo, w, pairOpened, pairOpened.Add(WizardPairWindow-time.Minute), "MuseGadgetA1B2C3", false)
+			return WizardPairingWindowFrame(t, g, mo, w, PairingScreen{
+				Open: true, OpenedAt: pairOpened, Now: pairOpened.Add(provision.PairWindowDuration - time.Minute),
+				Window: provision.PairWindowDuration, Device: "MuseGadgetA1B2C3",
+			})
 		}},
 		{"wait_pairing_closed", func(t Tokens, g Glyphs, mo Motion, w int) []string {
-			return WizardPairingClosedFrame(t, g, mo, w, false)
+			return WizardPairingOutcomeFrame(t, g, mo, w, provision.PairWindowClosed, provision.WindowState{}, false)
 		}},
 		{"wait_pairing_finishing_90s", func(t Tokens, g Glyphs, mo Motion, w int) []string {
 			return WizardFinishingFrame(t, g, mo, w, 90*time.Second, false)
@@ -72,7 +85,11 @@ func wizardFixtures() []wizardFixture {
 			return WizardVerifyFrame(t, g, mo, w, WizardVerifyBound, "", false)
 		}},
 		{"wait_mock_tagged", func(t Tokens, g Glyphs, mo Motion, w int) []string {
-			return WizardPairingFrame(t, g, mo, w, pairOpened, wizardNow(90*time.Second), "MuseGadgetA1B2C3", true)
+			return WizardPairingWindowFrame(t, g, mo, w, PairingScreen{
+				Open: true, OpenedAt: pairOpened, Now: wizardNow(90 * time.Second),
+				Window: provision.PairWindowDuration / wizard.RehearsalSpeed,
+				Device: "MuseGadgetA1B2C3", Mock: true,
+			})
 		}},
 	}
 }
@@ -135,13 +152,19 @@ func TestCountdownMovesOncePerSecondWhileThePulseCycles(t *testing.T) {
 
 	// Seed both measurements at the opening instant, so the twenty seconds that
 	// follow contain exactly twenty one-second boundaries.
-	seed := WizardPairingFrame(tok, g, mo, 80, opened, base, "MuseGadgetA1B2C3", false)
+	pairAt := func(at time.Time) []string {
+		return WizardPairingWindowFrame(tok, g, mo, 80, PairingScreen{
+			Open: true, OpenedAt: opened, Now: at,
+			Window: provision.PairWindowDuration, Device: "MuseGadgetA1B2C3",
+		})
+	}
+	seed := pairAt(base)
 	prevPulse, prevRemain := pulseOf(waitRowOf(seed)), rowOfTime(waitRowOf(seed))
 	pulseMoves, remainMoves := 0, 0
 	for i := 1; i <= 200; i++ { // twenty seconds of a hundred-millisecond ticker
 		at := base.Add(time.Duration(i) * TickInterval)
 		mo = mo.Tick(at)
-		rows := WizardPairingFrame(tok, g, mo, 80, opened, at, "MuseGadgetA1B2C3", false)
+		rows := pairAt(at)
 		row := waitRowOf(rows)
 		if row == "" {
 			t.Fatalf("no wait row at tick %d:\n%s", i, strings.Join(rows, "\n"))
@@ -188,7 +211,10 @@ func TestPairingPulseSlowsAtFiveMinutesLeft(t *testing.T) {
 		for i := 1; i <= 40; i++ { // four seconds
 			now := opened.Add(offset + time.Duration(i)*TickInterval)
 			mo = mo.Tick(now)
-			row := waitRowOf(WizardPairingFrame(tok, g, mo, 80, opened, now, "MuseGadget", false))
+			row := waitRowOf(WizardPairingWindowFrame(tok, g, mo, 80, PairingScreen{
+				Open: true, OpenedAt: opened, Now: now,
+				Window: provision.PairWindowDuration, Device: "MuseGadget",
+			}))
 			p := pulseOf(row)
 			if prev != "" && p != prev {
 				moves++
@@ -253,8 +279,8 @@ func TestThresholdsChangeTheCopy(t *testing.T) {
 		},
 		{
 			name:             "the pairing window warns at one minute",
-			before:           WizardPairingFrame(tok, g, mo, 80, fixedNow(), fixedNow().Add(WizardPairWindow-WizardPairWarn-TickInterval), "MuseGadget", false),
-			after:            WizardPairingFrame(tok, g, mo, 80, fixedNow(), fixedNow().Add(WizardPairWindow-WizardPairWarn), "MuseGadget", false),
+			before:           pairingAt(tok, g, mo, fixedNow().Add(WizardPairWindow-WizardPairWarn-TickInterval)),
+			after:            pairingAt(tok, g, mo, fixedNow().Add(WizardPairWindow-WizardPairWarn)),
 			wantAfter:        "pairing closes in 1 minute",
 			unwantedInBefore: "pairing closes in 1 minute",
 		},
@@ -283,12 +309,15 @@ func TestEveryMockFrameCarriesTheTagAndTheRehearsal(t *testing.T) {
 	tok, g, mo := NewTokens(TierMono, Dark), GlyphsFor(TierMono), NewMotion(TierMono, false)
 	opened := fixedNow()
 	frames := map[string][]string{
-		"start":      WizardStartFrame(tok, g, mo, 80, time.Second, true),
-		"failed":     WizardStartFrame(tok, g, mo, 80, WizardStartGiveUp, true),
-		"provision":  WizardProvisionFrame(tok, g, mo, 80, 1, 9, "python environment", time.Second, provisionPhases(), true),
-		"elevation":  WizardElevationFrame(tok, g, mo, 80, time.Second, true, true),
-		"pairing":    WizardPairingFrame(tok, g, mo, 80, opened, opened.Add(time.Minute), "MuseGadget", true),
-		"closed":     WizardPairingClosedFrame(tok, g, mo, 80, true),
+		"start":     WizardStartFrame(tok, g, mo, 80, time.Second, true),
+		"failed":    WizardStartFrame(tok, g, mo, 80, WizardStartGiveUp, true),
+		"provision": WizardProvisionFrame(tok, g, mo, 80, 1, 9, "python environment", time.Second, provisionPhases(), true),
+		"elevation": WizardElevationScreen(tok, g, mo, 80, ElevationScreen{Plan: provision.PlanElevation(provision.ElevationFacts{PkexecPresent: true, AgentPresent: true}, ""), Elapsed: time.Second}, true),
+		"pairing": WizardPairingWindowFrame(tok, g, mo, 80, PairingScreen{
+			Open: true, OpenedAt: opened, Now: opened.Add(time.Minute),
+			Window: provision.PairWindowDuration, Device: "MuseGadget", Mock: true,
+		}),
+		"closed":     WizardPairingOutcomeFrame(tok, g, mo, 80, provision.PairWindowClosed, provision.WindowState{}, true),
 		"finishing":  WizardFinishingFrame(tok, g, mo, 80, time.Second, true),
 		"register":   WizardRegisteringFrame(tok, g, mo, 80, time.Second, true),
 		"regtimeout": WizardRegisterTimeoutFrame(tok, g, mo, 80, true),
@@ -355,11 +384,11 @@ func TestWizardFramesAreMonoSafe(t *testing.T) {
 	extra := [][]string{
 		WizardStartFrame(tok, g, mo, 80, WizardStartGiveUp, false),
 		WizardProvisionFrame(tok, g, mo, 80, 6, 9, "installing musegadget", 72*time.Second, provisionPhases(), false),
-		WizardPairingClosedFrame(tok, g, mo, 80, false),
+		WizardPairingOutcomeFrame(tok, g, mo, 80, provision.PairWindowClosed, provision.WindowState{}, false),
 		WizardRegisterTimeoutFrame(tok, g, mo, 80, false),
 		WizardVerifyFrame(tok, g, mo, 80, WizardVerifyBound, "", false),
 		WizardCancelledFrame(tok, g, mo, 80, wizard.Provision, false),
-		WizardPairingFrame(tok, g, mo, 40, opened, opened.Add(WizardPairWindow+time.Minute), "MuseGadget", false),
+		pairingAt(tok, g, mo, opened.Add(WizardPairWindow+time.Minute)),
 	}
 	for _, f := range wizardFixtures() {
 		extra = append(extra, f.draw(tok, g, mo, 80))
@@ -405,4 +434,12 @@ func TestNarrowLabelsClipWithTheTierMark(t *testing.T) {
 			t.Fatalf("%s did not clip at all:\n%s", name, body)
 		}
 	}
+}
+
+// pairingAt is S4 at a moment, for the tests that only need a frame.
+func pairingAt(tok Tokens, g Glyphs, mo Motion, now time.Time) []string {
+	return WizardPairingWindowFrame(tok, g, mo, 80, PairingScreen{
+		Open: true, OpenedAt: fixedNow(), Now: now,
+		Window: provision.PairWindowDuration, Device: "MuseGadget",
+	})
 }

@@ -1,0 +1,14 @@
+# golden tier=256 width=80
+[38;5;111m✦[0m [38;5;252mmuse[0m   [38;5;245mlink: unlinked[0m                                    [38;5;245mstep 5 of 6 · pairing[0m
+[38;5;238m················································································[0m
+  [1;38;5;252mThe pairing window is closed.[0m
+  [38;5;252mThe pairing window is closed.[0m
+  [38;5;252mA closed window advertises nothing, so nothing can pair until you reopen it.[0m
+
+
+
+
+  [38;5;252m  [1;38;5;203m✗ Pairing refused to continue because this machine's CA certificates are not[0m
+  [38;5;252m  trusted.[0m [38;5;245m·[0m [38;5;252mfix this machine's CA configuration, then press r[0m [38;5;245m·[0m [38;5;245mnothing was[0m
+  [38;5;252m  paired[0m[0m
+  [38;5;245mr opens pairing again · esc leaves the wizard[0m

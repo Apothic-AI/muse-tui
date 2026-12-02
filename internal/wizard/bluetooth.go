@@ -18,6 +18,7 @@ import (
 	"errors"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"time"
 )
@@ -151,3 +152,42 @@ func (b AdapterReport) Text() string {
 // bluetoothSysClassPath is where the kernel keeps the adapters: named so the
 // probe and a test agree without a second literal.
 const bluetoothSysClassPath = "/sys/class/bluetooth"
+
+// -- the adapter's address, for the device name -----------------------------
+
+// ReadAdapterAddress returns the first Bluetooth adapter's address, or "" when
+// none can be read. The pairing screen needs it for exactly one thing: the
+// mechanics' naming rule (provision.DeviceName) turns the address into the name a
+// person looks for on their phone.
+//
+// It reads sysfs rather than spawning bluetoothctl, because the address is one
+// file and a spawn per frame is not a probe. An unreadable path is an empty
+// string, and the screen then shows the mechanics' own fallback name instead of
+// guessing at one.
+func ReadAdapterAddress() string {
+	return readAdapterAddressAt(bluetoothSysClassPath, "/sys/class/bluetooth")
+}
+
+// readAdapterAddressAt takes the sysfs roots so a test can describe a machine.
+func readAdapterAddressAt(paths ...string) string {
+	for _, root := range paths {
+		entries, err := os.ReadDir(root)
+		if err != nil {
+			continue
+		}
+		for _, entry := range entries {
+			if !strings.HasPrefix(entry.Name(), "hci") {
+				continue
+			}
+			raw, err := os.ReadFile(filepath.Join(root, entry.Name(), "address"))
+			if err != nil {
+				continue
+			}
+			address := strings.TrimSpace(string(raw))
+			if address != "" {
+				return address
+			}
+		}
+	}
+	return ""
+}

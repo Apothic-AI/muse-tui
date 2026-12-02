@@ -1,0 +1,14 @@
+# golden tier=16 width=80
+[95m✦[0m [37mmuse[0m   [90mlink: unlinked[0m                                    [90mstep 5 of 6 · pairing[0m
+[90m················································································[0m
+  [1;37mThe pairing window is closed.[0m
+  [37mThe pairing window is closed.[0m
+  [37mA closed window advertises nothing, so nothing can pair until you reopen it.[0m
+
+
+
+
+  [37m  [1;33m! This machine is already paired with a Muse.[0m [90m·[0m [37mpress v to verify the live[0m
+  [37m  link, or p to pair again with the current token[0m [90m·[0m [90mthe existing pairing was[0m
+  [37m  left alone[0m[0m
+  [90mr opens pairing again · esc leaves the wizard[0m

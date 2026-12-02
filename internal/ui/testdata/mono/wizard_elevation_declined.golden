@@ -1,0 +1,14 @@
+# golden tier=mono width=80
+* muse   link: unlinked                                                elevation
+--------------------------------------------------------------------------------
+  One approval, once.
+  Pairing needs administrator permission, and this machine has no way to ask for
+  it.
+  Pairing is the step that gives this machine its Muse identity.
+  Without it, chats stay on this machine only.
+  To undo it later, run: musegadget unpair
+
+    X pairing needs administrator permission - install polkit, or run musegadget
+    pair yourself and press r - nothing was changed and nothing was paired
+
+  r tries again - esc leaves the wizard

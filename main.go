@@ -424,6 +424,12 @@ func main() {
 	// opens it; mock never does).
 	model.SetAdapterProbe(wizard.ReadBluetooth)
 	model.SetStateDir(roots.State)
+	// S4's mechanics (swarm-erj.60): lifecycle's window, with the escalation prefix
+	// and the state root it records into, and the presence facts PlanElevation
+	// decides from. The wizard supplies the facts; it never draws the decision.
+	model.SetPairWindow(&provision.PairWindow{StateRoot: roots.State, Prefix: provision.PkexecPrefix()})
+	model.SetElevationProbe(wizard.ReadElevationFacts)
+	model.SetAdapterAddressProbe(wizard.ReadAdapterAddress)
 	model.MaybeAutoOpenWizard()
 	p := tea.NewProgram(model, tea.WithAltScreen())
 	if _, err := p.Run(); err != nil {

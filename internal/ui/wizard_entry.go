@@ -196,6 +196,10 @@ func (m Model) wizardFrame(step wizard.StepID) []string {
 		return WizardDoneFrame(t, g, mo, width, m.wizardLevel(), m.wizardNode(), mock)
 	case wizard.Token:
 		return WizardTokenFrame(t, g, mo, width, m.tokenScreen())
+	case wizard.Elevation:
+		return m.elevationFrame()
+	case wizard.Pairing:
+		return m.pairFrame()
 	}
 	// A step whose screen is another bead's (provisioning, token, pairing,
 	// registration, verification) says which one instead of drawing a placeholder

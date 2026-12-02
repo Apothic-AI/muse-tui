@@ -1,0 +1,14 @@
+# golden tier=256 width=80
+[38;5;111m✦[0m [38;5;252mmuse[0m   [38;5;245mlink: unlinked[0m                                                [38;5;245melevation[0m
+[38;5;238m················································································[0m
+  [1;38;5;252mOne approval, once.[0m
+  [38;5;252mPairing needs administrator permission, and this machine has no way to ask for[0m
+  [38;5;252mit.[0m
+  [38;5;252mPairing is the step that gives this machine its Muse identity.[0m
+  [38;5;252mWithout it, chats stay on this machine only.[0m
+  [38;5;252mTo undo it later, run: musegadget unpair[0m
+
+  [38;5;252m  [1;38;5;203m✗ pairing needs administrator permission[0m [38;5;245m·[0m [38;5;252minstall polkit, or run musegadget[0m
+  [38;5;252m  pair yourself and press r[0m [38;5;245m·[0m [38;5;245mnothing was changed and nothing was paired[0m[0m
+
+  [38;5;245mr tries again · esc leaves the wizard[0m

@@ -1,0 +1,14 @@
+# golden tier=16 width=80
+[95m✦[0m [37mmuse[0m   [90mlink: unlinked[0m                                    [90mstep 5 of 6 · pairing[0m
+[90m················································································[0m
+  [1;37mThe pairing window is closed.[0m
+  [37mThe pairing window is closed.[0m
+  [37mA closed window advertises nothing, so nothing can pair until you reopen it.[0m
+
+
+
+
+  [37m  [1;31m✗ The Muse service isn't running, so pairing could not start.[0m [90m·[0m [37mthe[0m
+  [37mmusegadget[0m
+  [37m  service needs to run; press r to try again[0m [90m·[0m [90mnothing was paired[0m[0m
+  [90mr opens pairing again · esc leaves the wizard[0m

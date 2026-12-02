@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Apothic-AI/muse-tui/internal/provision"
 	"github.com/Apothic-AI/muse-tui/internal/wizard"
 )
 
@@ -145,7 +146,11 @@ func TestRehearsalIsAcceleratedAndStable(t *testing.T) {
 func TestMockPairingUsesTheAcceleratedWindow(t *testing.T) {
 	tok, g, mo := NewTokens(TierMono, Dark), GlyphsFor(TierMono), NewMotion(TierMono, false)
 	opened := fixedNow()
-	rows := WizardPairingFrame(tok, g, mo, 80, opened, opened, "MuseGadgetA1B2C3", true)
+	rows := WizardPairingWindowFrame(tok, g, mo, 80, PairingScreen{
+		Open: true, OpenedAt: opened, Now: opened,
+		Window: provision.PairWindowDuration / wizard.RehearsalSpeed,
+		Device: "MuseGadgetA1B2C3", Mock: true,
+	})
 	body := squash(plain(strings.Join(rows, "\n")))
 	if !strings.Contains(body, "20s left") {
 		t.Fatalf("the mock window did not start at the accelerated %s:\n%s",
@@ -248,7 +253,11 @@ func TestWizardMockGoldens(t *testing.T) {
 		}},
 		{"wizard_mock_step4", func(t Tokens, g Glyphs, mo Motion, w int) []string {
 			opened := fixedNow()
-			return WizardPairingFrame(t, g, mo, w, opened, opened.Add(5*time.Second), rec.DeviceName(), true)
+			return WizardPairingWindowFrame(t, g, mo, w, PairingScreen{
+				Open: true, OpenedAt: opened, Now: opened.Add(5 * time.Second),
+				Window: provision.PairWindowDuration / wizard.RehearsalSpeed,
+				Device: rec.DeviceName(), Mock: true,
+			})
 		}},
 		{"wizard_mock_step7_done", func(t Tokens, g Glyphs, mo Motion, w int) []string {
 			return WizardDoneFrame(t, g, mo, w, wizard.LevelMock, "", true)

@@ -84,6 +84,10 @@ func CheckToken(paste string) (string, TokenProblem) {
 	if !strings.HasPrefix(value, TokenPrefix) {
 		return "", TokenProblem{Reject: TokenWrongPrefix, Length: length}
 	}
+	// These two branches are load-bearing twice over, and removing them is not a
+	// cosmetic mutation: they reject a wrong-length paste AND they keep the rune
+	// loop below inside the string, so a 46-character paste panics rather than
+	// returning a sentence. That is how the mutation showed itself in testing.
 	if length < TokenLen {
 		return "", TokenProblem{Reject: TokenShort, Length: length}
 	}

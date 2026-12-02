@@ -1,0 +1,14 @@
+# golden tier=mono width=80
+* muse   link: unlinked                                                elevation
+--------------------------------------------------------------------------------
+  One approval, once.
+  Pairing opens a Bluetooth window and saves this device's credentials.
+  It runs one fixed command: musegadget pair.
+  Nothing is typed here, and no password is ever asked for in this window.
+  To undo it later, run: musegadget unpair
+
+
+  o . . waiting for system approval - 8s - esc to stop
+
+
+  esc stops pairing - ctrl+c to quit

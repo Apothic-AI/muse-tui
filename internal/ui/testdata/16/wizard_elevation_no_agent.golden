@@ -1,0 +1,14 @@
+# golden tier=16 width=80
+[95m✦[0m [37mmuse[0m   [90mlink: unlinked[0m                                                [90melevation[0m
+[90m················································································[0m
+  [1;37mOne approval, once.[0m
+  [37mThis machine has no privilege dialog, so pairing needs one command run by you.[0m
+  [37mNothing is paired until it finishes.[0m
+  [37mThis machine has no privilege dialog, so you run it yourself.[0m
+  [37mNothing is paired until that command finishes.[0m
+  [37mTo undo it later, run: musegadget unpair[0m
+
+  [37m[37m  sudo musegadget pair[0m[0m
+  [37m[37m[0m[0m
+  [37m[37mIf it asks for the SDK token, paste it at its own prompt. Don't put it after[0m
+  [90mesc stops pairing · ctrl+c to quit[0m

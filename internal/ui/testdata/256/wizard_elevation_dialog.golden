@@ -1,0 +1,14 @@
+# golden tier=256 width=80
+[38;5;111m✦[0m [38;5;252mmuse[0m   [38;5;245mlink: unlinked[0m                                                [38;5;245melevation[0m
+[38;5;238m················································································[0m
+  [1;38;5;252mOne approval, once.[0m
+  [38;5;252mPairing opens a Bluetooth window and saves this device's credentials.[0m
+  [38;5;252mIt runs one fixed command: musegadget pair.[0m
+  [38;5;252mNothing is typed here, and no password is ever asked for in this window.[0m
+  [38;5;252mTo undo it later, run: musegadget unpair[0m
+
+
+  [38;5;252m[1;38;5;111m● ○ ○[0m [38;5;252mwaiting for system approval[0m [38;5;245m·[0m [38;5;245m8s[0m [38;5;245m·[0m [38;5;245mesc to stop[0m[0m
+
+
+  [38;5;245mesc stops pairing · ctrl+c to quit[0m

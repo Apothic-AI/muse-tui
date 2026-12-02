@@ -2,13 +2,13 @@
 * muse   link: unlinked                                    step 5 of 6 - pairing
 --------------------------------------------------------------------------------
   Pairing is open. Take your phone.
-  In the Muse app: Settings - Devices - Developer mode - Add Device (+)
-  Choose:          MuseGadgetA1B2C3
-  Then: continue past the community-device warning if this is yours
-  and answer the Wi-Fi question by accepting the network shown
-
-
+  In the Muse app: Settings, then Devices, Developer mode, Add Device (+).
+  Choose: MuseGadgetA1B2C3
+  On your phone, open Settings, then Bluetooth.
+  Turn Bluetooth on if it is off.
+  Wait for MuseGadgetA1B2C3 to appear, then tap it.
+  Confirm the pairing code on both screens.
     ! pairing closes in 1 minute - r reopens it for another 10 minutes
   o . . waiting for your phone - 1m 00s left
 
-  The window closes on its own after 10 minutes - r reopens it - esc stops it
+  r reopens it - esc stops it - nothing is paired until your phone confirms

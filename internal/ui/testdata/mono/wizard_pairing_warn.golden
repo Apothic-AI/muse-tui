@@ -1,0 +1,14 @@
+# golden tier=mono width=80
+* muse   link: unlinked                                    step 5 of 6 - pairing
+--------------------------------------------------------------------------------
+  Pairing is open. Take your phone.
+  In the Muse app: Settings, then Devices, Developer mode, Add Device (+).
+  Choose: MuseGadgetDA7113
+  On your phone, open Settings, then Bluetooth.
+  Turn Bluetooth on if it is off.
+  Wait for MuseGadgetDA7113 to appear, then tap it.
+  Confirm the pairing code on both screens.
+    ! pairing closes in 1 minute - r reopens it for another 10 minutes
+  o . . waiting for your phone - 30s left
+
+  r reopens it - esc stops it - nothing is paired until your phone confirms

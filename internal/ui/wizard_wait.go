@@ -24,6 +24,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Apothic-AI/muse-tui/internal/provision"
 	"github.com/Apothic-AI/muse-tui/internal/wizard"
 )
 
@@ -193,100 +194,16 @@ func WizardProvisionFrame(t Tokens, g Glyphs, mo Motion, width int, done, total 
 
 // -- W-06a / G1: elevation --------------------------------------------------
 
-// WizardElevationFrame is the wait for the operating system's approval dialog.
-// It names the fixed command, because "waiting for system approval" without
-// saying what is being approved is a request for blind trust.
-func WizardElevationFrame(t Tokens, g Glyphs, mo Motion, width int, elapsed time.Duration, dialogAvailable bool, mock bool) []string {
-	body := []string{
-		"Your system will ask you to approve opening Bluetooth pairing.",
-		"It runs one fixed command: musegadget pair.",
-	}
-	if !dialogAvailable {
-		body = []string{
-			"This session can't show a system approval dialog.",
-			"Run: sudo musegadget pair",
-			"It opens pairing for 10 minutes; this screen updates by itself.",
-		}
-	}
-	w := Wait{
-		Kind:         WaitWizard,
-		HeadOverride: "waiting for system approval",
-		Elapsed:      elapsed,
-		Mock:         mock,
-	}
-	return wizardScreen(t, g, mo, width, wizard.Elevation, "One approval, once.", body,
-		[]string{wizardWaitLine(t, g, mo, width, w)}, "", mock)
-}
-
-// -- W-06b: pairing window --------------------------------------------------
-
-// WizardPairingFrame is the ten-minute pairing window: a countdown from the SDK's
-// own 600 s, a pulse that halves its cadence at five minutes left, a one-minute
-// warning, and the phone steps kept on screen throughout because the person is
-// holding a phone, not reading the terminal.
-func WizardPairingFrame(t Tokens, g Glyphs, mo Motion, width int, openedAt, now time.Time, device string, mock bool) []string {
-	// The decision uses the real remaining time; the display uses whole seconds.
-	// Comparing the truncated value would fire the one-minute warning at 60.9 s.
-	window := WizardPairWindow
-	if mock {
-		// A rehearsal runs the same screen at RehearsalSpeed: a developer should not
-		// wait ten minutes to see the next one.
-		window = WizardPairWindow / wizard.RehearsalSpeed
-	}
-	remaining := openedAt.Add(window).Sub(now)
-	display := remaining.Truncate(time.Second)
-	body := []string{
-		"In the Muse app: Settings - Devices - Developer mode - Add Device (+)",
-		"Choose:          " + device,
-		"Then: continue past the community-device warning if this is yours",
-		"and answer the Wi-Fi question by accepting the network shown",
-	}
-	w := Wait{
-		Kind:          WaitWizard,
-		HeadOverride:  "waiting for your phone",
-		Elapsed:       now.Sub(openedAt),
-		HaveRemaining: true,
-		Remaining:     display,
-		Mock:          mock,
-	}
-	if remaining <= WizardPairSlowPulse {
-		// Not a new marker: the same three frames at the slower cadence already in
-		// the table, so the row's shape and width do not change when it slows.
-		w.PulseCadence = BusyDotPulse
-		w.SlowOverride = "if the phone can't find the device, keep the app open and press r to reopen"
-	}
-	slot := []string{wizardWaitLine(t, g, mo, width, w)}
-	if remaining <= WizardPairWarn && remaining > 0 {
-		warn := Notice{
-			Class: NoticeAttention,
-			What:  "pairing closes in 1 minute",
-			Do:    "r reopens it for another 10 minutes",
-		}
-		slot = append(wizardNotice(t, g, width, warn), slot...)
-	}
-	return wizardScreen(t, g, mo, width, wizard.Pairing, "Pairing is open. Take your phone.", body, slot,
-		"The window closes on its own after 10 minutes - r reopens it - esc stops it", mock)
-}
-
-// WizardPairingClosedFrame is WINDOW_CLOSED: a terminal screen, not a blank step.
-func WizardPairingClosedFrame(t Tokens, g Glyphs, mo Motion, width int, mock bool) []string {
-	notice := Notice{
-		Class: NoticeFailure,
-		What:  "the pairing window closed after 10 minutes without a device pairing",
-		Why:   "no phone asked to pair while the window was open",
-		Do:    "r opens pairing again",
-		Kept:  "nothing was paired and no credentials were written",
-	}
-	body := []string{"Phones must be on the same account as your SDK token."}
-	return wizardScreen(t, g, mo, width, wizard.Pairing, "The window closed.", body,
-		wizardNotice(t, g, width, notice), "r open pairing again - esc leaves the wizard", mock)
-}
+// The elevation and pairing screens live in wizard_pairing.go: they draw the
+// mechanics' facts (provision.PlanElevation, PairWindow, PairSentence), and .65's
+// previews of them here were a second copy of the same screen.
 
 // WizardFinishingFrame is W-06c: the device is finishing its own setup. It never
 // claims to know what the phone is showing, and it escalates twice.
 func WizardFinishingFrame(t Tokens, g Glyphs, mo Motion, width int, elapsed time.Duration, mock bool) []string {
 	body := []string{
-		"Paired. Muse is finishing the device setup on the phone.",
+		provision.PairSentence(provision.PairPaired),
+		"Muse is finishing the device setup on the phone.",
 		"Answer any prompt the Muse app shows, then come back here.",
 	}
 	w := Wait{

@@ -1,0 +1,14 @@
+# golden tier=mono width=80
+* muse   link: unlinked                                                elevation
+--------------------------------------------------------------------------------
+  One approval, once.
+  This machine has no privilege dialog, so pairing needs one command run by you.
+  Nothing is paired until it finishes.
+  This machine has no privilege dialog, so you run it yourself.
+  Nothing is paired until that command finishes.
+  To undo it later, run: musegadget unpair
+
+    sudo musegadget pair
+
+  If it asks for the SDK token, paste it at its own prompt. Don't put it after
+  esc stops pairing - ctrl+c to quit

@@ -1,14 +1,14 @@
 # golden tier=mono width=80
 * muse   link: unlinked                                    step 5 of 6 - pairing
 --------------------------------------------------------------------------------
-  The window closed.
-  Phones must be on the same account as your SDK token.
+  The pairing window is closed.
+  The pairing window is closed.
+  A closed window advertises nothing, so nothing can pair until you reopen it.
 
 
 
 
+    ! Pairing window closed - nothing was paired. - press r to try again
 
-    X the pairing window closed after 10 minutes without a device pairing - no
-    phone asked to pair while the window was open - r opens pairing again -
-    nothing was paired and no credentials were written
-  r open pairing again - esc leaves the wizard
+
+  r opens pairing again - esc leaves the wizard

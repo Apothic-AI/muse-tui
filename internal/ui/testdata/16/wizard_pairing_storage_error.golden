@@ -1,0 +1,14 @@
+# golden tier=16 width=80
+[95m✦[0m [37mmuse[0m   [90mlink: unlinked[0m                                    [90mstep 5 of 6 · pairing[0m
+[90m················································································[0m
+  [1;37mThe pairing window is closed.[0m
+  [37mThe pairing window is closed.[0m
+  [37mA closed window advertises nothing, so nothing can pair until you reopen it.[0m
+
+
+
+
+  [37m  [1;31m✗ Pairing worked, but the device credentials could not be saved.[0m [90m·[0m [37mpress l[0m
+  [37mfor[0m
+  [37m  the log; the device is not linked yet[0m [90m·[0m [90mthe pairing finished but its[0m
+  [90mr opens pairing again · esc leaves the wizard[0m

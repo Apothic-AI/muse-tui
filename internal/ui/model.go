@@ -165,6 +165,20 @@ type Model struct {
 	tokenProblem wizard.TokenProblem
 	tokenFailed  string
 	tokenSink    func(provision.Secret) error
+	// S4's state (swarm-erj.60): the mechanics, the plan, the window record and the
+	// outcome - facts, never drawings. pairDevice is the name the mechanics produced.
+	pairWindow     *provision.PairWindow
+	elevationProbe func() wizard.ElevationFacts
+	pairPlan       provision.ElevationPlan
+	pairState      provision.WindowState
+	pairOutcome    provision.PairOutcome
+	pairDecided    bool
+	pairRehearsed  bool
+	pairDevice     string
+	// adapterAddress and its probe: the one fact the device name needs, read once at
+	// launch and injectable so a test can describe a machine.
+	adapterAddress      string
+	adapterAddressProbe func() string
 }
 
 type errMsg struct{ err error }
@@ -457,6 +471,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if handled, cmd := m.tokenKey(msg); handled {
 			return m, cmd
 		}
+		if handled, cmd := m.handlePairKey(msg); handled {
+			return m, cmd
+		}
 		if handled, cmd := m.handleShellKey(shellKeyOf(msg)); handled {
 			return m, cmd
 		}
@@ -590,12 +607,29 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.permission != nil && !m.nowFunc().Before(m.permission.deadline) {
 			return m, m.expirePermission()
 		}
+		m.pairTick()
 		// Repaint only when the frame or the clock second actually changed: the
 		// tick is 100 ms, but nothing visible moves more often than its cadence.
 		if m.motion.Frame(SignalPulse) != frameBefore || int(m.motion.Elapsed()/time.Second) != secondsBefore {
 			m.render()
 		}
 		return m, m.tickCmd()
+	case pairStartMsg:
+		if msg.err != nil {
+			m.setPairOutcome(provision.PairServiceUnreachable)
+			return m, nil
+		}
+		if msg.state.Open {
+			// Reattached to a window that was already open: keep counting, do not
+			// start a second one.
+			m.pairState = msg.state
+			m.refreshWizard()
+			return m, nil
+		}
+		if msg.outcome != "" {
+			m.setPairOutcome(msg.outcome)
+		}
+		return m, nil
 	case questionMsg:
 		m.showQuestion(msg)
 		return m, nil
