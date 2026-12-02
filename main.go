@@ -146,12 +146,16 @@ func main() {
 	// A core left behind by an earlier run is reaped by identity, never by name:
 	// the record has to match the pid's start time and its cmdline before
 	// anything is signalled, because a reused pid belongs to someone else now.
-	if outcome, err := lifecycle.ReapStale(roots.StateFile(corePIDFile)); err != nil {
+	if decision, err := lifecycle.ReapStale(roots.StateFile(corePIDFile)); err != nil {
 		// A record that cannot be read or acted on is a sentence, not a launch
 		// failure: this run is perfectly able to start its own core.
 		fmt.Fprintln(os.Stderr, "muse-tui: stale core record:", err)
-	} else if outcome == lifecycle.ReapSignalled {
+	} else if decision.Outcome == lifecycle.ReapSignalled {
 		fmt.Fprintln(os.Stderr, "muse-tui: stopped a muse-core left behind by an earlier run")
+	} else if decision.Outcome == lifecycle.ReapUnknown {
+		// Not a fault and not a verdict: /proc could not answer this time, so the
+		// record is kept and the next launch looks again.
+		fmt.Fprintln(os.Stderr, "muse-tui: could not verify an earlier core record -", decision.Why)
 	}
 
 	// The core is resolved, validated and told how to run by argument. The

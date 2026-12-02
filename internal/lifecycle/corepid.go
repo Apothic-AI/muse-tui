@@ -113,6 +113,10 @@ const (
 	ReapNotOurs
 	// ReapSignalled: the record identified a stale core and it was terminated.
 	ReapSignalled
+	// ReapUnknown: the record could not be verified either way, because /proc
+	// did not give a readable cmdline. Inherited from the fix for a 1-in-4 wall
+	// flake (see identity).
+	ReapUnknown
 )
 
 // String names the outcome for a log line or a test failure.
@@ -128,8 +132,29 @@ func (o ReapOutcome) String() string {
 		return "cmdline does not match"
 	case ReapSignalled:
 		return "signalled"
+	case ReapUnknown:
+		return "could not be verified"
 	}
 	return "unknown"
+}
+
+// Decision is what the reaper concluded about one record, together with the
+// evidence it concluded from.
+//
+// The evidence is part of the value rather than a log line, because a rejected
+// reap is the moment a person most needs to see what was compared: "cmdline does
+// not match" is unanswerable, while "artifact /opt/muse-core/0.1.0/core, argv
+// [/bin/sh -c ...]" says whether the record or the process was wrong.
+type Decision struct {
+	Outcome  ReapOutcome
+	Pid      int
+	Artifact string
+	Start    string
+	// Argv is what /proc/<pid>/cmdline said at decision time. Empty means the
+	// kernel reported nothing: a child that has not exec'd yet, or a zombie.
+	Argv []string
+	// Why is one sentence for a log line, naming the comparison that decided.
+	Why string
 }
 
 // ReapStale terminates a core left behind by an earlier run, but only when the
@@ -137,57 +162,100 @@ func (o ReapOutcome) String() string {
 //
 // Every rejection is reported as an outcome rather than an error: "the pid was
 // reused" is the expected case after a reboot, not a fault. The record is removed
-// in every case except a write/read failure, so a rejection is not retried
-// forever.
-func ReapStale(path string) (ReapOutcome, error) {
+// for every verdict reached from readable evidence, so a rejection is not retried
+// forever; it is KEPT when the evidence could not be read, so the next launch
+// looks again instead of forgetting a core that may still be running.
+func ReapStale(path string) (Decision, error) {
 	rec, ok, err := ReadCoreRecord(path)
 	if err != nil || !ok {
-		return ReapNone, err
+		return Decision{Outcome: ReapNone, Why: "no record"}, err
 	}
-	out := identity(rec)
-	if out != ReapSignalled {
+	d := identify(rec)
+	switch d.Outcome {
+	case ReapSignalled:
+		if err := terminate(rec.Pid, ReapGrace); err != nil {
+			d.Why = fmt.Sprintf("the record identified the core but it could not be terminated: %v", err)
+			return d, fmt.Errorf("cannot terminate the stale core %d: %w", rec.Pid, err)
+		}
 		_ = RemoveCoreRecord(path)
-		return out, nil
+		d.Why = "the record matched the pid, its start time and its cmdline; it was terminated"
+		return d, nil
+	case ReapUnknown:
+		// Deliberately kept: an unreadable /proc is an observation about this
+		// moment, not about the core. Removing the record here would turn "I
+		// could not look" into "there was nothing to find".
+		return d, nil
+	default:
+		_ = RemoveCoreRecord(path)
+		return d, nil
 	}
-	if err := terminate(rec.Pid, ReapGrace); err != nil {
-		return ReapSignalled, fmt.Errorf("cannot terminate the stale core %d: %w", rec.Pid, err)
-	}
-	_ = RemoveCoreRecord(path)
-	return ReapSignalled, nil
 }
 
-// identity decides whether rec names the core this app spawned. It returns
-// ReapSignalled only when the pid, its start time and its cmdline all agree.
-func identity(rec CoreRecord) ReapOutcome {
+// identify decides whether rec names the core this app spawned, and records the
+// evidence behind the verdict.
+//
+// ReapSignalled needs all three: the pid exists, its kernel start time equals the
+// recorded one, and the recorded artifact is one of its arguments.
+//
+// The distinction that matters is between a readable "no" and an unreadable
+// "maybe". /proc/<pid>/cmdline of a child that has forked but not yet exec'd
+// still shows the PARENT's argv, and a zombie's is empty; both are transient
+// observations of a process that may well be ours. Reporting either as not-ours
+// permanently declines to reap a leaked core, which is the one thing reaping is
+// for. So an unreadable or empty cmdline is ReapUnknown, not ReapNotOurs.
+func identify(rec CoreRecord) Decision {
+	d := Decision{Pid: rec.Pid, Artifact: rec.Artifact, Start: rec.Start}
 	// A record naming this process is never a stale core: it is either a bug or
 	// a file planted to make the app kill itself. Either way, do not signal it.
 	if rec.Pid == os.Getpid() {
-		return ReapNotOurs
+		d.Outcome = ReapNotOurs
+		d.Why = "the record names this process"
+		return d
 	}
 	start, err := procStart(rec.Pid)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			return ReapAlreadyGone
+			d.Outcome = ReapAlreadyGone
+			d.Why = "the recorded pid no longer exists"
+			return d
 		}
-		return ReapNotOurs
+		d.Outcome = ReapUnknown
+		d.Why = fmt.Sprintf("cannot read /proc/%d/stat: %v", rec.Pid, err)
+		return d
 	}
+	d.Start = start
 	if rec.Start != "" && start != rec.Start {
-		return ReapPidReused
+		d.Outcome = ReapPidReused
+		d.Why = fmt.Sprintf("pid %d now has start time %s, the record says %s", rec.Pid, start, rec.Start)
+		return d
 	}
 	argv, err := procCmdline(rec.Pid)
 	if err != nil {
 		// The process can exit between the two reads. That is "already gone", not
-		// "someone else's process": calling it not-ours would leave a record of a
-		// core that no longer exists looking like a live stranger.
+		// "someone else's process".
 		if _, statErr := procStart(rec.Pid); errors.Is(statErr, os.ErrNotExist) {
-			return ReapAlreadyGone
+			d.Outcome = ReapAlreadyGone
+			d.Why = "the recorded pid exited while it was being identified"
+			return d
 		}
-		return ReapNotOurs
+		d.Outcome = ReapUnknown
+		d.Why = fmt.Sprintf("cannot read /proc/%d/cmdline: %v", rec.Pid, err)
+		return d
+	}
+	d.Argv = argv
+	if len(argv) == 0 {
+		d.Outcome = ReapUnknown
+		d.Why = fmt.Sprintf("pid %d has no readable cmdline yet (not exec'd, or a zombie)", rec.Pid)
+		return d
 	}
 	if !containsArtifact(argv, rec.Artifact) {
-		return ReapNotOurs
+		d.Outcome = ReapNotOurs
+		d.Why = fmt.Sprintf("argv %q does not contain the recorded artifact %q", argv, rec.Artifact)
+		return d
 	}
-	return ReapSignalled
+	d.Outcome = ReapSignalled
+	d.Why = fmt.Sprintf("pid %d, start %s and artifact %q all match", rec.Pid, start, rec.Artifact)
+	return d
 }
 
 // containsArtifact reports whether the recorded entry point is among the

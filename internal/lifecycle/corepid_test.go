@@ -34,6 +34,15 @@ func liveChild(t *testing.T) (*exec.Cmd, CoreRecord) {
 		_, _ = cmd.Process.Wait()
 		t.Fatalf("reading the child's start time: %v", err)
 	}
+	// Wait until the child has actually exec'd before recording it. Until exec,
+	// /proc/<pid>/cmdline still shows this process's argv, so a record written in
+	// that window describes a process that does not exist yet. This was the 1-in-4
+	// wall flake: the reaper was right to be unsure, the fixture was wrong to ask.
+	for deadline := time.Now().Add(3 * time.Second); time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
+		if argv, err := procCmdline(cmd.Process.Pid); err == nil && containsArtifact(argv, "/bin/sleep") {
+			break
+		}
+	}
 	t.Cleanup(func() {
 		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 		_, _ = cmd.Process.Wait()
@@ -84,12 +93,12 @@ func TestCoreRecordRoundTripsWithTheKernelsStartTime(t *testing.T) {
 }
 
 func TestReapWithNoRecordDoesNothing(t *testing.T) {
-	out, err := ReapStale(filepath.Join(t.TempDir(), "core.pid"))
+	d, err := ReapStale(filepath.Join(t.TempDir(), "core.pid"))
 	if err != nil {
 		t.Fatalf("reap with no record: %v", err)
 	}
-	if out != ReapNone {
-		t.Fatalf("outcome = %v, want ReapNone", out)
+	if d.Outcome != ReapNone {
+		t.Fatalf("outcome = %v, want ReapNone", d.Outcome)
 	}
 }
 
@@ -108,12 +117,12 @@ func TestReapOfADeadPidRemovesTheRecord(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 
-	out, err := ReapStale(path)
+	d, err := ReapStale(path)
 	if err != nil {
 		t.Fatalf("reap: %v", err)
 	}
-	if out != ReapAlreadyGone {
-		t.Fatalf("outcome = %v, want ReapAlreadyGone", out)
+	if d.Outcome != ReapAlreadyGone {
+		t.Fatalf("outcome = %v, want ReapAlreadyGone", d.Outcome)
 	}
 	if _, err := os.Stat(path); !os.IsNotExist(err) {
 		t.Fatalf("the record of a gone core was kept: %v", err)
@@ -130,12 +139,12 @@ func TestReusedPidIsNotSignalled(t *testing.T) {
 		t.Fatalf("planting the stale record: %v", err)
 	}
 
-	out, err := ReapStale(path)
+	d, err := ReapStale(path)
 	if err != nil {
 		t.Fatalf("reap: %v", err)
 	}
-	if out != ReapPidReused {
-		t.Fatalf("outcome = %v, want ReapPidReused", out)
+	if d.Outcome != ReapPidReused {
+		t.Fatalf("outcome = %v, want ReapPidReused", d.Outcome)
 	}
 	if !alive(rec.Pid) {
 		t.Fatal("a process whose pid was reused was signalled")
@@ -150,12 +159,12 @@ func TestMatchingPidAndStartButWrongCmdlineIsNotSignalled(t *testing.T) {
 		t.Fatalf("planting the record: %v", err)
 	}
 
-	out, err := ReapStale(path)
+	d, err := ReapStale(path)
 	if err != nil {
 		t.Fatalf("reap: %v", err)
 	}
-	if out != ReapNotOurs {
-		t.Fatalf("outcome = %v, want ReapNotOurs", out)
+	if d.Outcome != ReapNotOurs {
+		t.Fatalf("outcome = %v, want ReapNotOurs", d.Outcome)
 	}
 	if !alive(rec.Pid) {
 		t.Fatal("a live process whose cmdline does not match the record was signalled")
@@ -180,12 +189,12 @@ func TestRecordNamingThisProcessIsNotSignalled(t *testing.T) {
 	if err := os.WriteFile(path, []byte(raw), 0o600); err != nil {
 		t.Fatalf("planting the record: %v", err)
 	}
-	out, err := ReapStale(path)
+	d, err := ReapStale(path)
 	if err != nil {
 		t.Fatalf("reap: %v", err)
 	}
-	if out != ReapNotOurs {
-		t.Fatalf("outcome = %v, want ReapNotOurs for a record naming this process", out)
+	if d.Outcome != ReapNotOurs {
+		t.Fatalf("outcome = %v, want ReapNotOurs for a record naming this process", d.Outcome)
 	}
 }
 
@@ -198,15 +207,15 @@ func TestMatchingRecordStopsTheStaleCore(t *testing.T) {
 		t.Fatalf("write: %v", err)
 	}
 
-	out, err := ReapStale(path)
+	d, err := ReapStale(path)
 	if err != nil {
 		t.Fatalf("reap: %v", err)
 	}
-	if out != ReapSignalled {
+	if d.Outcome != ReapSignalled {
 		argv, _ := procCmdline(rec.Pid)
 		start, _ := procStart(rec.Pid)
 		t.Fatalf("outcome = %v, want ReapSignalled (pid %d, argv %q, start %q want %q)",
-			out, rec.Pid, argv, start, rec.Start)
+			d.Outcome, rec.Pid, argv, start, rec.Start)
 	}
 	// Wait for the exit, not for the pid to vanish: this process is the child's
 	// parent, so a killed child stays in the table as a zombie until we reap it,
@@ -230,12 +239,12 @@ func TestCorruptRecordIsReportedAndIgnored(t *testing.T) {
 	if err := os.WriteFile(path, []byte("not json at all"), 0o600); err != nil {
 		t.Fatalf("planting: %v", err)
 	}
-	out, err := ReapStale(path)
+	d, err := ReapStale(path)
 	if err == nil {
 		t.Fatal("a corrupt record was read as a usable one")
 	}
-	if out != ReapNone {
-		t.Fatalf("outcome = %v, want ReapNone", out)
+	if d.Outcome != ReapNone {
+		t.Fatalf("outcome = %v, want ReapNone", d.Outcome)
 	}
 }
 
@@ -249,4 +258,53 @@ func TestEmptyArtifactIdentifiesNothing(t *testing.T) {
 	if !containsArtifact([]string{"/bin/sleep", "30"}, "/bin/sleep") {
 		t.Fatal("the artifact in argv was not recognised")
 	}
+}
+
+// A record whose cmdline cannot be read is "unknown", not "not ours".
+//
+// This is the pinned half of a 1-in-4 wall flake. /proc/<pid>/cmdline of a child
+// that has forked but not yet exec'd still shows the PARENT's argv (the address
+// space is shared until exec), so a read taken in that window says "not the
+// artifact". A zombie is the deterministic version of the same observation: the
+// process exists in the table, its start time is readable, and its cmdline is
+// empty. Turning either into a permanent "not ours" silently declines to reap a
+// leaked core, which is the one thing reaping exists to do.
+func TestUnreadableCmdlineIsUnknownNotNotOurs(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "core.pid")
+	cmd := exec.Command("/bin/true")
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	start, err := procStart(cmd.Process.Pid)
+	if err != nil {
+		t.Fatalf("start time: %v", err)
+	}
+	// The record is written while the child is alive, then the child exits and is
+	// NOT reaped: a zombie whose cmdline the kernel reports as empty.
+	if err := WriteCoreRecord(path, cmd.Process.Pid, "/bin/true"); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if raw, err := os.ReadFile("/proc/" + strconv.Itoa(cmd.Process.Pid) + "/stat"); err == nil {
+			if fields := strings.Fields(string(raw)); len(fields) > 2 && fields[2] == "Z" {
+				break
+			}
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	d, err := ReapStale(path)
+	if err != nil {
+		t.Fatalf("reap: %v", err)
+	}
+	if d.Outcome != ReapUnknown {
+		argv, _ := procCmdline(cmd.Process.Pid)
+		t.Fatalf("outcome = %v, want ReapUnknown (pid %d, start %q, argv %q)", d.Outcome, cmd.Process.Pid, start, argv)
+	}
+	// Not verified means not acted on: the record stays for the next launch.
+	if _, err := os.Stat(path); err != nil {
+		t.Fatalf("the record of an unverifiable core was removed: %v", err)
+	}
+	t.Cleanup(func() { _, _ = cmd.Process.Wait() })
 }
