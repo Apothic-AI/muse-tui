@@ -20,6 +20,23 @@ import "time"
 // trusted for seven days.
 const VerifiedFreshFor = 7 * 24 * time.Hour
 
+// VerifiedFutureTolerance is how far a record's timestamp may be AHEAD of this
+// machine's clock and still count as a record this clock could have written
+// (swarm-z1hj).
+//
+// The window above asks "how old is it", which is a comparison in one direction: a
+// timestamp in the future has a negative age, so it was never older than the window
+// and read as trusted - in the dangerous direction, because a document copied from
+// another machine, restored from a backup, or written by a clock that ran ahead
+// defeats the freshness promise entirely.
+//
+// Small skew is clock slew between two readings of one machine's clock and stays
+// trusted; beyond it the record cannot have come from this machine doing that check,
+// which is exactly the case to refuse. An hour, not a nanosecond: a laptop that
+// resumed from suspend, or NTP stepping the clock between the check and the save, can
+// put a correct record slightly ahead of a later reading.
+const VerifiedFutureTolerance = 60 * time.Second
+
 // Facts is the machine as the caller observed it, at resume time.
 //
 // Every field is optional and its zero value means "could not be read", which the
@@ -112,8 +129,21 @@ func (d Document) Trusted(id StepID, f Facts) (bool, *Issue) {
 		if ev.VerifiedAt != nil {
 			at = *ev.VerifiedAt
 		}
-		if at.IsZero() || f.Now.Sub(at) > VerifiedFreshFor {
+		if at.IsZero() {
+			// A record with no time on it is not fresh either, and "a week old" would
+			// be a claim about a number that is not there.
+			return false, &Issue{id, "The last check has no time recorded, so this screen cannot tell how old it is"}
+		}
+		if f.Now.Sub(at) > VerifiedFreshFor {
 			return false, &Issue{id, "The last live check is more than a week old"}
+		}
+		if ahead := at.Sub(f.Now); ahead > VerifiedFutureTolerance {
+			// Its own reason, because the remedy is the same (check again) but the
+			// thing to act on is different: this clock or this record is wrong, and
+			// nothing is known about the check's age.
+			return false, &Issue{id,
+				"The last check is stamped " + ahead.Round(time.Second).String() +
+					" in the future, so it did not come from this machine's clock; check this machine's clock and run the check again"}
 		}
 		if f.Transport != "" && f.Transport != "real" {
 			return false, &Issue{id, "The link is not live, so a new check is needed"}

@@ -18,10 +18,9 @@ package wizard
 // "The screen" here is Outcome.Sentence, the sentence a session hands the screen. This
 // package never renders a frame, so the clause asserts the words and not the layout.
 //
-// One boundary is NOT asserted here because the product fails it: a timestamp in the
-// FUTURE is trusted (swarm-z1hj). That assertion lives in resume_expiry_wall_test.go
-// behind -tags wall, naming that bead, and is promoted into this file when it is
-// fixed - moved, not copied.
+// The other side of "fresh" is asserted here too, since swarm-z1hj closed: a timestamp
+// in the FUTURE is not fresh either. It arrived from resume_expiry_wall_test.go by
+// MOVING, in the commit that fixed it, so there was never a moment with two copies.
 
 import (
 	"path/filepath"
@@ -144,5 +143,117 @@ func TestVerificationIsTrustedForSevenDaysAndNotAfter(t *testing.T) {
 	}
 	if !strings.Contains(outcome.Sentence, "more than a week old") {
 		t.Errorf("the reopened wizard tells the person %q; the promise is that the reason survives to the screen", outcome.Sentence)
+	}
+}
+
+// A verification timestamped in the FUTURE is not fresh (swarm-z1hj).
+//
+// The week-long window asks "how old is it", which is a comparison in one direction: a
+// future timestamp has negative age, so it was never older than the window and read as
+// trusted - in the dangerous direction. A document copied from another machine,
+// restored from a backup, or written by a clock that ran ahead proved a device check
+// that never happened.
+//
+// The tolerance is 60 seconds of skew, because that is clock slew between two readings
+// of one machine's clock; beyond it the record cannot have come from this clock doing
+// that check. The boundary is asserted in both directions, to the nanosecond.
+func TestAFutureVerificationIsNotFresh(t *testing.T) {
+	base := at(3)
+	// The record is stamped `base`; `now` is the clock reading it. A clock EARLIER than
+	// the record is what makes the record future-dated.
+	cases := []struct {
+		name  string
+		now   time.Time
+		want  bool
+		issue string
+	}{
+		{"a day in the future", base.Add(-24 * time.Hour), false, "in the future"},
+		{"one nanosecond past the tolerance", base.Add(-VerifiedFutureTolerance - time.Nanosecond), false, "in the future"},
+		{"exactly the tolerance ahead", base.Add(-VerifiedFutureTolerance), true, ""},
+		{"a second ahead (clock slew)", base.Add(-time.Second), true, ""},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			d := freshDoc(&base, "real", "real")
+			ok, issue := d.Trusted(Verify, factsOK(c.now))
+			if ok != c.want {
+				if c.want {
+					t.Fatalf("a record %s ahead of the clock was refused: %q", c.now.Sub(base).Abs(), issue.Sentence)
+				}
+				t.Fatalf("a record stamped %s in the FUTURE is trusted, so a copied document or a skewed clock reads as a verified device", c.now.Sub(base).Abs())
+			}
+			if c.want {
+				return
+			}
+			if issue == nil {
+				t.Fatal("the future-dated record was refused with no explanation")
+			}
+			if issue.Step != Verify {
+				t.Errorf("the refusal names step %q, want %q: the person needs to know which step to repeat", issue.Step, Verify)
+			}
+			// Its own reason: nothing is known about this record's age, so the week-old
+			// sentence would be false. What the person can act on is the clock.
+			if strings.Contains(issue.Sentence, "more than a week old") {
+				t.Errorf("the refusal reuses the week-old sentence (%q) for a record that is not old at all", issue.Sentence)
+			}
+			if !strings.Contains(issue.Sentence, c.issue) {
+				t.Errorf("the refusal says %q; the promise is that it names the timestamp being in the future", issue.Sentence)
+			}
+			if !strings.Contains(issue.Sentence, "clock") {
+				t.Errorf("the refusal says %q; the thing the person can act on is this machine's clock", issue.Sentence)
+			}
+		})
+	}
+
+	// A record with no time on it is its own case too, and not "a week old".
+	{
+		d := freshDoc(nil, "real", "real")
+		d.Complete(Verify, base) // Complete stamps At, so strip the time afterwards
+		d.Evidence[Verify] = StepEvidence{Transport: "real"}
+		ok, issue := d.Trusted(Verify, factsOK(base))
+		if ok {
+			t.Fatal("a verification with no timestamp was trusted")
+		}
+		if issue == nil || strings.Contains(issue.Sentence, "more than a week old") {
+			t.Errorf("an undated record is refused as a week old: %+v", issue)
+		}
+	}
+
+	// The demotion is the same cut expiry makes: Resume drops the losing step from
+	// Completed, keeps the steps whose evidence holds, and hands the reason to the
+	// screen. A future timestamp must not be able to leave Completed claiming a check
+	// it cannot support.
+	future := base.Add(24 * time.Hour)
+	saved := freshDoc(&future, "real", "real")
+	out, exp := saved.Resume(factsOK(base))
+	if exp.Step != Verify {
+		t.Errorf("resume starts at %q, want %q", exp.Step, Verify)
+	}
+	if exp.Issue == nil || !strings.Contains(exp.Issue.Sentence, "in the future") {
+		t.Errorf("resume carries no future-clock explanation for the screen: %+v", exp.Issue)
+	}
+	for _, id := range out.Completed {
+		if id == Verify {
+			t.Errorf("the demoted document still claims %q is completed, so a save would record a verification the timestamp cannot support", id)
+		}
+	}
+	if !out.Has(Bluetooth) || !out.Has(Register) {
+		t.Errorf("the demotion discarded steps whose evidence still holds: completed=%v", out.Completed)
+	}
+
+	// And the screen: the reason survives to a person reopening the wizard.
+	store := Store{Path: filepath.Join(t.TempDir(), "wizard.json")}
+	if err := store.Save(freshDoc(&future, "real", "real")); err != nil {
+		t.Fatalf("saving the future-dated document: %v", err)
+	}
+	_, outcome, err := Open(store, factsOK(base))
+	if err != nil {
+		t.Fatalf("opening the future-dated document: %v", err)
+	}
+	if outcome.Step != Verify {
+		t.Errorf("the reopened wizard starts at %q, want %q", outcome.Step, Verify)
+	}
+	if !strings.Contains(outcome.Sentence, "in the future") {
+		t.Errorf("the reopened wizard tells the person %q; the sentence must name the timestamp, not the record's age", outcome.Sentence)
 	}
 }
