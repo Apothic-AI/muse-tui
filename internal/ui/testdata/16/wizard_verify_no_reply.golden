@@ -11,4 +11,4 @@
   [37m  [1;31m✗ Muse did not answer in 60 seconds[0m [90m·[0m [37mthis is a network or firewall problem,[0m
   [37m  not a pairing problem; check that HTTPS to Muse is allowed, then press r[0m [90m·[0m[0m
   [37m  [90mnothing was verified and the chat stays open in the shell[0m[0m
-  [90mr tries again · esc leaves the chat open in the shell[0m
+  [90mr sends the hello again · esc leaves the chat open in the shell[0m

@@ -11,4 +11,4 @@
     X 128 characters arrived before the stream stopped - press r to send the
   hello
     again - nothing was verified and the partial text is still in the chat
-  r tries again - esc leaves the chat open in the shell
+  r sends the hello again - esc leaves the chat open in the shell

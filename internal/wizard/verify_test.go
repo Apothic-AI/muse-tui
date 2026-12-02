@@ -156,3 +156,45 @@ func TestVerifiedEvidenceCarriesTheFourFacts(t *testing.T) {
 		t.Fatal("the evidence carries token material")
 	}
 }
+
+// A timeout is a sentence about time, not a verdict (swarm-utk1).
+func TestTheBoundSaysTimeAndNotVerdict(t *testing.T) {
+	words := SentenceFor(VerifyStillWaiting, 0)
+	if !words.Failure {
+		t.Fatal("still-waiting must still be drawn as a problem, not as success")
+	}
+	if words.Do == "" || words.Kept == "" {
+		t.Fatalf("still-waiting has no next action or kept line: %+v", words)
+	}
+	if !strings.Contains(words.What, "60 seconds") {
+		t.Fatalf("the sentence does not name the bound: %q", words.What)
+	}
+	// Every phrasing that would turn the clock into a verdict. "nothing was verified"
+	// was missing from this list on the first run, and the mutation that put it in the
+	// kept line survived - so the list is now the phrases, not the one I remembered.
+	for _, verdict := range []string{
+		"not verified", "not linked", "nothing was verified", "nothing is verified",
+		"unverified", "is not paired", "was not verified",
+	} {
+		if strings.Contains(strings.ToLower(words.What+" "+words.Kept), verdict) {
+			t.Fatalf("the bound carries the verdict %q: %+v", verdict, words)
+		}
+	}
+	// And it is distinct from the no-reply sentence, because the two facts differ: one
+	// is "we could not ask", the other is "we asked and have not heard back".
+	if words.What == SentenceFor(VerifyNoReply, 0).What {
+		t.Fatal("the bound and the no-reply case share a sentence")
+	}
+}
+
+// A reply that arrives after the bound is judged on its content: the clock does not
+// get a vote once the answer is in.
+func TestALateReplyStillDecides(t *testing.T) {
+	late := VerifyReply{
+		Body: "hello back", StopReason: "end_turn",
+		Elapsed: VerifyBound + 30*time.Second, Facts: regReady(),
+	}
+	if got := CheckVerify(late); got != VerifyOk {
+		t.Fatalf("a late reply was judged %v, want verified", got)
+	}
+}

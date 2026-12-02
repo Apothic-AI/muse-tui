@@ -130,6 +130,12 @@ const (
 	VerifyEmpty VerifyOutcome = "empty-reply"
 	// VerifyFactsLost: the reply arrived but a fact stopped holding afterwards.
 	VerifyFactsLost VerifyOutcome = "facts-lost"
+	// VerifyStillWaiting: the bound expired and nothing has arrived - yet. It is
+	// deliberately NOT a verdict: a timeout is the absence of an answer, and saying
+	// "not verified" would turn "I have not heard back" into "it is broken". A reply
+	// that arrives later replaces this outcome with whatever it actually proves
+	// (swarm-utk1).
+	VerifyStillWaiting VerifyOutcome = "still-waiting"
 )
 
 // VerifyReply is what one attempt produced.
@@ -144,6 +150,10 @@ type VerifyReply struct {
 // CheckVerify decides the outcome. The order matters: a body that says it is not
 // paired is a failure even when the turn ended cleanly, because a Muse that says
 // "not paired" answered a different question than the one asked.
+//
+// A reply that arrives AFTER the bound is judged on what it says, not on when it
+// arrived: the bound exists to stop the app waiting, and the attempt's outcome is
+// the reply's to decide (swarm-utk1). Elapsed is deliberately not consulted here.
 func CheckVerify(r VerifyReply) VerifyOutcome {
 	body := strings.ToLower(strings.TrimSpace(r.Body))
 	if body != "" && (strings.Contains(body, "not paired") ||
@@ -220,6 +230,16 @@ func SentenceFor(outcome VerifyOutcome, chars int) VerifyWords {
 			What: "the reply arrived but this machine's link is no longer fully up", Failure: true,
 			Do:   "press r to check the link again",
 			Kept: "nothing was verified",
+		}
+	case VerifyStillWaiting:
+		// A sentence about TIME. No verdict, no kept-nothing claim: the message may
+		// still be answered, and the screen keeps the attempt where the person can see
+		// it. Attention rather than failure, for the same reason.
+		return VerifyWords{
+			Failure: true,
+			What:    "the reply had not arrived within " + itoa(int(VerifyBound/time.Second)) + " seconds",
+			Do:      "the message may still be answered; press r to send the hello again, or keep waiting",
+			Kept:    "the message is still in the chat and the attempt is still here",
 		}
 	}
 	return VerifyWords{

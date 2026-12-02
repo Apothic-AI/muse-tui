@@ -1,0 +1,14 @@
+# golden tier=16 width=80
+[95m✦[0m [37mmuse[0m   [90mlink: unlinked[0m                                            [90mfirst message[0m
+[90m················································································[0m
+  [1;37mStill waiting for Muse.[0m
+  [37mOne message went out and this is what came back.[0m
+  [37mThe wizard records nothing as verified until a real reply arrives.[0m
+
+
+
+
+  [37m  [1;33m! the reply had not arrived within 60 seconds[0m [90m·[0m [37mthe message may still be[0m
+  [37m  answered; press r to send the hello again, or keep waiting[0m [90m·[0m [90mthe message is[0m
+  [37m  still in the chat and the attempt is still here[0m[0m
+  [90mr sends the hello again · esc leaves the chat open in the shell[0m

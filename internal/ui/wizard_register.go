@@ -194,10 +194,18 @@ func WizardVerifyOutcomeScreen(t Tokens, g Glyphs, mo Motion, width int, outcome
 		"One message went out and this is what came back.",
 		"The wizard records nothing as verified until a real reply arrives.",
 	}
-	return wizardScreen(t, g, mo, width, wizard.Verify, "The link is not verified.", body,
+	class := NoticeFailure
+	title := "The link is not verified."
+	if outcome == wizard.VerifyStillWaiting {
+		// Not a verdict, and not a failure card: the attempt is still open, so the
+		// screen says what is true about the clock and keeps the message on screen.
+		class = NoticeAttention
+		title = "Still waiting for Muse."
+	}
+	return wizardScreen(t, g, mo, width, wizard.Verify, title, body,
 		wizardNotice(t, g, width, Notice{
-			Class: NoticeFailure, What: words.What, Do: words.Do, Kept: words.Kept,
-		}), "r tries again "+g.Text(GlyphSep)+" esc leaves the chat open in the shell", mock)
+			Class: class, What: words.What, Do: words.Do, Kept: words.Kept,
+		}), "r sends the hello again "+g.Text(GlyphSep)+" esc leaves the chat open in the shell", mock)
 }
 
 // verifiedMark is the only way a frame draws the verified glyph.
@@ -381,7 +389,12 @@ func (m *Model) verifyTick() {
 		return
 	}
 	if m.nowFunc().Sub(m.verifyStarted) >= wizard.VerifyBound {
-		m.setVerifyOutcome(wizard.VerifyNoReply, len(m.pending))
+		// Time, not a verdict: the stream stays armed and a reply that arrives later
+		// replaces this state with whatever it proves. Only the screen's wording
+		// changes here; nothing records a failure.
+		m.verifyOutcome = wizard.VerifyStillWaiting
+		m.verifyAt = m.nowFunc()
+		m.refreshWizard()
 	}
 }
 

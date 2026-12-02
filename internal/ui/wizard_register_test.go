@@ -214,6 +214,9 @@ func TestRegisterVerifyGoldens(t *testing.T) {
 		{"wizard_verify_ok", func(t Tokens, g Glyphs, mo Motion, w int) []string {
 			return WizardVerifyOutcomeScreen(t, g, mo, w, wizard.VerifyOk, 34, fixedNow(), false)
 		}},
+		{"wizard_verify_still_waiting", func(t Tokens, g Glyphs, mo Motion, w int) []string {
+			return WizardVerifyOutcomeScreen(t, g, mo, w, wizard.VerifyStillWaiting, 0, fixedNow(), false)
+		}},
 		{"wizard_verify_no_reply", func(t Tokens, g Glyphs, mo Motion, w int) []string {
 			return WizardVerifyOutcomeScreen(t, g, mo, w, wizard.VerifyNoReply, 0, fixedNow(), false)
 		}},
@@ -266,5 +269,36 @@ func TestTheDroppedCountIsWhatTheFrameDrew(t *testing.T) {
 	want := itoaPlain(len([]rune(body))) + " characters arrived before the stream stopped"
 	if !strings.Contains(frame, want) {
 		t.Fatalf("the sentence does not carry the drawn count %q:\n%s", want, frame)
+	}
+}
+
+// The bound expires into "still waiting", and a late reply still decides - the
+// screen's state changes without anything being recorded (swarm-utk1).
+func TestABoundExpiryIsWaitingAndALateReplyStillCounts(t *testing.T) {
+	m := launchModel(t, "real", false)
+	m.stateDir = t.TempDir()
+	m.surfaces.devices = DeviceStatus{read: true, transport: "real", paired: true, registered: true, nodeID: "homelink-a1b2c3"}
+	m.openWizard(wizard.Verify)
+	m.verifyStarted = fixedNow()
+	m.pending = "hello"
+	m.sendVerifyHello = true
+	// Move the clock past the bound and tick.
+	m.now = func() time.Time { return fixedNow().Add(wizard.VerifyBound + time.Second) }
+	m.verifyTick()
+	if m.verifyOutcome != wizard.VerifyStillWaiting {
+		t.Fatalf("the bound produced %q, want still-waiting", m.verifyOutcome)
+	}
+	body := squash(plain(strings.Join(m.verifyFrame(), "\n")))
+	if !strings.Contains(body, "had not arrived within 60 seconds") {
+		t.Fatalf("the bound does not say what happened to the time:\n%s", body)
+	}
+	if strings.Contains(strings.ToLower(body), "not verified") && !strings.Contains(strings.ToLower(body), "still") {
+		t.Fatalf("the bound is drawn as a verdict:\n%s", body)
+	}
+	// The reply arrives after the bound: it is judged on its content.
+	m.pending = "hello back"
+	m, _ = press(t, m, promptDoneMsg{stopReason: "end_turn"})
+	if m.verifyOutcome != wizard.VerifyOk {
+		t.Fatalf("a late reply was judged %q, want verified", m.verifyOutcome)
 	}
 }

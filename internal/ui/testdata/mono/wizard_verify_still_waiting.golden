@@ -1,0 +1,14 @@
+# golden tier=mono width=80
+* muse   link: unlinked                                            first message
+--------------------------------------------------------------------------------
+  Still waiting for Muse.
+  One message went out and this is what came back.
+  The wizard records nothing as verified until a real reply arrives.
+
+
+
+
+    ! the reply had not arrived within 60 seconds - the message may still be
+    answered; press r to send the hello again, or keep waiting - the message is
+    still in the chat and the attempt is still here
+  r sends the hello again - esc leaves the chat open in the shell

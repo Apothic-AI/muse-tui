@@ -11,4 +11,4 @@
     X Muse did not answer in 60 seconds - this is a network or firewall problem,
     not a pairing problem; check that HTTPS to Muse is allowed, then press r -
     nothing was verified and the chat stays open in the shell
-  r tries again - esc leaves the chat open in the shell
+  r sends the hello again - esc leaves the chat open in the shell
