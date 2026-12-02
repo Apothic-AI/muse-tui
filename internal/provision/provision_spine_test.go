@@ -1262,3 +1262,116 @@ func TestLaunchRefusesToPromoteAPreviousThatDisagreesWithItsOwnBinary(t *testing
 		t.Fatalf("the output claims a repair:\n%s", out.String())
 	}
 }
+
+// -- P2 adoption of the bundled core (leader decision, 2026-12-02) ----------
+
+// bundledCore puts a consistent core beside an "executable": the shape a release
+// ships, and the source P2 must adopt.
+func bundledCore(t *testing.T, exeDir, version, commit string) string {
+	t.Helper()
+	id := version + "-" + commit[:8]
+	dir := filepath.Join(exeDir, "core", id)
+	if err := os.MkdirAll(filepath.Join(dir, "bin"), 0o700); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	script := "#!/bin/sh\necho 'muse-core " + version + " protocol 1'\n"
+	if err := os.WriteFile(filepath.Join(dir, "bin", "muse-core"), []byte(script), 0o755); err != nil {
+		t.Fatalf("core: %v", err)
+	}
+	manifest := `{"name":"muse-core","version":"` + version + `","core_protocol":1,` +
+		`"artifact":"muse-core-` + version + `.tar.zst","artifact_sha256":"` +
+		strings.Repeat("b", 64) + `","source_commit":"` + commit + `"}`
+	if err := os.WriteFile(filepath.Join(dir, "manifest.json"), []byte(manifest), 0o600); err != nil {
+		t.Fatalf("manifest: %v", err)
+	}
+	if err := os.MkdirAll(filepath.Join(exeDir, "core"), 0o700); err != nil {
+		t.Fatalf("mkdir core: %v", err)
+	}
+	if err := os.Symlink(id, filepath.Join(exeDir, "core", "current")); err != nil {
+		t.Fatalf("current: %v", err)
+	}
+	return dir
+}
+
+func TestP2AdoptsTheBundledCoreIntoTheManagedTier(t *testing.T) {
+	// The product promise: a release ships the core beside the binary, and P2
+	// adopts it - staged, verified, flipped - so the managed tier (and therefore
+	// rollback and GC) becomes real on a clean machine with no network and no
+	// user step.
+	env := launchEnv(t, true)
+	env.ExeDir = filepath.Join(t.TempDir(), "app")
+	if err := os.MkdirAll(env.ExeDir, 0o700); err != nil {
+		t.Fatalf("mkdir exedir: %v", err)
+	}
+	bundled := bundledCore(t, env.ExeDir, "0.1.0", "abc12345")
+
+	var out strings.Builder
+	launch := Provision(context.Background(), env, NoInstaller{},
+		func() error { return nil }, &out)
+
+	if launch.Fatal {
+		t.Fatalf("a clean machine with a bundled core did not start:\n%s", out.String())
+	}
+	managed := filepath.Join(env.DataRoot, "core", "current")
+	target, err := os.Readlink(managed)
+	if err != nil {
+		t.Fatalf("the bundled core was not adopted into the managed tier: %v\n%s", err, out.String())
+	}
+	if target != "0.1.0-abc12345" {
+		t.Fatalf("managed current points at %q, want the adopted version", target)
+	}
+	// Adopted, not linked: a managed tier that is a symlink into the bundled one
+	// would make rollback and GC operate on the app's own installation.
+	info, err := os.Lstat(filepath.Join(env.DataRoot, "core", target, "bin", "muse-core"))
+	if err != nil {
+		t.Fatalf("the adopted core is missing: %v", err)
+	}
+	if !info.Mode().IsRegular() {
+		t.Fatal("the adopted core is not a real file")
+	}
+	if _, err := os.Stat(filepath.Join(env.DataRoot, "core", target, "manifest.json")); err != nil {
+		t.Fatalf("the adopted manifest is missing: %v", err)
+	}
+	_ = bundled
+}
+
+func TestAdoptionFailureStillRunsTheBundledCopyAndSaysSo(t *testing.T) {
+	// A working app must not be bricked by a bookkeeping step. The managed tier
+	// cannot be created here (the data root's parent is a file), so adoption
+	// fails; the bundled copy works, so it runs, and the note says which copy is
+	// running. Never claim managed when it is not.
+	env := launchEnv(t, true)
+	env.ExeDir = filepath.Join(t.TempDir(), "app")
+	if err := os.MkdirAll(env.ExeDir, 0o700); err != nil {
+		t.Fatalf("mkdir exedir: %v", err)
+	}
+	bundledCore(t, env.ExeDir, "0.1.0", "abc12345")
+
+	// Make the managed root impossible: a regular file where the directory goes.
+	if err := os.RemoveAll(env.DataRoot); err != nil {
+		t.Fatalf("rm data: %v", err)
+	}
+	if err := os.WriteFile(env.DataRoot, []byte("not a directory"), 0o600); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+
+	var out strings.Builder
+	launch := Provision(context.Background(), env, NoInstaller{},
+		func() error { return nil }, &out)
+
+	if launch.Fatal {
+		t.Fatalf("a working bundled core was refused because adoption failed:\n%s", out.String())
+	}
+	if !strings.Contains(launch.Note, "Running the bundled copy") {
+		t.Fatalf("the app did not say which copy is running: %q", launch.Note)
+	}
+	if !strings.Contains(launch.Note, "could not be created") {
+		t.Fatalf("the note does not say what failed: %q", launch.Note)
+	}
+	// Words, not an errno or a path.
+	for _, leak := range []string{"/", "syscall", "errno", "ENOTDIR"} {
+		if strings.Contains(launch.Note, leak) {
+			t.Fatalf("the note leaks %q: %q", leak, launch.Note)
+		}
+	}
+}

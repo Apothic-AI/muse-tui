@@ -205,12 +205,13 @@ func main() {
 	// into one sentence rather than a Go error: the journal is written here, at
 	// launch, so a run that dies mid-install resumes instead of starting over.
 	launch := provision.Provision(context.Background(), provision.Environment{
-		DataRoot:  roots.Data,
-		StateRoot: roots.State,
-		CacheRoot: roots.Cache,
-		Home:      roots.Home,
-		ExeDir:    exeDir(),
-		Mock:      wantTransport == "mock",
+		DataRoot:     roots.Data,
+		StateRoot:    roots.State,
+		CacheRoot:    roots.Cache,
+		Home:         roots.Home,
+		ExeDir:       exeDir(),
+		Mock:         wantTransport == "mock",
+		ExplicitCore: override != "",
 	}, provision.NewInstaller(roots.Data), resolveCore, os.Stderr)
 	if launch.Fatal {
 		// Provision already printed the sentence and its actions, so there is

@@ -33,6 +33,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/Apothic-AI/muse-tui/internal/coreinstall"
 )
 
 // MinFreeBytes is the free space P1 requires (provisioning.md 4.1: "free disk
@@ -50,6 +52,9 @@ type Environment struct {
 	// Mock is true for --mock. Mock needs P2 only (provisioning.md 4.1), so
 	// P3-P7 are skipped rather than faked.
 	Mock bool
+	// ExplicitCore is true when --core (or config.toml) named a checkout. That
+	// is authoritative, so P2 adopts nothing.
+	ExplicitCore bool
 	// OfflineProbe overrides the bounded network probe, so a test can be
 	// offline in fact without a network namespace.
 	OfflineProbe func() bool
@@ -87,6 +92,9 @@ type Launch struct {
 	// Message is the whole block to show: the sentence, any repair line, the
 	// actions and the offer that still works offline.
 	Message string
+	// Note is a statement of fact about which copy is running, e.g. that the
+	// bundled core is in use because the managed copy could not be created.
+	Note string
 	// Fatal is true when the launch must stop.
 	Fatal bool
 }
@@ -159,12 +167,14 @@ func Provision(ctx context.Context, env Environment, repair Repairer, resolve fu
 	//    replacing that with a generic line would lose the one piece of advice a
 	//    person needs when nothing is installed.
 	var resolveErr error
+	var note string
 	steps := env.steps(func() error {
 		resolveErr = resolve()
 		return resolveErr
-	})
+	}, &note)
 	journalResult, err := Runner{StateRoot: env.StateRoot, Steps: steps}.Run(ctx)
 	launch.Result = journalResult
+	launch.Note = note
 	launch.Message = env.finish(&launch, err, resolveErr)
 	if out != nil && launch.Message != "" {
 		fmt.Fprintln(out, launch.Message)
@@ -287,7 +297,7 @@ func (e Environment) cacheDamaged() string {
 // P1 checks the machine, P2 resolves the core (and probes the network only if
 // that fails), and in mock the remaining five are skipped by name rather than
 // pretended: mock needs P2 alone (provisioning.md 4.1).
-func (e Environment) steps(resolve func() error) map[Step]StepFunc {
+func (e Environment) steps(resolve func() error, note *string) map[Step]StepFunc {
 	return map[Step]StepFunc{
 		Preflight: func(ctx context.Context, report Report) error {
 			if !strings.Contains(strings.ToLower(runtimeOS()), "linux") {
@@ -313,16 +323,58 @@ func (e Environment) steps(resolve func() error) map[Step]StepFunc {
 				_ = os.Remove(filepath.Join(e.downloadsDir(), damaged))
 				return fmt.Errorf("%w: %s", ErrChecksum, damaged)
 			}
-			if err := resolve(); err != nil {
-				if e.offline() {
-					return fmt.Errorf("%w: no core resolved and no network", ErrNoNetwork)
+
+			// A working MANAGED tier means nothing to install. The question is
+			// asked of the managed layout, not of resolve(): resolution also
+			// succeeds through the bundled tier and through --core, and treating
+			// either of those as "already installed" is how a clean machine ends
+			// up running the bundled copy for ever with no managed tier.
+			layout := coreinstall.NewLayout(e.DataRoot)
+			if managed, err := layout.CurrentResolution(); err == nil {
+				if _, verr := coreinstall.VerifyDir(managed.Dir); verr == nil {
+					return nil
 				}
-				// Not offline and not damaged: the app's own resolution
-				// sentence is better than anything generic here, so it is kept
-				// in Result.Err and this step reports it unclassified.
-				return err
 			}
-			return nil
+
+			// A developer checkout is authoritative: adopting the bundled core
+			// beside it would install something nobody asked for.
+			if e.ExplicitCore {
+				return resolve()
+			}
+
+			// A release ships the core beside the binary. That tier is a
+			// runnable source, and P2's job is to ADOPT it into the managed
+			// tier - staged, verified, flipped, with the displaced version kept
+			// as `previous` - so rollback and GC have something to work with.
+			// The writer is coreinstall's, not a second installer here.
+			if bundled, ok := e.bundledCore(); ok {
+				report(0, 0, "Installing muse-core")
+				if _, err := coreinstall.Install(layout, bundled); err != nil {
+					// Adoption must never brick a working app: if the bundled
+					// copy runs, run it and say which copy is running. Never
+					// claim managed when it is not, and never refuse to start
+					// because a bookkeeping step failed.
+					if resolve() == nil {
+						if note != nil {
+							*note = "Running the bundled copy of muse-core; the managed copy " +
+								"could not be created: " + upgradeFailureWords(err) + "."
+						}
+						return nil
+					}
+					return err
+				}
+				if err := resolve(); err != nil {
+					return err
+				}
+				return nil
+			}
+
+			// Nothing bundled: this is the upgrade/dev case, and the honest
+			// answer is the offline sentence or the resolver's own.
+			if e.offline() {
+				return fmt.Errorf("%w: no core resolved and no network", ErrNoNetwork)
+			}
+			return resolve()
 		},
 		SDKService: func(ctx context.Context, report Report) error { return e.skipUnlessLive() },
 		SDKToken:   func(ctx context.Context, report Report) error { return e.skipUnlessLive() },
@@ -334,6 +386,47 @@ func (e Environment) steps(resolve func() error) map[Step]StepFunc {
 			return nil
 		},
 	}
+}
+
+// bundledCore is the core shipped beside this binary, when there is one.
+//
+// <exedir>/core/current is the tier lifecycle.Resolve already understands; this
+// returns the version directory it points at, which is what an adoption needs -
+// the same shape coreinstall.Install produces and expects.
+func (e Environment) bundledCore() (string, bool) {
+	if e.ExeDir == "" {
+		return "", false
+	}
+	current := filepath.Join(e.ExeDir, "core", "current")
+	if _, err := os.Stat(current); err != nil {
+		return "", false
+	}
+	resolved, err := filepath.EvalSymlinks(current)
+	if err != nil {
+		return "", false
+	}
+	if info, err := os.Stat(resolved); err != nil || !info.IsDir() {
+		return "", false
+	}
+	return resolved, true
+}
+
+// upgradeFailureWords turns an adoption error into a clause a person can read.
+//
+// It is the one place an installer error becomes words, and it stays a clause:
+// no path, no errno, no Go type name.
+func upgradeFailureWords(err error) string {
+	switch {
+	case errors.Is(err, coreinstall.ErrHashMismatch):
+		return "its files do not match their recorded digest"
+	case errors.Is(err, coreinstall.ErrBadManifest):
+		return "its manifest is not usable"
+	case errors.Is(err, coreinstall.ErrBrokenVersion):
+		return "its own version check failed"
+	case errors.Is(err, coreinstall.ErrNotInstalled):
+		return "there was no version to install"
+	}
+	return "the copy could not be written to disk"
 }
 
 // skipUnlessLive reports ErrSkipped in mock, where P3-P6 do not apply.
@@ -402,6 +495,9 @@ func (e Environment) render(launch Launch) string {
 	var lines []string
 	if launch.Repaired != "" {
 		lines = append(lines, launch.Repaired)
+	}
+	if launch.Note != "" {
+		lines = append(lines, "muse-tui: "+launch.Note)
 	}
 	// Two findings can describe the same condition - the launch's own repair
 	// attempt and the filesystem diagnosis - so the same sentence is said once.
