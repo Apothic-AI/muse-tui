@@ -26,7 +26,9 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/charmbracelet/lipgloss"
@@ -170,6 +172,7 @@ func frame(t *testing.T, tier Tier, width int, name string, draw func(Tokens, Gl
 	if err != nil {
 		t.Fatal(err)
 	}
+	noteGoldenDrawn(path)
 	mode := goldenModeNow(t)
 	body := renderGoldenFrame(t, tier, width, draw)
 	if mode == goldenWrite {
@@ -251,4 +254,109 @@ func goldenDiff(recorded, drawn string) string {
 // that newline is not part of the frame, so it is removed before splitting.
 func splitView(view string) []string {
 	return strings.Split(strings.TrimRight(view, "\n"), "\n")
+}
+
+// -- every frame must have a caller (swarm-z4qj) ----------------------------
+//
+// A golden is a recording of something a test draws. The tier invariant walks the
+// frames ON DISK, so a frame nobody draws is enforced as if it were coverage: six
+// .58 families recorded a screen .58 then replaced, and the invariant held them in
+// place for weeks. A rule meant to prove coverage made the absence of coverage
+// permanent, because it asked "is every frame at four tiers" and never "is every
+// frame drawn at all".
+//
+// This is the missing question. frame() notes the path it drew; after the whole
+// suite has run, TestMain compares the tree against what was drawn and names every
+// frame that nothing drew. It is a runtime check on purpose: a name can be built
+// ("reply-" + itoa(w) + "x" + itoa(h)) or reached through a fixture table, so a
+// grep for the literal would both miss real callers and invent fake ones.
+
+var (
+	goldenDrawnMu sync.Mutex
+	goldenDrawn   = map[string]bool{}
+)
+
+// noteGoldenDrawn records that a test drew this frame in this run.
+func noteGoldenDrawn(path string) {
+	goldenDrawnMu.Lock()
+	defer goldenDrawnMu.Unlock()
+	goldenDrawn[filepath.ToSlash(path)] = true
+}
+
+// goldenOrphanProblems walks testdata and returns one sentence per frame that no
+// test drew. drawn is the set of paths frame() saw.
+func goldenOrphanProblems(root string, drawn func(string) bool) ([]string, error) {
+	var problems []string
+	err := filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() || !strings.HasSuffix(d.Name(), ".golden") {
+			return nil
+		}
+		rel := filepath.ToSlash(path)
+		if drawn(rel) {
+			return nil
+		}
+		// The tier count is part of the message because it is the reason the orphan
+		// survived: the tier invariant walks the disk, so a family nobody draws but
+		// recorded at every tier passes there as if it were coverage. Reporting the
+		// count here is what stops the two rules masking each other.
+		tiers := 0
+		for _, tier := range allTiers {
+			if _, err := os.Stat(filepath.Join(root, tier.String(), d.Name())); err == nil {
+				tiers++
+			}
+		}
+		problems = append(problems, fmt.Sprintf(
+			"%s is a frame no test draws (recorded at %d of %d tiers, which the tier invariant "+
+				"counts as coverage): either wire it with a test that draws that screen, or delete "+
+				"it - a golden nothing draws is a screenshot of a screen that does not exist",
+			rel, tiers, len(allTiers)))
+		return nil
+	})
+	sort.Strings(problems)
+	return problems, err
+}
+
+// goldenCallerGuardApplies reports whether this run can judge callers at all. A
+// filtered run (-run/-skip) draws only the frames its filter selected, so every
+// other frame would look orphaned; a recording run (UPDATE_GOLDEN=1) is writing,
+// not verifying.
+func goldenCallerGuardApplies(update string, args []string) bool {
+	if update != "" {
+		return false
+	}
+	for _, a := range args {
+		for _, flag := range []string{"-test.run=", "-test.skip="} {
+			if strings.HasPrefix(a, flag) && strings.TrimPrefix(a, flag) != "" {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// TestMain is where the orphan check runs: it must see the whole suite, not one
+// test.
+func TestMain(m *testing.M) {
+	code := m.Run()
+	if code == 0 && goldenCallerGuardApplies(os.Getenv("UPDATE_GOLDEN"), os.Args) {
+		problems, err := goldenOrphanProblems("testdata", func(p string) bool {
+			goldenDrawnMu.Lock()
+			defer goldenDrawnMu.Unlock()
+			return goldenDrawn[p]
+		})
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "golden caller guard: %v\n", err)
+			code = 1
+		}
+		for _, p := range problems {
+			fmt.Fprintf(os.Stderr, "golden caller guard: %s\n", p)
+		}
+		if len(problems) > 0 {
+			code = 1
+		}
+	}
+	os.Exit(code)
 }

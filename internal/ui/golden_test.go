@@ -132,3 +132,67 @@ func TestTheTierPinsTheColourProfile(t *testing.T) {
 		t.Fatalf("the colour profile leaked out of the recorder: %v -> %v", before, after)
 	}
 }
+
+// -- the caller guard's own tests (swarm-z4qj) ------------------------------
+
+// TestTheCallerGuardNamesAFrameNoTestDraws is the guard's red proof, run on a
+// throwaway tree: a frame in a tier directory that nothing drew is named, with the
+// path, the tier count it claimed and both remedies. Without this, the guard's only
+// evidence would be whatever the real tree happens to contain.
+func TestTheCallerGuardNamesAFrameNoTestDraws(t *testing.T) {
+	root := t.TempDir()
+	for _, rel := range []string{
+		filepath.Join("256", "drawn.golden"),
+		filepath.Join("256", "orphan.golden"),
+		filepath.Join("16", "orphan.golden"),
+		filepath.Join("mono", "orphan.golden"),
+		filepath.Join("truecolor", "orphan.golden"),
+	} {
+		path := filepath.Join(root, rel)
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte("# golden\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	drawn := map[string]bool{filepath.ToSlash(filepath.Join(root, "256", "drawn.golden")): true}
+	problems, err := goldenOrphanProblems(root, func(p string) bool { return drawn[p] })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(problems) != 4 {
+		t.Fatalf("want 4 orphans reported, got %d: %v", len(problems), problems)
+	}
+	joined := strings.Join(problems, "\n")
+	for _, want := range []string{"orphan.golden", "recorded at 4 of 4 tiers", "wire it", "delete it"} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("the guard's message does not say %q:\n%s", want, joined)
+		}
+	}
+	if strings.Contains(joined, "drawn.golden") {
+		t.Errorf("the guard reported a frame a test drew:\n%s", joined)
+	}
+}
+
+// TestTheCallerGuardWaitsForAFullRun: a filtered run draws only what ran, and a
+// recording run is writing rather than verifying. Judging callers in either state
+// would report every other frame as an orphan.
+func TestTheCallerGuardWaitsForAFullRun(t *testing.T) {
+	cases := []struct {
+		update string
+		args   []string
+		want   bool
+	}{
+		{"", []string{"-test.paniconexit0"}, true},
+		{"1", []string{"-test.paniconexit0"}, false},
+		{"", []string{"-test.run=TestThing"}, false},
+		{"", []string{"-test.run="}, true},
+		{"", []string{"-test.skip=TestSlow"}, false},
+	}
+	for _, tc := range cases {
+		if got := goldenCallerGuardApplies(tc.update, tc.args); got != tc.want {
+			t.Errorf("update=%q args=%v: applies=%v, want %v", tc.update, tc.args, got, tc.want)
+		}
+	}
+}

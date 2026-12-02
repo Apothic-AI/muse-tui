@@ -220,6 +220,14 @@ func checkParity(name string, bodies map[Tier]string) error {
 // TestEveryTierInvariantFrameIsRecordedAtAllFourTiers is acceptance 1. The 256
 // directory is the canonical family list; a name there must exist at the other
 // three unless it declares a per-tier variation.
+//
+// It walks the DISK, so it cannot tell a frame a test draws from one nothing
+// draws: a family of orphans recorded at all four tiers satisfies this test as
+// well as a live one does, which is how six .58 families stayed in the tree for
+// weeks (swarm-z4qj). The caller guard in golden_support_test.go is the other
+// half - it fails on any frame no test draws and states how many tiers that
+// orphan claimed, so a frame cannot be kept alive by this invariant while
+// nothing draws it.
 func TestEveryTierInvariantFrameIsRecordedAtAllFourTiers(t *testing.T) {
 	names := frameNamesAt(t, Tier256)
 	if len(names) == 0 {
