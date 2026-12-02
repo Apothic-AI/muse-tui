@@ -20,6 +20,15 @@ func (s *Supervisor) loop(c *acp.Client) {
 	for {
 		select {
 		case <-c.Exited():
+			// A stop is not a crash. Stop cancels this context before it closes
+			// the client, so both channels can be ready at the same instant and
+			// Go picks between ready cases at random: without this check a
+			// deliberate quit would sometimes paint "muse-core exited (signal:
+			// terminated)" in the transcript, which is a lie about who ended the
+			// session and makes a real crash sentence worthless.
+			if s.ctx.Err() != nil {
+				return
+			}
 		case <-s.ctx.Done():
 			return
 		}

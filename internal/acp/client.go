@@ -22,6 +22,7 @@ import (
 	"os/exec"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 )
 
@@ -323,6 +324,10 @@ func Spawn(argv []string, env []string, opts ...SpawnOption) (*Client, error) {
 	if len(env) > 0 {
 		cmd.Env = env
 	}
+	// Its own process group, so stopping the core stops whatever a launcher
+	// started under it. Relying on run.sh's exec would make that a property of
+	// one shell script instead of a property of this spawn.
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	// os.Pipe, not cmd.Std{in,out,err}Pipe: Wait closes those pipes' parent ends
 	// the instant the child is reaped, which races the reader for the last lines
 	// in the buffer. Owning them keeps the exit diagnostics readable; the child's
@@ -512,7 +517,9 @@ func (c *Client) close() error {
 	if c.cmd == nil || c.cmd.Process == nil {
 		return nil
 	}
-	_ = c.cmd.Process.Kill()
+	// SIGTERM to the group, then SIGKILL after CloseGrace: a core that can shut
+	// itself down should, and one that cannot must not outlive the app.
+	c.terminateGroup(CloseGrace)
 	if c.waited != nil {
 		// The reaper goroutine owns cmd.Wait; waiting on it here is what keeps
 		// the exit status readable after the process is gone.

@@ -82,6 +82,40 @@ func TestInterruptedTurnKeepsThePartialReplyAndSaysItDidNotFinish(t *testing.T) 
 	}
 }
 
+// The interrupted turn is labelled once for the whole crash-and-return cycle.
+// Repeating it after the recovery would read as a second, separate loss, and a
+// second Stopped event (the restarted core dying with nothing in flight) has no
+// turn to interrupt at all.
+func TestInterruptedTurnIsLabelledExactlyOnce(t *testing.T) {
+	m := convModel(t, true)
+	m.pending = "half a sen"
+	next, _ := m.applySupervision(stopping())
+	m = next
+	nf := len(m.messages)
+
+	next, _ = m.applySupervision(supervisor.Event{
+		Kind: supervisor.Restarting, Attempt: 1, Max: 5, Delay: 500 * time.Millisecond,
+	})
+	m = next
+	next, _ = m.applySupervision(supervisor.Event{
+		Kind: supervisor.Recovered, Attempt: 1, Max: 5, SessionID: "chat-1",
+	})
+	m = next
+	// A later crash with no turn in flight must not claim a reply was cut in half.
+	next, _ = m.applySupervision(stopping())
+	m = next
+
+	if got := strings.Count(transcript(m), "did not finish"); got != 1 {
+		t.Fatalf("interrupted-turn line appears %d times, want exactly 1:\n%s", got, transcript(m))
+	}
+	if len(m.messages) < nf {
+		t.Fatal("the transcript lost lines during the cycle")
+	}
+	if strings.Contains(transcript(m)[strings.Index(transcript(m), "muse-core is back"):], "did not finish") {
+		t.Fatal("the interruption is repeated after the recovery")
+	}
+}
+
 // An approval card whose agent is gone cannot be answered; leaving it up would
 // hold a decision nothing is waiting on.
 func TestStoppedDropsAnApprovalNobodyCanAnswer(t *testing.T) {

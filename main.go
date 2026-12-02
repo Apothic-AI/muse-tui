@@ -12,9 +12,12 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"os/signal"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -36,6 +39,18 @@ const (
 	coreProtocol = 1
 )
 
+// The two files this app keeps beside its state, docs/design/lifecycle.md 4.
+//
+// They live in the state root rather than the runtime root because the state
+// root is what an instance owns: the stored session id, the chat list and the
+// mock store are all in it, so the lock that excludes a second instance belongs
+// beside the things it protects, and the pid record must survive a reboot along
+// with the core it describes.
+const (
+	instanceLockFile = "tui.lock"
+	corePIDFile      = "core.pid"
+)
+
 func main() {
 	core := flag.String("core", "", "explicit muse-core to spawn (default: the app's own copy; may be a command with arguments)")
 	headless := flag.Bool("headless", false, "run one prompt and print the transcript, no TUI")
@@ -47,6 +62,7 @@ func main() {
 	sdkSrc := flag.String("sdk-src", "", "developer override: the musegadget source tree the core should use")
 	endpoint := flag.String("endpoint", "", "developer override: the musegadget service socket")
 	showVersion := flag.Bool("version", false, "print name, version and protocol, then exit")
+	newInstance := flag.Bool("new-instance", false, "start a second, separate instance with its own state (mock transport only)")
 	flag.Parse()
 
 	if *showVersion {
@@ -69,8 +85,72 @@ func main() {
 	if err != nil {
 		fatal(err)
 	}
+	if *newInstance {
+		// A second instance is only honest in mock mode: a real Link is one
+		// gadget, and two processes on one chat steal each other's replies
+		// (replies do not name the message they answer). It gets its own state
+		// so the two never share the session id, the chat list or the mock store.
+		if wantTransport == "real" {
+			fatal(errors.New(
+				"--new-instance cannot run against a real Link: one paired gadget serves one instance. " +
+					"Drop the flag, or add --mock."))
+		}
+		// Resolve again rather than patching State: the runtime root follows the
+		// state root when the OS does not provide one, and a half-copied Roots
+		// would leave the two disagreeing about which instance this is.
+		roots, err = session.ResolveRoots(filepath.Join(roots.State, "instances", strconv.Itoa(os.Getpid())))
+		if err != nil {
+			fatal(err)
+		}
+	}
 	if err := roots.Ensure(); err != nil {
 		fatal(err)
+	}
+
+	// One instance per state root, and the lock is taken before a core exists so
+	// a refused instance never spawns one. The lock lives beside what it protects:
+	// the stored session id, the chat index and the mock store all sit in this
+	// directory, which is what two instances would corrupt.
+	lock, err := lifecycle.AcquireLock(roots.StateFile(instanceLockFile))
+	if err != nil {
+		var held *lifecycle.ErrAlreadyRunning
+		if errors.As(err, &held) {
+			fmt.Fprintln(os.Stderr, "muse-tui:", held.Error()+".")
+			fmt.Fprintln(os.Stderr, "         ", held.Detail())
+			os.Exit(2)
+		}
+		fatal(err)
+	}
+	defer func() { _ = lock.Release() }()
+
+	// The live core, for the interrupt handler. It cannot read a local variable:
+	// a restart replaces the client, and an interrupt must stop whichever core is
+	// running now.
+	var live coreHandle
+
+	// An interrupt must take the core with it. The child is in its own process
+	// group, so nothing else would stop it, and a handler is the only code that
+	// runs on the way out of a read blocked in the handshake.
+	signals := make(chan os.Signal, 1)
+	signal.Notify(signals, os.Interrupt, syscall.SIGTERM)
+	go func() {
+		<-signals
+		if c := live.get(); c != nil {
+			c.Interrupt()
+		}
+		_ = lifecycle.RemoveCoreRecord(roots.StateFile(corePIDFile))
+		os.Exit(130)
+	}()
+
+	// A core left behind by an earlier run is reaped by identity, never by name:
+	// the record has to match the pid's start time and its cmdline before
+	// anything is signalled, because a reused pid belongs to someone else now.
+	if outcome, err := lifecycle.ReapStale(roots.StateFile(corePIDFile)); err != nil {
+		// A record that cannot be read or acted on is a sentence, not a launch
+		// failure: this run is perfectly able to start its own core.
+		fmt.Fprintln(os.Stderr, "muse-tui: stale core record:", err)
+	} else if outcome == lifecycle.ReapSignalled {
+		fmt.Fprintln(os.Stderr, "muse-tui: stopped a muse-core left behind by an earlier run")
 	}
 
 	// The core is resolved, validated and told how to run by argument. The
@@ -128,6 +208,10 @@ func main() {
 		fatal(fmt.Errorf("could not start %s (%s): %w", resolved.Path, resolved.Source, err))
 	}
 	defer client.Close()
+	// The record goes down before the handshake, not after: a core that hangs in
+	// initialize is exactly the one the next launch has to be able to reap.
+	recordCore(roots, client, resolved.Path, &live)
+	defer func() { _ = lifecycle.RemoveCoreRecord(roots.StateFile(corePIDFile)) }()
 
 	init, err := client.Initialize()
 	if err != nil {
@@ -221,6 +305,7 @@ func main() {
 				}
 				return nil, "", wrapped
 			}
+			recordCore(roots, c, again.Path, &live)
 			if _, err := c.Initialize(); err != nil {
 				_ = c.Close()
 				// A wedged core is usually transient and is exactly what the budget
@@ -355,6 +440,36 @@ func linkStatus(client *acp.Client) (paired bool, museName string) {
 	paired, _ = out["paired"].(bool)
 	museName, _ = out["muse_name"].(string)
 	return paired, museName
+}
+
+// recordCore writes the pid record for a freshly spawned core and points the
+// interrupt handler at it. Both the launch and every restart use it, so there is
+// one place that decides what a reaped core can be identified by.
+func recordCore(roots session.Roots, c *acp.Client, artifact string, live *coreHandle) {
+	live.set(c)
+	if err := lifecycle.WriteCoreRecord(roots.StateFile(corePIDFile), c.Pid(), artifact); err != nil {
+		// The app is already running; a record that could not be written only
+		// costs the next launch its ability to reap this core.
+		fmt.Fprintln(os.Stderr, "muse-tui: core pid record:", err)
+	}
+}
+
+// coreHandle is the currently running core, shared with the signal handler.
+type coreHandle struct {
+	mu sync.Mutex
+	c  *acp.Client
+}
+
+func (h *coreHandle) set(c *acp.Client) {
+	h.mu.Lock()
+	h.c = c
+	h.mu.Unlock()
+}
+
+func (h *coreHandle) get() *acp.Client {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.c
 }
 
 func fatal(err error) {
