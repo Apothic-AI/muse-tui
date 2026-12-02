@@ -235,7 +235,9 @@ func (m *Model) resize() {
 func (m Model) transcript(w int) string {
 	lines := append(append([]string{}, m.messages...), "")
 	if m.pending != "" {
-		lines = append(lines, assistantStyle.Render("Muse")+"  "+m.pending)
+		// m.styles, not the process default: the author line must be painted at the
+		// tier this launch resolved, or a mono run inherits truecolor chrome.
+		lines = append(lines, m.styles.assistant.Render("Muse")+"  "+m.pending)
 	}
 	content := strings.Join(lines, "\n")
 	// The width contract (width.go): word wrap, hard-break tokens that cannot
@@ -711,7 +713,17 @@ func (m Model) conversationBlock(w, h int) string {
 	ls := m.agentHeaderLines(w) // two lines: agent + chat, then live status
 	ls = append(ls, "")
 	ls = append(ls, strings.Split(vp.View(), "\n")...)
-	ls = append(ls, strings.Split(inputStyle.Render(m.input.View()), "\n")...)
+	// The box is painted at this model's tier, not the process default, and the
+	// placeholder is fitted here: textinput clips an overlong placeholder with
+	// U+2026, which mono may not draw, and a placeholder is set from a dozen
+	// places that have no business knowing the tier.
+	// Fit to what is actually left for text: textinput renders the prompt, keeps a
+	// cell for the cursor, and re-clips with its own U+2026 when the placeholder
+	// does not fit — which mono may not draw. Fitting the whole box width is one
+	// cell too generous and the last character becomes that ellipsis.
+	avail := max(m.input.Width-ansi.StringWidth(m.input.Prompt)-1, 1)
+	m.input.Placeholder = fitWidth(m.input.Placeholder, avail, m.ell())
+	ls = append(ls, strings.Split(m.styles.input.Render(m.input.View()), "\n")...)
 	ls = append(ls, m.controlLine(w))
 	return styledBlock(ls, w, h, m.paneStyle(), m.ell())
 }
@@ -989,11 +1001,12 @@ func (m *Model) commitRename() {
 }
 
 // chatTitle is a chat's display title, or its short id when it has no entry.
+// The ellipsis comes from the tier's glyph table: mono may not draw U+2026.
 func (m Model) chatTitle(id string) string {
 	if e, ok := m.chats.Find(id); ok {
 		return e.DisplayTitle()
 	}
-	return shortID(id) + "…"
+	return shortID(id) + m.ell()
 }
 
 // cycleTheme switches between the two explicit themes. The system theme is a
@@ -1027,7 +1040,7 @@ func (m *Model) persistChats() {
 
 // say appends one muted transcript line and re-renders.
 func (m *Model) say(text string) {
-	m.messages = append(m.messages, muted.Render(text))
+	m.messages = append(m.messages, m.styles.muted.Render(text))
 	m.render()
 }
 

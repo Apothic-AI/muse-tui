@@ -706,7 +706,8 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// The transcript keeps it: a status line is one row and clips, while a
 		// wrapped cause sentence in the scrollback is what makes a failure
 		// diagnosable. The label keeps it from reading as something Muse said.
-		m.messages = append(m.messages, failureStyle.Render("✗ error: "+m.err))
+		m.messages = append(m.messages, m.styles.err.Render(
+			m.glyphsFor().Text(GlyphFailed)+" error: "+m.err))
 		m.working = false
 		m.motion = m.motion.Settled()
 		m.render()
@@ -843,7 +844,7 @@ const (
 
 const (
 	// inputHint is the input placeholder while no confirmation is pending.
-	inputHint = "Message Muse…  ( /help for commands )"
+	inputHint = "Message Muse  ( /help for commands )"
 
 	fileWriteMethod = "_ai.apothic/muse/device/file_write"
 	// maxWriteChunk is muse-core's MAX_CHUNK_BYTES: the most one file.write

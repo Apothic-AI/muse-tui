@@ -408,7 +408,7 @@ const goldenWide = `✦ muse · quality: 256 · session chat-mai… · link: moc
          │    Read the plan             │commands.
          │                              │
          │                              │╭─────────────────────────────────────╮
-         │                              ││ > Message Muse…  ( /help for comma… │
+         │                              ││ > Message Muse  ( /help for comma…  │
          │                              │╰─────────────────────────────────────╯
 › Menu   │                              │enter send · esc cancel · ctrl+n new ·…`
 
@@ -430,7 +430,7 @@ const goldenCollapsed = `✦ muse · quality: 256 · session chat-ma…
  Library │Muse commands.
  Devices │
          │╭────────────────────────────╮
-         ││ > Message Muse…  ( /help … │
+         ││ > Message Muse  ( /help …  │
          │╰────────────────────────────╯
 › Menu   │enter send · esc cancel · ctr…`
 

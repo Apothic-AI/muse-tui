@@ -110,17 +110,24 @@ func TestStopButtonAppearsOnlyWhileBusy(t *testing.T) {
 	if strings.Contains(plainLines(idle.agentHeaderLines(70)), "stop") {
 		t.Fatalf("idle header offers a stop control:\n%s", plainLines(idle.agentHeaderLines(70)))
 	}
-	if !strings.Contains(trimmed(plain(idle.controlLine(80))), "● send") {
-		t.Fatalf("idle composer has no send control:\n%s", plain(idle.controlLine(80)))
+	// The marks come from the tier's glyph table, so the assertion asks the same
+	// table the view paints from: a hardcoded "●" would pin the test to whichever
+	// tier the test run happens to detect, which is mono under `go test`.
+	g := idle.glyphsFor()
+	sendMark := g.Text(GlyphWorking) + " send"
+	stopMark := g.Text(GlyphStop) + " stop"
+	stopWithKey := g.Text(GlyphStop) + " stop (esc)"
+	if !strings.Contains(trimmed(plain(idle.controlLine(80))), sendMark) {
+		t.Fatalf("idle composer has no send control (%q):\n%s", sendMark, plain(idle.controlLine(80)))
 	}
 
 	busy := convModel(t, true)
 	header := plainLines(busy.agentHeaderLines(70))
-	if !strings.Contains(header, "Muse  Fix the build") || !strings.Contains(header, "■ stop (esc)") {
+	if !strings.Contains(header, "Muse  Fix the build") || !strings.Contains(header, stopWithKey) {
 		t.Fatalf("busy header =\n%s", header)
 	}
 	control := trimmed(plain(busy.controlLine(80)))
-	if !strings.Contains(control, "■ stop (esc)") || !strings.Contains(control, "■ stop") {
+	if !strings.Contains(control, stopWithKey) || !strings.Contains(control, stopMark) {
 		t.Fatalf("busy composer control = %q", control)
 	}
 	if strings.Contains(control, "● send") {

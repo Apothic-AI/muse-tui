@@ -28,7 +28,9 @@ const (
 	defaultPermissionTimeout = 60 * time.Second
 
 	// workingHint is the composer placeholder while a turn runs.
-	workingHint = "Message Muse…  ( queued while it works )"
+	// No ellipsis in either hint: it is prose, not truncation, and mono may not
+	// draw U+2026. A constant cannot ask the tier, so the mark goes.
+	workingHint = "Message Muse  ( queued while it works )"
 )
 
 // nowFunc is the model's clock. Tests pin it; the app uses time.Now.
@@ -172,12 +174,24 @@ func (m Model) thinkingDetail() string {
 // styledRow places right at the end of a w-column row, left at the start, using
 // visible widths so ANSI styling cannot distort the padding.
 func styledRow(left, right string, w int) string {
+	return styledRowWithEllipsis(left, right, w, "…")
+}
+
+// styledRowWithEllipsis is the form a model uses: the truncation mark is a
+// glyph, and mono draws "..." because a monochrome terminal must not receive
+// U+2026. Structure follows the tier at the draw site rather than at the helper.
+func styledRowWithEllipsis(left, right string, w int, ell string) string {
 	lw, rw := ansi.StringWidth(left), ansi.StringWidth(right)
 	gap := w - lw - rw
 	if gap < 1 {
-		return ansi.Truncate(left, w, "…")
+		return ansi.Truncate(left, w, ell)
 	}
 	return left + strings.Repeat(" ", gap) + right
+}
+
+// row is styledRow at this model's tier.
+func (m Model) row(left, right string, w int) string {
+	return styledRowWithEllipsis(left, right, w, m.ell())
 }
 
 // agentHeaderLines is the pinned header: the agent's name and the chat beside
@@ -189,7 +203,7 @@ func (m Model) agentHeaderLines(w int) []string {
 	}
 	right := ""
 	if m.busy() {
-		right = warnStyle.Render("■ stop (esc)")
+		right = m.styles.warn.Render(m.glyphsFor().Text(GlyphStop) + " stop (esc)")
 	}
 	// The chat title is a label, so it clips through the width contract: in the
 	// middle, keeping both ends, because the end is usually what distinguishes
@@ -197,23 +211,26 @@ func (m Model) agentHeaderLines(w int) []string {
 	room := w - ansi.StringWidth("Muse  ") - ansi.StringWidth(right) - 1
 	title = TruncateLabel(title, max(room, 4))
 	left := assistantStyle.Render("Muse") + "  " + title
-	return []string{styledRow(left, right, w), m.statusStyledAt(w)}
+	return []string{m.row(left, right, w), m.statusStyledAt(w)}
 }
 
 // controlLine is the line under the composer: what the send control is now, and
 // what happened to the last typed message.
 func (m Model) controlLine(w int) string {
-	left := muted.Render("enter send · esc cancel · ctrl+n new · ctrl+t tool chip · ctrl+b column")
+	// Separators come from the tier's glyph table: mono draws "-", so the same
+	// sentence reads the same at every tier without a Unicode byte.
+	sep := " " + m.glyphsFor().Text(GlyphSep) + " "
+	left := m.styles.muted.Render("enter send" + sep + "esc cancel" + sep + "ctrl+n new" + sep + "ctrl+t tool chip" + sep + "ctrl+b column")
 	if m.working {
-		left = warnStyle.Render("■ stop (esc)") + muted.Render(" · enter queues while Muse works")
+		left = m.styles.warn.Render(m.glyphsFor().Text(GlyphStop)+" stop (esc)") + m.styles.muted.Render(sep+"enter queues while Muse works")
 	} else if m.permission != nil {
-		left = warnStyle.Render("■ stop (esc)") + muted.Render(" · answer the approval card")
+		left = m.styles.warn.Render(m.glyphsFor().Text(GlyphStop)+" stop (esc)") + m.styles.muted.Render(sep+"answer the approval card")
 	}
-	right := muted.Render("● send")
+	right := m.styles.muted.Render(m.glyphsFor().Text(GlyphWorking) + " send")
 	if m.busy() {
-		right = warnStyle.Render("■ stop")
+		right = m.styles.warn.Render(m.glyphsFor().Text(GlyphStop) + " stop")
 	}
-	return styledRow(left, right, w)
+	return m.row(left, right, w)
 }
 
 // permTitle is what an approval is about: the tool call's title, or the method
