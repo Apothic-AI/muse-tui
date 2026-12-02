@@ -1,0 +1,14 @@
+# golden tier=mono width=80
+* muse   link: unlinked                                  step 1 of 6 - readiness
+--------------------------------------------------------------------------------
+  Starting.
+  Checking the core and the app state directory.
+  Nothing here writes to a device.
+
+
+
+
+  o . . starting muse-core - esc to stop
+
+
+  esc to go back - ctrl+c to quit

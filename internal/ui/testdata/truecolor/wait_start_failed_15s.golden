@@ -1,0 +1,14 @@
+# golden tier=truecolor width=80
+[38;5;111m✦[0m [38;5;252mmuse[0m   [38;5;245mlink: unlinked[0m                                  [38;5;245mstep 1 of 6 · readiness[0m
+[38;5;238m················································································[0m
+  [1;38;5;252mStarting.[0m
+
+
+
+
+
+
+  [38;5;252m  [1;38;5;203m✗ muse-core did not start[0m [38;5;245m·[0m [38;5;245mthe core was still starting after 15 seconds[0m [38;5;245m·[0m[0m
+  [38;5;252m  [38;5;252mpress l for the log, then r to try again[0m [38;5;245m·[0m [38;5;245mnothing has been sent[0m[0m
+
+  [38;5;245mesc to go back · ctrl+c to quit[0m

@@ -59,6 +59,13 @@ const (
 	// growing a second one: a panel that is waiting and a panel that is empty
 	// must not look the same, and the difference is this line.
 	WaitSurface
+	// WaitWizard: a wizard step is running something (probing the machine,
+	// installing the runtime, waiting for an approval dialog, opening the pairing
+	// window, registering). HeadOverride carries the step's own words. It is a
+	// kind rather than a second line builder because a wizard wait is still an
+	// active wait: it pulses, it shows elapsed time, it names one action, and it
+	// carries the mock tag by the same rule as every other line.
+	WaitWizard
 )
 
 // Copy thresholds. These are the documented slow-state points, in one place so a
@@ -97,7 +104,28 @@ type Wait struct {
 	Attempt        int           // reconnect attempt number, 1-based
 	Backoff        time.Duration // wait before that attempt
 	ActionOverride string        // a caller's own wording for "what you can do"
-	Mock           bool          // append the mock tag: this line proves nothing about Muse
+	// HeadOverride and SlowOverride are the caller's own words for the
+	// actor-and-action and for the slow sentence. They exist for the wizard,
+	// whose states are named by the step ("starting muse-core", "installing
+	// musegadget") rather than by the conversation's vocabulary. They change the
+	// words only: the segment order, the drop order when the line is narrow, the
+	// marker, the elapsed rule and the mock tag stay this file's, so a wizard
+	// line cannot be fitted differently from a conversation line.
+	HeadOverride string
+	SlowOverride string
+	// PulseCadence is the cadence the marker moves at; zero means PulseCycle.
+	// A wait that slows on purpose (the pairing window at five minutes left)
+	// names a slower cadence instead of drawing its own marker.
+	PulseCadence time.Duration
+	Mock         bool // append the mock tag: this line proves nothing about Muse
+}
+
+// pulseCadence is the marker's cadence, defaulted.
+func (w Wait) pulseCadence() time.Duration {
+	if w.PulseCadence <= 0 {
+		return PulseCycle
+	}
+	return w.PulseCadence
 }
 
 // Active reports whether something is still running, which is what the marker
@@ -105,7 +133,7 @@ type Wait struct {
 // that keeps pulsing reads as progress, which it is not.
 func (w Wait) Active() bool {
 	switch w.Kind {
-	case WaitThinking, WaitStreaming, WaitTool, WaitRestoring, WaitReconnecting, WaitStopping, WaitVoice, WaitSurface:
+	case WaitThinking, WaitStreaming, WaitTool, WaitRestoring, WaitReconnecting, WaitStopping, WaitVoice, WaitSurface, WaitWizard:
 		return true
 	}
 	return false
@@ -114,7 +142,7 @@ func (w Wait) Active() bool {
 // State maps the kind onto the seven-state palette.
 func (w Wait) State() StateID {
 	switch w.Kind {
-	case WaitThinking, WaitStreaming, WaitTool, WaitRestoring, WaitReconnecting, WaitStopping, WaitVoice, WaitSurface:
+	case WaitThinking, WaitStreaming, WaitTool, WaitRestoring, WaitReconnecting, WaitStopping, WaitVoice, WaitSurface, WaitWizard:
 		return StateWorking
 	case WaitNeedsYou:
 		return StateBlocked
@@ -128,6 +156,9 @@ func (w Wait) State() StateID {
 // head so it can be dropped first when the terminal is narrow; it never repeats
 // what the head already says.
 func (w Wait) Slow() string {
+	if strings.TrimSpace(w.SlowOverride) != "" {
+		return w.SlowOverride
+	}
 	switch w.Kind {
 	case WaitTool:
 		if w.Elapsed >= SlowToolB {
@@ -162,6 +193,9 @@ type segment struct {
 
 // head is the actor-and-action part: what is happening, in words.
 func (w Wait) head() []segment {
+	if strings.TrimSpace(w.HeadOverride) != "" {
+		return []segment{{w.HeadOverride, RoleInk}}
+	}
 	switch w.Kind {
 	case WaitThinking:
 		// No ellipsis glyph here: the head is plain words, so the mono tier never
@@ -241,6 +275,20 @@ func (w Wait) head() []segment {
 // "0s", and an indeterminate step never shows a percentage.
 func (w Wait) progress() string {
 	switch w.Kind {
+	case WaitWizard:
+		// A wizard wait may own a countdown (the pairing window) or nothing. It
+		// never invents a percentage: a step with no denominator shows elapsed
+		// time, and a step with a real one carries it in Progress.
+		if w.HaveRemaining {
+			if w.Remaining <= 0 {
+				return "window closed"
+			}
+			return ShortDuration(w.Remaining) + " left"
+		}
+		if w.Elapsed >= ElapsedShownAfter {
+			return ShortDuration(w.Elapsed)
+		}
+		return ""
 	case WaitStreaming:
 		if w.Count > 0 {
 			return fmt.Sprintf("%d %s", w.Count, defaultUnit(w.Unit, "chars"))
@@ -295,7 +343,7 @@ func (w Wait) Action() string {
 		return w.ActionOverride
 	}
 	switch w.Kind {
-	case WaitThinking, WaitStreaming, WaitTool, WaitRestoring, WaitVoice:
+	case WaitThinking, WaitStreaming, WaitTool, WaitRestoring, WaitVoice, WaitWizard:
 		return "esc to stop"
 	case WaitSurface:
 		return "esc to leave"
@@ -358,6 +406,8 @@ func (w Wait) Marker(t Tokens, g Glyphs, mo Motion) string {
 	switch w.Kind {
 	case WaitCancelled, WaitStopping:
 		return t.EmphasisStyle(RoleWarn).Render(g.Text(GlyphStop))
+	case WaitWizard:
+		return t.EmphasisStyle(role).Render(mo.PulseEvery(w.pulseCadence(), g))
 	case WaitNeedsYou:
 		return t.EmphasisStyle(RoleWarn).Render(g.Text(GlyphBlocked))
 	case WaitFailed:

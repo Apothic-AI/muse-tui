@@ -1,0 +1,14 @@
+# golden tier=16 width=80
+[95m✦[0m [37mmuse[0m   [90mlink: unlinked[0m                                  [90mstep 1 of 6 · readiness[0m
+[90m················································································[0m
+  [1;37mStarting.[0m
+  [37mChecking the core and the app state directory.[0m
+  [37mNothing here writes to a device.[0m
+
+
+
+
+  [37m[1;95m● ○ ○[0m [37mstarting muse-core[0m [90m·[0m [90m3s[0m [90m·[0m [33mfirst run may take longer[0m [90m·[0m [90mesc to stop[0m[0m
+
+
+  [90mesc to go back · ctrl+c to quit[0m

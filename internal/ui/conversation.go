@@ -209,7 +209,7 @@ func (m Model) agentHeaderLines(w int) []string {
 	// middle, keeping both ends, because the end is usually what distinguishes
 	// two chats that start the same way.
 	room := w - ansi.StringWidth("Muse  ") - ansi.StringWidth(right) - 1
-	title = TruncateLabel(title, max(room, 4))
+	title = truncateLabel(title, max(room, 4), m.glyphsFor().Text(GlyphEllipsis))
 	left := assistantStyle.Render("Muse") + "  " + title
 	return []string{m.row(left, right, w), m.statusStyledAt(w)}
 }

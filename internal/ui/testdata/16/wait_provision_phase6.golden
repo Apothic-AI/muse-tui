@@ -1,0 +1,14 @@
+# golden tier=16 width=80
+[95m✦[0m [37mmuse[0m   [90mlink: unlinked[0m                         [90mstep 3 of 6 · installing runtime[0m
+[90m················································································[0m
+  [1;37mInstalling what Muse needs. This runs once.[0m
+  [37m● python environment[0m
+  [37m● musegadget package and wheels[0m
+  [37m● Bluetooth service settings[0m
+  [37m● system service unit[0m
+  [37m○ SDK token location[0m
+  [37m… 2 more phases[0m
+  [37m[95m▊▊▊▊▊▊▊▁▁▁[0m  [37m6/9[0m [90m·[0m [37minstalling musegadget[0m [90m·[0m [90m1m 12s[0m [90m·[0m [90mnothing to do[0m[0m
+  [37m[1;95m● ○ ○[0m [37minstalling musegadget[0m [90m·[0m [90m1m 12s[0m [90m·[0m [90mesc to stop[0m[0m
+
+  [90mesc to go back · ctrl+c to quit[0m

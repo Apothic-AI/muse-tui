@@ -43,8 +43,12 @@ type WizardStep struct {
 	Footer string   // what happens next; empty uses the documented default
 }
 
-// StepHeader is "step 4 of 6 - token".
+// StepHeader is "step 4 of 6 - token". A step after the numbered route
+// (verification, done) names itself: it is not step 0 of 6.
 func (w WizardStep) StepHeader(g Glyphs) string {
+	if w.Number <= 0 {
+		return w.Name
+	}
 	return "step " + strconv.Itoa(w.Number) + " of " + strconv.Itoa(w.Total) + " " + g.Text(GlyphSep) + " " + w.Name
 }
 
@@ -84,7 +88,7 @@ func (w WizardStep) Frame(t Tokens, g Glyphs, mo Motion, width int) []string {
 	// The heading is one row by contract: a title that does not fit is clipped
 	// through the width module (middle ellipsis keeps both the subject and the
 	// distinguishing end) rather than wrapped into the reserved body height.
-	out = append(out, "  "+t.Emphasise(RoleInk, TruncateLabel(w.Title, max(inner-2, 1))))
+	out = append(out, "  "+t.Emphasise(RoleInk, truncateLabel(w.Title, max(inner-2, 1), g.Text(GlyphEllipsis))))
 	for _, b := range w.BodyRows(inner - 2) {
 		if b == "" {
 			out = append(out, "")
@@ -131,7 +135,9 @@ func (w WizardStep) Frame(t Tokens, g Glyphs, mo Motion, width int) []string {
 func headRow(left, right string, w int, g Glyphs) string {
 	lw, rw := ansi.StringWidth(left), ansi.StringWidth(right)
 	if lw+rw+1 <= w {
-		return styledRow(left, right, w)
+		// The ellipsis is the tier's, not a literal: a mono frame may not carry
+		// U+2026 (swarm-mueb), and this was the last site that could.
+		return styledRowWithEllipsis(left, right, w, g.Text(GlyphEllipsis))
 	}
 	if rw <= w {
 		return strings.Repeat(" ", w-rw) + right

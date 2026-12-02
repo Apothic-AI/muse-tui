@@ -1,0 +1,14 @@
+# golden tier=256 width=80
+[38;5;111m✦[0m [38;5;252mmuse[0m   [38;5;245mlink: unlinked[0m                                    [38;5;245mstep 5 of 6 · pairing[0m
+[38;5;238m················································································[0m
+  [1;38;5;252mPairing is open. Take your phone.[0m
+  [38;5;252mIn the Muse app: Settings - Devices - Developer mode - Add Device (+)[0m
+  [38;5;252mChoose:          MuseGadgetA1B2C3[0m
+  [38;5;252mThen: continue past the community-device warning if this is yours[0m
+  [38;5;252mand answer the Wi-Fi question by accepting the network shown[0m
+
+
+  [38;5;252m[1;38;5;111m● ○ ○[0m [38;5;252mwaiting for your phone[0m [38;5;245m·[0m [38;5;245m8m 30s left[0m [38;5;245m·[0m [38;5;245mesc to stop[0m[0m
+
+
+  [38;5;245mThe window closes on its own after 10 minutes - r reopens it - esc stops it[0m

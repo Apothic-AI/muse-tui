@@ -240,7 +240,9 @@ func (a Artifact) header(t Tokens, g Glyphs, width int) string {
 		role = RoleError
 	}
 	pathRoom := max(width-6-1-ansi.StringWidth(size)-1, 8)
-	path := TruncateLabel(a.Path, pathRoom)
+	// The mark is the tier's, not the package default: a mono frame may not carry
+	// U+2026 (swarm-mueb), and a long path is exactly when this clips.
+	path := truncateLabel(a.Path, pathRoom, g.Text(GlyphEllipsis))
 	left := " " + t.Style(role).Render(verb) + t.Style(RoleInk).Render(path)
 	if size == "" {
 		return left

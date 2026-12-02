@@ -273,15 +273,24 @@ func pulseFramesFor(g Glyphs) []string {
 }
 
 // Pulse renders the indeterminate marker for the current frame.
-func (m Motion) Pulse(g Glyphs) string {
+func (m Motion) Pulse(g Glyphs) string { return m.PulseEvery(PulseCycle, g) }
+
+// PulseEvery renders the same marker at a given cadence. The wizard's pairing
+// window slows its pulse at five minutes left, and both cadences are already in
+// tokens.go (PulseCycle 400 ms, BusyDotPulse 800 ms): the frames are the same
+// three, so the marker's shape and width never change when its cadence does -
+// only how often it moves. It is a cadence rather than a signal because a
+// renderer cannot add a signal to the engine, and a marker that quietly ignored
+// the cadence it was given would be worse than one that cannot take it.
+func (m Motion) PulseEvery(cadence time.Duration, g Glyphs) string {
 	frames := pulseFramesUnicode
 	if g.ASCII() {
 		frames = pulseFramesASCII
 	}
-	if m.reduced || !m.Animating(SignalPulse) {
+	if m.reduced || m.Idle() || m.SubPerceptual() || cadence <= 0 {
 		return frames[0]
 	}
-	return frames[m.Frame(SignalPulse)%len(frames)]
+	return frames[int(m.Elapsed()/cadence)%len(frames)]
 }
 
 // Caret renders the streaming caret: present on even frames, a space on odd

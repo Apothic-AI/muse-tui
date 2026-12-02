@@ -149,8 +149,13 @@ func TestLongChatTitleShowsBothEndsAtFortyColumns(t *testing.T) {
 	if !strings.Contains(row, "days") {
 		t.Errorf("row does not show the end of the title: %q", row)
 	}
-	if !strings.Contains(row, "…") {
+	// The mark is the tier's. This fixture draws at mono, whose mark is "...",
+	// and a mono frame may not carry U+2026 (swarm-mueb).
+	if !strings.Contains(row, Ellipsis) && !strings.Contains(row, "...") {
 		t.Errorf("row does not say it was clipped: %q", row)
+	}
+	if got := GlyphsFor(TierMono).Text(GlyphEllipsis); !strings.Contains(row, got) {
+		t.Errorf("row does not carry the mono tier's mark %q: %q", got, row)
 	}
 }
 

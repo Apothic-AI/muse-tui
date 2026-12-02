@@ -1,0 +1,5 @@
+# golden tier=16 width=80
+[90m› system.run [90m·[0m ok [90m·[0m 0.4s[0m
+  [90margs: {"command":"go test ./..."}[0m
+  [90mok  github.com/Apothic-AI/muse-tui/internal/ui[0m
+  [90mexit 0[0m

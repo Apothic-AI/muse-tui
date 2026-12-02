@@ -1,0 +1,14 @@
+# golden tier=truecolor width=80
+[38;5;111m✦[0m [38;5;252mmuse[0m   [38;5;245mlink: unlinked[0m                                 [38;5;245mstep 6 of 6 · connecting[0m
+[38;5;238m················································································[0m
+  [1;38;5;252mConnecting this machine to Muse.[0m
+
+
+
+
+
+
+  [38;5;252m  [1;38;5;203m✗ Muse did not answer the registration in 10 seconds[0m [38;5;245m·[0m [38;5;245mthis is a network or[0m
+  [38;5;252m  firewall problem, not a pairing problem[0m [38;5;245m·[0m [38;5;252mcheck that HTTPS to Muse is[0m
+  [38;5;252mallowed,[0m
+  [38;5;245mr try again - esc stops - ctrl+c to quit[0m

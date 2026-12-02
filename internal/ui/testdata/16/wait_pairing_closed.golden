@@ -1,0 +1,14 @@
+# golden tier=16 width=80
+[95m✦[0m [37mmuse[0m   [90mlink: unlinked[0m                                    [90mstep 5 of 6 · pairing[0m
+[90m················································································[0m
+  [1;37mThe window closed.[0m
+  [37mPhones must be on the same account as your SDK token.[0m
+
+
+
+
+
+  [37m  [1;31m✗ the pairing window closed after 10 minutes without a device pairing[0m [90m·[0m [90mno[0m
+  [37m  phone asked to pair while the window was open[0m [90m·[0m [37mr opens pairing again[0m [90m·[0m[0m
+  [37m  [90mnothing was paired and no credentials were written[0m[0m
+  [90mr open pairing again - esc leaves the wizard[0m

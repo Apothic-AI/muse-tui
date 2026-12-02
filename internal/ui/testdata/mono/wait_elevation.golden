@@ -1,0 +1,14 @@
+# golden tier=mono width=80
+* muse   link: unlinked                                                elevation
+--------------------------------------------------------------------------------
+  One approval, once.
+  Your system will ask you to approve opening Bluetooth pairing.
+  It runs one fixed command: musegadget pair.
+
+
+
+
+  o . . waiting for system approval - 8s - esc to stop
+
+
+  esc to go back - ctrl+c to quit

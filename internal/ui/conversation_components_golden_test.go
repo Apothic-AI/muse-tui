@@ -127,9 +127,11 @@ func conversationFixtures() []componentFixture {
 	}
 }
 
-// TestConversationComponentGoldens records all seventeen at mono and 256.
+// TestConversationComponentGoldens records all seventeen at every tier. A frame
+// that is not recorded at a tier is a tier nobody has looked at, and a component
+// that turns out to need a per-tier frame says so in its name.
 func TestConversationComponentGoldens(t *testing.T) {
-	for _, tier := range []Tier{TierMono, Tier256} {
+	for _, tier := range allTiers {
 		for _, f := range conversationFixtures() {
 			f := f
 			frame(t, tier, 80, f.name, func(t Tokens, g Glyphs, mo Motion) []string {

@@ -1,0 +1,14 @@
+# golden tier=mono width=80
+* muse   link: unlinked                         step 3 of 6 - installing runtime
+--------------------------------------------------------------------------------
+  Installing what Muse needs. This runs once.
+  o python environment
+  o musegadget package and wheels
+  o Bluetooth service settings
+  o system service unit
+  . SDK token location
+  ... 2 more phases
+  #######---  6/9 - installing musegadget - 2m 10s - nothing to do
+  o . . installing musegadget - 2m 10s - this is one large download
+
+  esc to go back - ctrl+c to quit
