@@ -13,6 +13,8 @@ package ui
 // TestGlyphTableIsComplete walks the table and fails on a missing or non-ASCII
 // fallback, so a new glyph cannot ship without one.
 
+import "strings"
+
 // GlyphID names a symbol.
 type GlyphID int
 
@@ -183,4 +185,39 @@ func (g Glyphs) ProgressBar(done, total, width int) string {
 		}
 	}
 	return out
+}
+
+// monoText folds the symbols a panel draws outside the glyph table - surface
+// icons, box rules, prose punctuation - to ASCII for the mono tier.
+//
+// The tier contract is ASCII-only, and that includes prose: on TERM=dumb an em
+// dash mangles exactly like a box rule. The colour tiers keep the typographic
+// form, so this folds at the mono draw site and never changes the copy itself: a
+// 256 frame stays byte-identical. A rune with no entry here is left alone on
+// purpose, so the mono golden assertion names it instead of the fold hiding it.
+func monoText(text string) string {
+	var b strings.Builder
+	for _, r := range text {
+		if r < 0x7f {
+			b.WriteRune(r)
+			continue
+		}
+		if fallback, ok := monoFallback[r]; ok {
+			b.WriteString(fallback)
+			continue
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
+}
+
+// monoFallback is the ASCII form of everything the panels draw that is not a
+// GlyphID: box drawing, the surface icons, and the punctuation the copy uses.
+var monoFallback = map[rune]string{
+	'─': "-", '│': "|", '┌': "+", '┐': "+", '└': "+", '┘': "+",
+	'├': "+", '┤': "+", '┬': "+", '┴': "+", '┼': "+",
+	'╭': "+", '╮': "+", '╰': "+", '╯': "+", '╴': "+", '╵': "+",
+	'—': "-", '·': "*", '⚠': "!",
+	'●': "*", '○': "o", '◧': "#", '◈': "*", '✧': "*", '◎': "o",
+	'▤': "#", '▣': "#", '⌗': "#", '☰': "=", '✦': "*",
 }

@@ -145,8 +145,17 @@ func renderGoldenFrame(t *testing.T, tier Tier, width int, draw func(Tokens, Gly
 	motion := NewMotion(tier, false)
 
 	body := strings.Join(draw(tokens, glyphs, motion), "\n")
-	if tier == TierMono && strings.ContainsRune(body, 0x1b) {
-		t.Fatalf("the mono frame carries an escape sequence: %q", body)
+	if tier == TierMono {
+		for i, line := range strings.Split(body, "\n") {
+			for _, r := range line {
+				if r > 0x7f {
+					t.Fatalf("the mono frame draws %q (U+%04X) on line %d: mono is ASCII only, so it needs a fallback", r, r, i+1)
+				}
+				if r == 0x1b {
+					t.Fatalf("the mono frame carries an escape sequence on line %d: %q", i+1, line)
+				}
+			}
+		}
 	}
 	return body + "\n"
 }

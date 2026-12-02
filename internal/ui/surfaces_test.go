@@ -22,6 +22,14 @@ func mockFacts() SessionFacts {
 	}
 }
 
+// testSurfacesMono is testSurfaces drawing at the mono tier: the tier whose frames
+// must be ASCII only (swarm-mueb).
+func testSurfacesMono(facts SessionFacts) *Surfaces {
+	s := testSurfaces(facts)
+	s.SetChrome(NewTokens(TierMono, Dark), GlyphsFor(TierMono), NewMotion(TierMono, false))
+	return s
+}
+
 func testSurfaces(facts SessionFacts) *Surfaces {
 	s := NewSurfaces(72, 24, facts, nil)
 	s.SetSize(72, 24)
@@ -40,7 +48,7 @@ func flatten(view string) string {
 	var b strings.Builder
 	for _, r := range view {
 		switch r {
-		case '│', '╭', '╮', '╰', '╯', '─', '╴', '╵':
+		case '│', '|', '╭', '╮', '╰', '╯', '─', '╴', '╵':
 			b.WriteRune(' ')
 		default:
 			b.WriteRune(r)
@@ -234,7 +242,7 @@ func TestSurfaceGoldens(t *testing.T) {
 	// Devices: loading (the read is in flight), mock, real and failed. Opening the
 	// panel issues the read, so the first thing a reader sees is the wait, not an
 	// empty panel.
-	s := testSurfaces(mockFacts())
+	s := testSurfacesMono(mockFacts())
 	s.Open(SurfaceDevices)
 	frame(t, TierMono, 72, "devices-loading", func(Tokens, Glyphs, Motion) []string { return lines(s.View()) })
 
@@ -248,7 +256,7 @@ func TestSurfaceGoldens(t *testing.T) {
 	realRead.Apply(devicesMsg{status: realStatus(t)})
 	legacyGolden(t, "devices-real", realRead.View())
 
-	failedRead := testSurfaces(mockFacts())
+	failedRead := testSurfacesMono(mockFacts())
 	failedRead.Open(SurfaceDevices)
 	failedRead.Apply(devicesMsg{status: failedStatus(t)})
 	frame(t, TierMono, 72, "devices-error", func(Tokens, Glyphs, Motion) []string { return lines(failedRead.View()) })

@@ -1,6 +1,6 @@
 # golden tier=mono width=72
-▣ Devices
-────────────────────────────────────────────────────────────────────────
+# Devices
+------------------------------------------------------------------------
 This machine, the Link it holds, and the device health muse-core
 reports.
 
@@ -8,25 +8,25 @@ Link
   transport    mock
   paired       no
   registered   no
-  muse         — none: no Muse is paired
-  node id      — none: mock Link has no pairing identity
-mock Link — no gadget and no live Muse are involved: the health below is
+  muse         - none: no Muse is paired
+  node id      - none: mock Link has no pairing identity
+mock Link - no gadget and no live Muse are involved: the health below is
 this host's, answered by muse-core's mock transport, not read from a
 device.
 
-╭─────────────────────────────────────────────────────────────────────╮
-│ link/status did not answer: muse-core closed the connection.        │
-│ Transport and pairing above are from the launch handshake; anything │
-│ only a fresh read supplies is marked not read. Press alt+d to read  │
-│ again.                                                              │
-╰─────────────────────────────────────────────────────────────────────╯
++---------------------------------------------------------------------+
+| link/status did not answer: muse-core closed the connection.        |
+| Transport and pairing above are from the launch handshake; anything |
+| only a fresh read supplies is marked not read. Press alt+d to read  |
+| again.                                                              |
++---------------------------------------------------------------------+
 
-Device health · device.health
-╭───────────────────────────────────────────────────────────────────╮
-│ device.health did not answer: muse-core closed the connection. No │
-│ health numbers are shown, because none were read. Press alt+d to  │
-│ read again.                                                       │
-╰───────────────────────────────────────────────────────────────────╯
+Device health * device.health
++-------------------------------------------------------------------+
+| device.health did not answer: muse-core closed the connection. No |
+| health numbers are shown, because none were read. Press alt+d to  |
+| read again.                                                       |
++-------------------------------------------------------------------+
 
 alt+d reads link/status and device.health again
-esc back to the conversation · alt+<key> opens another surface
+esc back to the conversation * alt+<key> opens another surface

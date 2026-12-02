@@ -292,6 +292,8 @@ type Surfaces struct {
 	// with, and the app's one motion engine, which supplies the elapsed time a
 	// loading panel shows. It is set on every render by the shell.
 	chrome chrome
+	// tier is the tier the panels draw at: mono folds every symbol to ASCII.
+	tier Tier
 
 	// capabilities is the core's own answer to "can this channel read that
 	// panel", and checked is the sentence saying when the core verified it. They
@@ -341,6 +343,7 @@ func NewSurfaces(width, height int, facts SessionFacts, send sendFunc) *Surfaces
 		supplied: make(map[SurfaceID]bool),
 		loading:  make(map[SurfaceID]bool),
 		answered: make(map[SurfaceID]surfaceAnswer),
+		tier:     Tier256,
 		themeNote: "not switchable in this build — light, dark and system themes are the " +
 			"shell's work (swarm-erj.30)",
 	}
@@ -361,6 +364,11 @@ func (s *Surfaces) SetThemeNote(note string) { s.themeNote = note }
 // same line the conversation uses.
 func (s *Surfaces) SetChrome(t Tokens, g Glyphs, mo Motion) {
 	s.chrome = chrome{tokens: t, glyphs: g, motion: mo}
+	if g.ASCII() {
+		s.tier = TierMono
+	} else {
+		s.tier = Tier256
+	}
 }
 
 // Loading reports whether a surface's read is still in flight, which is what the
@@ -598,10 +606,8 @@ var (
 	panelTitleStyle = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("13"))
 	sectionStyle    = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("14"))
 	rowStyle        = lipgloss.NewStyle()
-	gapBoxStyle     = lipgloss.NewStyle().
-			Border(lipgloss.RoundedBorder()).
-			BorderForeground(lipgloss.Color("11")).
-			Padding(0, 1)
+	// gapBoxStyle is gone: the box shape is the tier's (borderFor), so a mono
+	// frame gets an ASCII box instead of rounded corners.
 )
 
 // -- rendering --------------------------------------------------------------
@@ -648,18 +654,18 @@ func (s *Surfaces) View() string {
 	width := s.contentWidth()
 
 	var b strings.Builder
-	b.WriteString(renderLines(headerLines(sf, width), width))
+	b.WriteString(s.draw(s.headerLines(sf, width), width))
 
 	body := s.bodyLines(sf)
 	if len(body) > 0 {
 		b.WriteString("\n")
-		b.WriteString(renderLines(body, width))
+		b.WriteString(s.draw(body, width))
 	}
 
 	footer := footerLines(sf)
 	if len(footer) > 0 {
 		b.WriteString("\n")
-		b.WriteString(renderLines(footer, width))
+		b.WriteString(s.draw(footer, width))
 	}
 	return b.String()
 }
@@ -740,12 +746,52 @@ func (s *Surfaces) loadingLines(detail string, hasValues bool) []panelLine {
 
 // headerLines is the panel's title block: the surface's name, a rule, and the one
 // line saying what the surface is in the Muse app.
-func headerLines(sf surface, width int) []panelLine {
+// headerLines is the panel's title block. The icon and the rule resolve through
+// the tier's tables, not through literals: a mono frame carrying either is a
+// frame a dumb terminal mangles (swarm-mueb).
+func (s *Surfaces) headerLines(sf surface, width int) []panelLine {
 	return []panelLine{
-		{text: sf.icon + "  " + sf.title, style: panelTitleStyle},
-		{text: strings.Repeat("─", width), style: muted},
+		{text: s.icon(sf) + "  " + sf.title, style: panelTitleStyle},
+		{text: strings.Repeat(s.rule(), width), style: muted},
 		{text: sf.blurb, style: muted},
 	}
+}
+
+// rule is the panel's horizontal rule, one column per cell at every tier.
+func (s *Surfaces) rule() string {
+	if s.tier == TierMono {
+		return "-"
+	}
+	return "─"
+}
+
+// icon is the surface's mark. The ASCII forms are one column wide, so a mono
+// frame keeps the layout its Unicode form had.
+func (s *Surfaces) icon(sf surface) string {
+	if s.tier != TierMono {
+		return sf.icon
+	}
+	switch sf.id {
+	case SurfaceFeed, SurfaceIdeas:
+		return "*"
+	case SurfaceGoals:
+		return "o"
+	case SurfaceDevices, SurfaceLibrary, SurfaceSpaces:
+		return "#"
+	case SurfaceSettings:
+		return "="
+	}
+	return "#"
+}
+
+// draw renders panel lines, folding them to ASCII when the panel's tier is mono.
+func (s *Surfaces) draw(lines []panelLine, width int) string {
+	if s.tier == TierMono {
+		for i := range lines {
+			lines[i].text = monoText(lines[i].text)
+		}
+	}
+	return renderLines(lines, width)
 }
 
 // staticGapLines is this build's own copy of the answer for a surface the channel
@@ -885,12 +931,12 @@ func (s *Surfaces) devicesLines(sf surface) []panelLine {
 	if s.devices.statusErr != nil {
 		lines = append(lines, panelLine{text: "", style: muted})
 		if s.devices.stale {
-			lines = append(lines, boxLines(
+			lines = append(lines, s.boxLines(
 				"refreshing link/status failed: "+s.devices.statusErr.Error()+
 					". The Link values above are from the last successful read, not from this one.",
 				width)...)
 		} else {
-			lines = append(lines, boxLines(
+			lines = append(lines, s.boxLines(
 				"link/status did not answer: "+s.devices.statusErr.Error()+
 					". Transport and pairing above are from the launch handshake; anything only a "+
 					"fresh read supplies is marked not read. Press alt+d to read again.",
@@ -909,7 +955,7 @@ func (s *Surfaces) devicesLines(sf surface) []panelLine {
 	case s.devices.healthErr != nil && s.devices.health == nil:
 		// A first read that failed has no values to keep: the reason is the whole
 		// answer, and no health row may stand in for a device that was not read.
-		lines = append(lines, boxLines(
+		lines = append(lines, s.boxLines(
 			"device.health did not answer: "+s.devices.healthErr.Error()+
 				". No health numbers are shown, because none were read. Press alt+d to read again.",
 			width)...)
@@ -919,7 +965,7 @@ func (s *Surfaces) devicesLines(sf surface) []panelLine {
 		lines = append(lines, healthLines(s.devices.health)...)
 		if s.devices.healthErr != nil {
 			lines = append(lines, panelLine{text: "", style: muted})
-			lines = append(lines, boxLines(
+			lines = append(lines, s.boxLines(
 				"refreshing device.health failed: "+s.devices.healthErr.Error()+
 					". The health numbers above are from the last successful read, not from this one.",
 				width)...)
@@ -1056,12 +1102,12 @@ func renderLines(lines []panelLine, width int) string {
 
 // boxLines renders text as a bordered block exactly width columns wide — the
 // panel's way of saying "this is a statement, not content".
-func boxLines(text string, width int) []panelLine {
+func (s *Surfaces) boxLines(text string, width int) []panelLine {
 	inner := width - 4 // two border columns and one padding column a side
 	if inner < 4 {
 		inner = 4
 	}
-	box := gapBoxStyle.Render(strings.Join(wrapText(text, inner, inner), "\n"))
+	box := s.boxStyle().Render(strings.Join(wrapText(monoProse(s.tier, text), inner, inner), "\n"))
 	lines := make([]panelLine, 0, len(strings.Split(box, "\n")))
 	for _, line := range strings.Split(box, "\n") {
 		// Already fitted and already styled: wrapping it again would count the
@@ -1270,4 +1316,24 @@ func humanUptime(seconds int) string {
 	default:
 		return fmt.Sprintf("%dm", minutes)
 	}
+}
+
+// monoProse folds a sentence to ASCII for the mono tier and leaves it alone at
+// every other tier: the copy keeps its typography, the mono frame keeps the
+// tier's ASCII promise (swarm-mueb).
+func monoProse(tier Tier, text string) string {
+	if tier == TierMono {
+		return monoText(text)
+	}
+	return text
+}
+
+// boxStyle is the panel's statement box at the panel's tier: rounded corners are
+// chrome for the colour tiers, and ASCII for mono (borderFor already draws that
+// distinction for the rest of the UI).
+func (s *Surfaces) boxStyle() lipgloss.Style {
+	return lipgloss.NewStyle().
+		Border(borderFor(s.tier)).
+		BorderForeground(lipgloss.Color("11")).
+		Padding(0, 1)
 }
