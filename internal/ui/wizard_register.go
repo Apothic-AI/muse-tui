@@ -353,7 +353,7 @@ func (m *Model) startVerify() tea.Cmd {
 		return nil
 	}
 	if m.client == nil {
-		m.setVerifyOutcome(wizard.VerifyNoReply, 0)
+		m.setVerifyOutcome(wizard.VerifyNoReply)
 		return nil
 	}
 	m.working = true
@@ -370,11 +370,24 @@ func (m Model) verifyHelloCmd() tea.Cmd {
 	return m.sendPromptCmd(wizard.HelloMessage)
 }
 
+// recordVerifyArrival keeps the arrived text and the count of it as ONE value.
+//
+// A frame that says "16 characters arrived" must be able to draw the characters it
+// counted, on every frame the outcome lives for - including the one drawn after the
+// cancelled turn returns, which is the frame the person who pressed esc looks at
+// first (swarm-lrhq). Deriving the count here means the two cannot diverge: there is
+// no way to count text the frame does not hold.
+func (m *Model) recordVerifyArrival(text string) {
+	m.verifyReply = text
+	m.verifyChars = len([]rune(text))
+}
+
 // setVerifyOutcome records one attempt and, when it verified, the evidence that
-// makes the promise real.
-func (m *Model) setVerifyOutcome(outcome wizard.VerifyOutcome, chars int) {
+// makes the promise real. The count is the arrival's, never an argument: a caller
+// that could pass a number could pass one the frame cannot draw.
+func (m *Model) setVerifyOutcome(outcome wizard.VerifyOutcome) {
 	m.verifyOutcome = outcome
-	m.verifyChars = chars
+	m.verifyChars = len([]rune(m.verifyReply))
 	m.verifyAt = m.nowFunc()
 	m.motion = m.motion.Stop()
 	if outcome == wizard.VerifyOk {
@@ -490,7 +503,11 @@ func (m *Model) handleVerifyKey(msg tea.KeyMsg) (bool, tea.Cmd) {
 			_ = m.cancelTurn()
 		}
 		m.sendVerifyHello = false
-		m.setVerifyOutcome(wizard.VerifyDropped, len([]rune(m.pending)))
+		// The text arrives with the count and STAYS with the outcome: the turn's own
+		// return moves m.pending into the transcript and clears it, and without this
+		// the outcome frame would count characters it no longer draws.
+		m.recordVerifyArrival(m.pending)
+		m.setVerifyOutcome(wizard.VerifyDropped)
 		return true, nil
 	}
 	return true, nil

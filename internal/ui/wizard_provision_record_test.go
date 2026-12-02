@@ -317,31 +317,42 @@ func newerRecordFailure(found, want int) provision.Failure {
 	return *journalFailure(&provision.VersionMismatch{Found: found, Want: want, Newer: true})
 }
 
-// At a narrow width the sentence survives and the path is clipped in the middle: a
-// wrapped path reads as two paths and points at neither, so the width contract's
-// single-line rule applies to it.
-func TestANarrowRecordFrameKeepsTheSentence(t *testing.T) {
+// The path is never broken mid-token at any width, and the sentence survives as far
+// as the body allows.
+//
+// This is a measured design decision, not a preference: the catalogue's
+// JournalFailureForAt appends " It is at <path>." to the sentence, and at 60 and 40
+// columns the wrap breaks that path across rows ("muse-" / "tui/provision.json"), which
+// reads as two paths and points at neither. So the screen takes the sentence from
+// JournalFailureFor (same class, same action, same labels) and draws the path as one
+// middle-clipped row of its own.
+func TestTheRecordPathIsNeverBrokenAcrossRows(t *testing.T) {
 	tok, g, mo := NewTokens(TierMono, Dark), GlyphsFor(TierMono), NewMotion(TierMono, false)
 	f, ok := provision.JournalFailureFor(provision.ErrCorrupt)
 	if !ok {
 		t.Fatal("the catalogue did not recognise an unreadable record")
 	}
-	path := "/home/you/.local/state/muse-tui/provision.json"
-	rows := WizardProvisionFailureScreen(tok, g, mo, 40, f, path, false)
-	body := squash(plain(strings.Join(rows, "\n")))
-	if !strings.Contains(body, "couldn't be read") {
-		t.Fatalf("the sentence did not survive a 40-column pane:\n%s", body)
-	}
-	if !strings.Contains(body, "provision.json") {
-		t.Fatalf("the path's end is gone, so it names nothing:\n%s", body)
-	}
-	for _, row := range rows {
-		cell := strings.TrimSpace(plain(row))
-		if strings.HasPrefix(cell, "/home") && !strings.Contains(cell, g.Text(GlyphEllipsis)) {
-			t.Fatalf("the path was wrapped rather than clipped: %q", cell)
+	const path = "/home/you/.local/state/muse-tui/provision.json"
+	for _, width := range []int{80, 60, 40} {
+		rows := WizardProvisionFailureScreen(tok, g, mo, width, f, path, false)
+		body := squash(plain(strings.Join(rows, "\n")))
+		if !strings.Contains(body, "couldn't be read") {
+			t.Fatalf("width %d: the sentence did not survive:\n%s", width, body)
 		}
-		if strings.HasSuffix(cell, "muse-") || strings.HasSuffix(cell, "provision.") {
-			t.Fatalf("the path was broken mid-token: %q", cell)
+		// Exactly one row carries the path, and it carries the whole of what was drawn.
+		carrying := 0
+		for _, row := range rows {
+			cell := strings.TrimSpace(plain(row))
+			if !strings.Contains(cell, "/home") && !strings.Contains(cell, "provision.json") && !strings.Contains(cell, "state/muse") {
+				continue
+			}
+			carrying++
+			if strings.HasSuffix(cell, "muse-") || strings.HasSuffix(cell, "provision.") || strings.HasSuffix(cell, "state/") {
+				t.Fatalf("width %d: the path was broken mid-token: %q", width, cell)
+			}
+		}
+		if carrying != 1 {
+			t.Fatalf("width %d: the path is drawn on %d rows, want 1:\n%s", width, carrying, body)
 		}
 	}
 }

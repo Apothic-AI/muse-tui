@@ -176,7 +176,8 @@ func TestCancelAtVerifyMarksNotVerified(t *testing.T) {
 	m.openWizard(wizard.Verify)
 	m.startVerify()
 	m.pending = "hello ba"
-	m.setVerifyOutcome(wizard.VerifyDropped, len([]rune(m.pending)))
+	m.recordVerifyArrival(m.pending)
+	m.setVerifyOutcome(wizard.VerifyDropped)
 	body := squash(plain(strings.Join(m.verifyFrame(), "\n")))
 	if !strings.Contains(body, "8 characters arrived before the stream stopped") {
 		t.Fatalf("the cancelled attempt does not carry its count:\n%s", body)

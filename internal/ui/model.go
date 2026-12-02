@@ -693,13 +693,14 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			// evidence, and CheckVerify decides what it proves.
 			body := m.pending
 			m.sendVerifyHello = false
+			m.recordVerifyArrival(body)
 			m.setVerifyOutcome(wizard.CheckVerify(wizard.VerifyReply{
 				Body:       body,
 				StopReason: msg.stopReason,
 				Chars:      len([]rune(body)),
 				Elapsed:    m.nowFunc().Sub(m.verifyStarted),
 				Facts:      m.registerFacts(),
-			}), len([]rune(body)))
+			}))
 		}
 		if m.pending != "" {
 			m.messages = append(m.messages, m.museSay(m.pending))
