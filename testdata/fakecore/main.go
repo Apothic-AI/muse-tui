@@ -195,6 +195,13 @@ func main() {
 			if fault == "exit_17" {
 				os.Exit(17)
 			}
+			if fault == "says_not_paired" {
+				// A core that answers the hello by saying the link is not paired: the turn
+				// still ends cleanly, which is exactly the case .61 must not call verified.
+				update("agent_message_chunk", "mock link - not paired, so there is nothing to verify")
+				result(r.ID, map[string]any{"stopReason": "end_turn"})
+				continue
+			}
 			update("agent_message_chunk", reply)
 			result(r.ID, map[string]any{"stopReason": "end_turn"})
 		default:
