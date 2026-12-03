@@ -89,24 +89,17 @@ func TestTwoConcurrentBuildsBothSucceedOrBothFailTyped(t *testing.T) {
 		tree release.Tree
 		err  error
 	}
-	// Each concurrent build gets its OWN copy of the checkout. That is not evasion of
-	// the contention this bead is about: setuptools writes build/ and src/*.egg-info
-	// INSIDE the muse-core checkout (a muse-core bead on muse-real-ask), so two builds
-	// of one directory leave that directory damaged - measured here, a failed round then
-	// broke every later test in this process, because the package's shared build reads
-	// the same checkout. A test must not corrupt the tree it runs in.
-	// One round: with a copy per build there is no shared state left to contend over, so
-	// more rounds buy time rather than evidence. The refusal leg is proved deterministically
-	// by TestAFailedArtifactBuildNamesTheStepInterpreterAndLog.
+	// BOTH builds use the REAL checkout: that is the configuration a user has when two
+	// app instances start at once, and it is the only one that can catch a regression in
+	// the core's build script.
+	//
+	// It used to run against a copy per build, because setuptools wrote build/ and
+	// src/*.egg-info INSIDE the checkout and two builds of one directory damaged it. That
+	// cause is fixed in muse-core (swarm-0oja: the wheel is built in a TemporaryDirectory
+	// copy), so the copy came OUT. Keeping it would keep this clause green while the
+	// product path regressed - a belt that hides the missing braces.
 	const rounds = 1
 	for round := 0; round < rounds; round++ {
-		sources := make([]string, 2)
-		for i := range sources {
-			sources[i] = filepath.Join(t.TempDir(), "muse-core")
-			if err := copyTree("../../../muse-core", sources[i]); err != nil {
-				t.Fatalf("copying the checkout for build %d: %v", i, err)
-			}
-		}
 		results := make([]outcome, 2)
 		var wg sync.WaitGroup
 		for i := range results {
@@ -116,7 +109,7 @@ func TestTwoConcurrentBuildsBothSucceedOrBothFailTyped(t *testing.T) {
 				ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
 				defer cancel()
 				results[i].tree, results[i].err = release.Build(ctx, release.Options{
-					ModuleDir: "../..", CoreDir: sources[i],
+					ModuleDir: "../..", CoreDir: "../../../muse-core",
 					OutDir: filepath.Join(t.TempDir(), "tree"),
 					Python: "/usr/bin/python3",
 				})
@@ -137,6 +130,20 @@ func TestTwoConcurrentBuildsBothSucceedOrBothFailTyped(t *testing.T) {
 			// Visible evidence: when contention does hit, this is what the caller gets.
 			t.Logf("round %d build %d was refused, actionably: %s", round, i, refusal.Error())
 		}
+	}
+
+	// The property swarm-0oja made true, measured from the caller side: two concurrent
+	// builds leave the checkout exactly as they found it. build/ and src/*.egg-info are
+	// GITIGNORED, so git status cannot see them, and a stale one poisons the NEXT build -
+	// which is how swarm-tp3r's second finding surfaced. The caller clears them before
+	// running this, so the check measures these builds and not history.
+	if _, statErr := os.Stat("../../../muse-core/build"); statErr == nil {
+		t.Errorf("the checkout was written to: build/ exists after two concurrent builds")
+	}
+	if eggs, globErr := filepath.Glob("../../../muse-core/src/*.egg-info"); globErr != nil {
+		t.Fatalf("globbing for egg-info: %v", globErr)
+	} else if len(eggs) > 0 {
+		t.Errorf("the checkout was written to: %v", eggs)
 	}
 }
 
