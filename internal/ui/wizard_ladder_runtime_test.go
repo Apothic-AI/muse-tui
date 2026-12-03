@@ -14,11 +14,14 @@ package ui
 // state-root read, not a live-Link result, and it says nothing about what the terminal
 // draws - the frame clauses own that.
 //
-// A KNOWN GAP IS NOT ASSERTED HERE, because it is red: openWizard(Register) - the /link
-// path at LevelPairedNotRegistered - renders registerFrame, which reads provJournal, while
-// nothing has loaded the journal (measured 0/7 against a root holding 1/7). It is filed and
-// carried by wizard_ladder_runtime_wall_test.go under -tags wall rather than described as
-// working here.
+// THE /link PATH IS ASSERTED TOO, after being red first. When this file was written,
+// openWizard(Register) - the /link path at LevelPairedNotRegistered - drew registerFrame
+// from an unloaded journal, measured 0 of 7 against a root holding 1 of 7. That was
+// swarm-4o3a, carried behind -tags wall. It turned out to be already fixed upstream by
+// swarm-xnpp (81f5e49), which loads the install record from openWizard; this branch was
+// simply stale when it was measured. The clause was then MOVED here from the wall and the
+// wall file DELETED, so that -tags wall keeps meaning unmet assertions and the empty set
+// is the success state.
 
 import (
 	"path/filepath"
@@ -104,5 +107,28 @@ func TestRootSourcedWizardFieldsAreEmptyWhenTheRootIs(t *testing.T) {
 	provisioning.enterProvision()
 	if done, total := provisioning.provJournal.Progress(); done != 0 {
 		t.Fatalf("an empty state root produced a journal reporting %d of %d steps done", done, total)
+	}
+}
+
+// TestLinkOnAPairedMachineDrawsTheRootsJournal is the /link path: OpeningStep on a
+// paired-not-registered machine returns Register (evidence.go:137), linkCmd delivers it
+// as openWizardMsg, and the model answers with openWizard(msg.step). The screen's own
+// entry point must therefore have read the record - not the caller before it.
+func TestLinkOnAPairedMachineDrawsTheRootsJournal(t *testing.T) {
+	root, planted := plantStateRoot(t)
+
+	step, ok := wizard.OpeningStep(wizard.LevelPairedNotRegistered)
+	if !ok || step != wizard.Register {
+		t.Fatalf("OpeningStep on a paired-not-registered machine returns %q (ok=%v), and this clause is about the Register screen; update the clause rather than the assertion", step, ok)
+	}
+
+	m := New(nil, Start{Transport: "mock"})
+	m.SetStateDir(root)
+	// Exactly what openWizardMsg does.
+	m.openWizard(step)
+
+	if got, _ := m.provJournal.Progress(); got != planted {
+		t.Fatalf("/link opened %q and its frame reads the provision journal, which reports %d steps done, and the state root at %s holds %d",
+			step, got, filepath.Join(root, provision.JournalName), planted)
 	}
 }
