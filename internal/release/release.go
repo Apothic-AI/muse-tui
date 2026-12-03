@@ -174,7 +174,7 @@ func Build(ctx context.Context, o Options) (Tree, error) {
 	}
 
 	dist := filepath.Join(root, ".dist")
-	facts, manifestBytes, err := buildArtifact(ctx, o.Python, core, dist)
+	facts, manifestBytes, err := buildArtifact(ctx, root, o.Python, core, dist)
 	if err != nil {
 		return Tree{}, err
 	}
@@ -246,7 +246,7 @@ func Build(ctx context.Context, o Options) (Tree, error) {
 	if out, err := run(ctx, root, o.Python, "-m", "pip", "install",
 		"--quiet", "--disable-pip-version-check", "--no-warn-script-location",
 		"--target", lib, wheel); err != nil {
-		return Tree{}, fmt.Errorf("release: installing the wheel's dependencies into %s failed: %v: %s", lib, err, firstLine(out))
+		return Tree{}, stepFailure(root, "dependency install", o.Python, "dependency-install.log", out, err)
 	}
 	// pip installs console scripts under lib/bin, and each carries the BUILD
 	// interpreter's absolute path in its shebang. The entry point is the launcher
@@ -316,15 +316,61 @@ func Build(ctx context.Context, o Options) (Tree, error) {
 	return t, nil
 }
 
+// StepFailure is a build step that failed, carrying the three things a person can act
+// on: which step, which interpreter, and where the full log is.
+//
+// It replaces an exit status dressed as prose. Before swarm-tp3r the whole report was
+// "release: building the core artifact failed: exit status 1: build failed." - no step
+// name a reader could map to a command, no interpreter, and no way to see the pip error
+// that had already been captured and then thrown away.
+type StepFailure struct {
+	// Step is the build step, in the words the report prints: "core artifact build".
+	Step string
+	// Interpreter is the python the step ran with, absolute.
+	Interpreter string
+	// Log is where the step's complete output was written.
+	Log string
+	// Err is the underlying error, kept for errors.Is and errors.As.
+	Err error
+
+	detail string
+}
+
+func (e *StepFailure) Error() string {
+	msg := fmt.Sprintf("release: the %s step failed using %s; the full log is %s", e.Step, e.Interpreter, e.Log)
+	if e.detail != "" {
+		msg += ": " + e.detail
+	}
+	return msg
+}
+
+func (e *StepFailure) Unwrap() error { return e.Err }
+
+// stepFailure records the step's complete output beside the build and returns a
+// refusal that points at it. The log is written on the failure path only: a successful
+// build leaves no log to explain, and the tree's size is a number this package reports.
+func stepFailure(root, step, interpreter, logName, output string, err error) error {
+	logDir := filepath.Join(root, ".build-log")
+	logPath := filepath.Join(logDir, logName)
+	if mkErr := os.MkdirAll(logDir, 0o755); mkErr == nil {
+		if writeErr := os.WriteFile(logPath, []byte(output), 0o644); writeErr != nil {
+			logPath = "(the log could not be written: " + writeErr.Error() + ")"
+		}
+	} else {
+		logPath = "(the log directory could not be created: " + mkErr.Error() + ")"
+	}
+	return &StepFailure{Step: step, Interpreter: interpreter, Log: logPath, Err: err, detail: lastLine(output)}
+}
+
 // buildArtifact runs muse-core's own builder and parses the manifest it prints.
-func buildArtifact(ctx context.Context, python, core, dist string) (builderFacts, []byte, error) {
+func buildArtifact(ctx context.Context, root, python, core, dist string) (builderFacts, []byte, error) {
 	script := filepath.Join(core, "scripts", "build_artifact.py")
 	if _, err := os.Stat(script); err != nil {
 		return builderFacts{}, nil, fmt.Errorf("release: no artifact builder at %s: %v", script, err)
 	}
 	out, err := run(ctx, core, python, script, "--dist", dist)
 	if err != nil {
-		return builderFacts{}, nil, fmt.Errorf("release: building the core artifact failed: %v: %s", err, firstLine(out))
+		return builderFacts{}, nil, stepFailure(root, "core artifact build", python, "artifact-build.log", out, err)
 	}
 	// The file the builder wrote, not the JSON it printed: one source of truth, and
 	// the bytes travel unchanged.
@@ -422,6 +468,22 @@ func dirBytes(root string) (int64, error) {
 		return 0, fmt.Errorf("release: measuring %s: %v", root, err)
 	}
 	return total, nil
+}
+
+// lastLine is the most specific thing a step said. pip puts its reason on the last
+// non-empty line ("error: [Errno 17] File exists: ..."), and that is the line a person
+// needs in the sentence; the log holds everything before it.
+func lastLine(s string) string {
+	lines := strings.Split(strings.TrimSpace(s), string(newlineByte))
+	for i := len(lines) - 1; i >= 0; i-- {
+		if line := strings.TrimSpace(lines[i]); line != "" {
+			if len(line) > 240 {
+				line = line[:240] + "..."
+			}
+			return line
+		}
+	}
+	return ""
 }
 
 func firstLine(s string) string {
