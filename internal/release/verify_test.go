@@ -103,6 +103,39 @@ func TestAForeignBuildIsRefusedByVerificationWithTheLaunchersSentence(t *testing
 	}
 }
 
+// swarm-q9h5, end to end through a built tree: a prompt that fails must exit non-zero
+// (the headless run used to print its failure and still return success to a script) and
+// must say WHY in the core's own words - not "ACP error -32603", not a traceback, not a
+// clipped hint. The endpoint points at a socket that cannot exist: deterministic, and it
+// needs no live Muse. That the sentence is the SERVICE one is itself the proof that a
+// flagless launch now goes to the service socket, because the direct-Link fallback says
+// something entirely different ("musegadget.link_client not found").
+func TestAFailedPromptExitsNonZeroAndSaysWhy(t *testing.T) {
+	tr := tree(t)
+	missing := filepath.Join(t.TempDir(), "no-such-musegadget.sock")
+	out, err := runHeadless(t, tr.Root, "--headless", "--endpoint", missing, "--prompt", "hello Muse")
+	if err == nil {
+		t.Fatalf("a failed prompt exited 0, so a script cannot tell success from failure: %s", out)
+	}
+	var exitErr *exec.ExitError
+	if !errors.As(err, &exitErr) {
+		t.Fatalf("the failure was not a process exit: %v", err)
+	}
+	if exitErr.ExitCode() == 0 {
+		t.Fatalf("the process reported exit code 0 for a failed prompt: %s", out)
+	}
+	for _, want := range []string{"the musegadget service is not running", "start musegadget"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("the failure does not tell the person %q: %s", want, out)
+		}
+	}
+	for _, bad := range []string{"ACP error", "Internal error", "Traceback", "musegadget.link_client not found"} {
+		if strings.Contains(out, bad) {
+			t.Errorf("the failure surfaces %q instead of a sentence: %s", bad, out)
+		}
+	}
+}
+
 func minorOf(t *testing.T, python string) string {
 	t.Helper()
 	out, err := exec.Command(python, "-c", "import sys;print('%d.%d' % sys.version_info[:2])").CombinedOutput()

@@ -65,15 +65,50 @@ func TestSpawnArgvCarriesTheFlags(t *testing.T) {
 		}
 	}
 
-	// The optional flags are omitted when they were not given, and an explicit
-	// empty transport means real, never mock by omission.
+	// The optional flags are omitted when they were not given. An empty transport is
+	// the SERVICE socket (swarm-q9h5): real is the direct-Link fallback a person asks
+	// for, and defaulting to it made every flagless run fail while the service socket
+	// sat unused.
 	full := core.Argv(lifecycle.Spawn{Transport: "real", StateDir: "/s", SDKSource: "/sdk", Endpoint: "/sock"})
 	if got := strings.Join(full, " "); got != "/opt/core/bin/muse-core --transport real --state-dir /s --sdk-src /sdk --endpoint /sock" {
 		t.Fatalf("full argv = %q", got)
 	}
 	bare := core.Argv(lifecycle.Spawn{})
-	if got := strings.Join(bare, " "); got != "/opt/core/bin/muse-core --transport real" {
-		t.Fatalf("bare argv = %q", got)
+	if got := strings.Join(bare, " "); got != "/opt/core/bin/muse-core --transport service" {
+		t.Fatalf("bare argv = %q, want the service socket", got)
+	}
+	for _, word := range bare {
+		if word == "real" {
+			t.Fatalf("the flagless spawn asks for the direct-Link fallback: %q", bare)
+		}
+	}
+}
+
+// swarm-q9h5: the product promise is that a flagless run means the SERVICE socket.
+// This is the mechanical red proof the bead asked for - no flag, no "real" - and it
+// exists because nothing asserted it while the code spawned the fallback.
+func TestFlaglessTransportIsTheServiceSocket(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		mock, real    bool
+		wantTransport string
+	}{
+		{"neither flag", false, false, "service"},
+		{"--mock", true, false, "mock"},
+		{"--real", false, true, "real"},
+	} {
+		if got := transportFor(tc.mock, tc.real); got != tc.wantTransport {
+			t.Errorf("%s: transport = %q, want %q", tc.name, got, tc.wantTransport)
+		}
+	}
+	core := lifecycle.Core{Path: "/opt/core/bin/muse-core"}
+	argv := core.Argv(lifecycle.Spawn{Transport: transportFor(false, false)})
+	joined := strings.Join(argv, " ")
+	if !strings.Contains(joined, "--transport service") {
+		t.Fatalf("a flagless launch builds %q, want --transport service", joined)
+	}
+	if strings.Contains(joined, "--transport real") {
+		t.Fatalf("a flagless launch still asks for the direct-Link fallback: %q", joined)
 	}
 }
 

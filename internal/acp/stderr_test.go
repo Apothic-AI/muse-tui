@@ -6,6 +6,7 @@ package acp
 // ACP channel on stdout stays clean no matter how chatty the diagnostics are.
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"strings"
@@ -100,9 +101,59 @@ func TestCallErrorCarriesTheStderrTail(t *testing.T) {
 	if err == nil {
 		t.Fatal("a -32603 reply must be an error")
 	}
-	for _, want := range []string{"-32603", "ValueError: reply text missing"} {
-		if !strings.Contains(err.Error(), want) {
-			t.Fatalf("error %q is missing %q", err, want)
+	// swarm-q9h5: the core explained itself, so its sentence IS the report. The JSON-RPC
+	// code is kept for machines (Unwrap) and kept OUT of the sentence a person reads.
+	if got, want := err.Error(), "ValueError: reply text missing"; got != want {
+		t.Fatalf("error = %q, want the core's sentence alone %q", got, want)
+	}
+	if strings.Contains(err.Error(), "-32603") {
+		t.Fatalf("the report still leads with the RPC code: %q", err)
+	}
+	if errors.Unwrap(err) == nil {
+		t.Fatal("the original error was discarded: a caller can no longer inspect the code")
+	}
+}
+
+// swarm-q9h5, both halves of the sentence defect in one clause: the core's words
+// arrive AFTER the RPC error (so a single sample finds an empty ring), and the
+// actionable sentence is longer than the 300-character clip the old path applied.
+func TestTheCoreSentenceArrivesWholeEvenWhenItIsLateAndLong(t *testing.T) {
+	pr, pw := io.Pipe()
+	c := newClient(pr, nopWriteCloser{io.Discard})
+	defer c.Close()
+
+	sentence := "musegadget.link_client not found at lib/muse_core/_vendor: the direct (real) transport " +
+		"opens the Link itself, so it needs the full SDK, which ships with the musegadget service rather " +
+		"than inside this app; use --transport service to reach Muse through the running service, or pass " +
+		"--sdk-src PATH to a checkout of the SDK you want it to open instead"
+	if len(sentence) <= 300 {
+		t.Fatalf("the fixture sentence is %d chars: it would not prove the clip is gone", len(sentence))
+	}
+
+	go func() {
+		// The error first, the explanation 60ms later: the ordering measured on a real
+		// release tree, where the person saw only "ACP error -32603: Internal error".
+		fmt.Fprintln(pw, `{"jsonrpc":"2.0","id":1,"error":{"code":-32603,"message":"Internal error"}}`)
+		time.Sleep(60 * time.Millisecond)
+		payload := `Traceback (most recent call last):
+  File "link.py", line 717, in start
+    raise LinkUnavailable(
+    )
+muse_core.link.LinkUnavailable: ` + sentence + `
+`
+		_, _ = c.stderr.Write([]byte(payload))
+	}()
+
+	_, err := c.Call("session/prompt", nil)
+	if err == nil {
+		t.Fatal("a -32603 reply must be an error")
+	}
+	if got := err.Error(); got != sentence {
+		t.Fatalf("error = %q, want the core's sentence whole and only it (%d chars)", got, len(sentence))
+	}
+	for _, bad := range []string{"ACP error", "Internal error", "Traceback", "File ", "..."} {
+		if strings.Contains(err.Error(), bad) {
+			t.Fatalf("the report carries %q: %q", bad, err)
 		}
 	}
 }

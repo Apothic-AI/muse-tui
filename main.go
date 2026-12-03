@@ -77,10 +77,13 @@ func main() {
 	if *mock && *real {
 		fatal(errors.New("--mock and --real contradict each other; pass one"))
 	}
-	wantTransport := "real"
-	if *mock {
-		wantTransport = "mock"
-	}
+	// Flagless means the SERVICE socket: that is the recorded decision
+	// (docs/planning.md 27-28, 143, 287-288) and muse-core's own default since
+	// swarm-erj.45 (config.DEFAULT_TRANSPORT = "service"). This line used to default
+	// to "real", the developer fallback, on the stale premise that the core defaulted
+	// to real - so every flagless run spawned --transport real and failed with a
+	// vendored-SDK traceback while the musegadget service was active (swarm-q9h5).
+	wantTransport := transportFor(*mock, *real)
 
 	// The app resolves its own roots and creates them 0700 before anything else,
 	// so no part of the launch guesses where state lives and the core is told
@@ -599,6 +602,21 @@ func (h *coreHandle) get() *acp.Client {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	return h.c
+}
+
+// transportFor maps the two transport flags onto the core's own vocabulary. It is a
+// function rather than an if-chain inside main so the mapping can be asserted: "the
+// flagless path is the service socket" is a product promise, not an implementation
+// detail, and it was wrong for weeks precisely because nothing tested it.
+func transportFor(mock, real bool) string {
+	switch {
+	case mock:
+		return "mock"
+	case real:
+		return "real"
+	default:
+		return "service"
+	}
 }
 
 func fatal(err error) {

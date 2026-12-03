@@ -93,8 +93,13 @@ func Allowed(key string) bool {
 // Spawn is the fact set the argv is built from: exactly the four muse-core
 // flags, with the two optional ones omitted when they were not given.
 type Spawn struct {
-	// Transport is "mock" or "real". It is always passed: an absent flag means
-	// real on the core side, and this app never relies on that default.
+	// Transport is "mock", "service" or "real". It is always passed, and an
+	// empty value here means SERVICE: the ordinary live path is the musegadget
+	// service socket, and "real" is the direct-Link fallback a person asks for
+	// explicitly (swarm-q9h5). The previous comment claimed an absent flag meant
+	// "real" on the core side; that stopped being true when swarm-erj.45 made the
+	// core's own default "service", and a comment stating the opposite of the code
+	// is how this app went on spawning the fallback.
 	Transport string
 	// StateDir is where the mock transport keeps chats.
 	StateDir string
@@ -110,7 +115,9 @@ func (c Core) Argv(s Spawn) []string {
 	argv := append([]string{c.Path}, c.Args...)
 	transport := s.Transport
 	if transport == "" {
-		transport = "real"
+		// The service socket, matching muse-core's DEFAULT_TRANSPORT. Never "real":
+		// the direct Link needs the full SDK and is the documented fallback.
+		transport = "service"
 	}
 	argv = append(argv, "--transport", transport)
 	if s.StateDir != "" {

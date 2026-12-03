@@ -899,7 +899,8 @@ func (c *Client) Call(method string, params any) (json.RawMessage, error) {
 	select {
 	case msg := <-ch:
 		if msg.Error != nil {
-			return nil, c.withStderr(msg.Error)
+			// The core refused the request: its own sentence is the report (swarm-q9h5).
+			return nil, c.withCoreSentence(msg.Error)
 		}
 		return msg.Result, nil
 	case <-c.exited:
@@ -909,7 +910,7 @@ func (c *Client) Call(method string, params any) (json.RawMessage, error) {
 		select {
 		case msg := <-ch:
 			if msg.Error != nil {
-				return nil, c.withStderr(msg.Error)
+				return nil, c.withCoreSentence(msg.Error)
 			}
 			return msg.Result, nil
 		default:

@@ -226,6 +226,7 @@ func (c *Client) withStderr(err error) error {
 	if err == nil || c == nil || c.stderr == nil {
 		return err
 	}
+	c.awaitExplanation()
 	var parts []string
 	for _, line := range c.stderr.tail(3) {
 		if s := strings.TrimSpace(line); s != "" {
@@ -236,6 +237,89 @@ func (c *Client) withStderr(err error) error {
 		return err
 	}
 	return fmt.Errorf("%w · core stderr: %s", err, clipLine(strings.Join(parts, " · "), 300))
+}
+
+// withCoreSentence is for a reply the core REFUSED - a JSON-RPC error - where the code
+// is not the actionable part. The core's own sentence replaces it whole, unclipped.
+//
+// It is deliberately NOT used where the core stopped existing: "muse-core exited
+// (signal: killed)" is an EVENT, and the sentence alone would hide that the process
+// died. swarm-q9h5 is about which words the person reads for a refusal, not about
+// erasing liveness.
+func (c *Client) withCoreSentence(err error) error {
+	if err == nil || c == nil || c.stderr == nil {
+		return err
+	}
+	c.awaitExplanation()
+	if sentence, ok := coreSentence(c.stderr.tail(8)); ok {
+		return &coreSaid{err: err, sentence: sentence}
+	}
+	return c.withStderr(err)
+}
+
+// awaitExplanation waits for the core to say something, when it has not yet. The core
+// writes its reason to stderr and its error to the RPC channel: two events with no
+// ordering guarantee. Measured on swarm-q9h5, the core had said the whole sentence but
+// the ring was still empty when the RPC error arrived, so the person saw "ACP error
+// -32603: Internal error" and the cause existed only in the log. Waited with a
+// deadline, never sampled once (swarm-1hw9).
+func (c *Client) awaitExplanation() {
+	if c.stderr != nil && c.stderr.empty() {
+		c.awaitStderr(stderrGrace)
+	}
+}
+
+// coreSaid is the core's own sentence where a JSON-RPC code would otherwise stand.
+// Error() returns the sentence alone - that is the whole point - while Unwrap keeps
+// the original error reachable for errors.Is and errors.As.
+type coreSaid struct {
+	err      error
+	sentence string
+}
+
+func (e *coreSaid) Error() string { return e.sentence }
+func (e *coreSaid) Unwrap() error { return e.err }
+
+// stderrGrace bounds the wait for the core to explain a failure. It is short because
+// the core writes the reason while it is already failing; a longer wait would only
+// make a silent core feel slower.
+const stderrGrace = 250 * time.Millisecond
+
+// awaitStderr waits up to d for the core to say anything at all.
+func (c *Client) awaitStderr(d time.Duration) {
+	deadline := time.Now().Add(d)
+	for time.Now().Before(deadline) {
+		if c.stderr != nil && !c.stderr.empty() {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+// coreSentence picks the core's own explanation out of its last stderr lines: the
+// last line that reads as a sentence, with a leading exception class dropped
+// ("muse_core.link.LinkUnavailable: ..." -> "..."), because the class names the code
+// while its message names the fault and the fix. Traceback frames are skipped, and a
+// fragment too short to be a sentence is not presented as one.
+func coreSentence(lines []string) (string, bool) {
+	for i := len(lines) - 1; i >= 0; i-- {
+		line := strings.TrimSpace(lines[i])
+		if line == "" || strings.HasPrefix(line, "File \"") || strings.EqualFold(line, "Traceback (most recent call last):") {
+			continue
+		}
+		sentence := line
+		if at := strings.Index(line, ": "); at > 0 {
+			head := line[:at]
+			if !strings.Contains(head, " ") && strings.Contains(head, ".") {
+				sentence = strings.TrimSpace(line[at+2:])
+			}
+		}
+		if len(sentence) < 20 || !strings.Contains(sentence, " ") {
+			continue
+		}
+		return sentence, true
+	}
+	return "", false
 }
 
 // exitError is what a request in flight gets when the agent's protocol channel
