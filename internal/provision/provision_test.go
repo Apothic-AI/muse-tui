@@ -870,3 +870,97 @@ func TestCleanEnvProvisionMock(t *testing.T) {
 		t.Errorf("a clean machine was told to pass --core even though a core shipped beside the binary:\n%s", r.out)
 	}
 }
+
+// Every state a real root can be in, and what Load is allowed to answer (swarm-9e5v).
+//
+// The empty-journal screen was deleted because no root produces a journal with zero
+// records; this is the test that keeps that true. Each case writes REAL BYTES to a real
+// temp root - no constructed Journal - and the assertion is the invariant rather than a
+// message: either the load fails with one of the journal's typed errors, or it returns a
+// journal with at least one record. A future rule that lets a root produce zero records
+// and no error fails here, so the screen's absence is a fact rather than a gap.
+func TestLoadNeverReturnsAJournalWithNoRecords(t *testing.T) {
+	cases := []struct {
+		name  string
+		write func(t *testing.T, root string)
+		class error // nil means "must load cleanly"
+	}{
+		{
+			name:  "no file at all",
+			write: func(t *testing.T, root string) {},
+		},
+		{
+			name: "a record this build wrote",
+			write: func(t *testing.T, root string) {
+				j := NewJournal()
+				j.Begin(Preflight, time.Unix(1000, 0).UTC(), "")
+				if err := Save(root, j); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+		{
+			name: "a record with an empty phase list",
+			write: func(t *testing.T, root string) {
+				writeRawRecord(t, root, `{"version":1,"records":[]}`)
+			},
+			class: ErrJournalDamaged,
+		},
+		{
+			name: "a record that names no records key",
+			write: func(t *testing.T, root string) {
+				writeRawRecord(t, root, `{"version":1}`)
+			},
+			class: ErrJournalDamaged,
+		},
+		{
+			name: "bytes that are not json",
+			write: func(t *testing.T, root string) {
+				writeRawRecord(t, root, "{not json")
+			},
+			class: ErrJournalDamaged,
+		},
+		{
+			name: "a version this build does not read",
+			write: func(t *testing.T, root string) {
+				writeRawRecord(t, root, `{"version":99,"records":[]}`)
+			},
+			class: ErrJournalVersion,
+		},
+	}
+	for _, c := range cases {
+		c := c
+		t.Run(c.name, func(t *testing.T) {
+			root := t.TempDir()
+			c.write(t, root)
+			journal, err := Load(root)
+			// The invariant first, so a rule that lets a root produce zero records is
+			// reported as that and not as a mismatch about which class it should be.
+			if len(journal.Records) == 0 && err == nil {
+				t.Fatalf("Load returned a journal with no records and no error: no screen can " +
+					"decide honestly what to say about that state")
+			}
+			if c.class == nil {
+				if err != nil {
+					t.Fatalf("a root that should load cleanly returned %v", err)
+				}
+			} else if !errors.Is(err, c.class) {
+				t.Fatalf("this root should fail as %v and returned %v", c.class, err)
+			}
+			if err != nil && !errors.Is(err, ErrCorrupt) {
+				t.Fatalf("the failure is not one of the journal classes: %v", err)
+			}
+		})
+	}
+}
+
+// writeRawRecord puts bytes at the record's path in a root.
+func writeRawRecord(t *testing.T, root, body string) {
+	t.Helper()
+	if err := os.MkdirAll(root, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(Path(root), []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}

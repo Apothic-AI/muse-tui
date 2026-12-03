@@ -378,3 +378,35 @@ func TestTheRecordPathIsNeverBrokenAcrossRows(t *testing.T) {
 		}
 	}
 }
+
+// A record that parses and lists no phases is DAMAGED, and the screen says so from the
+// bytes on disk rather than from a journal a fixture constructed (swarm-9e5v).
+//
+// provision.Load used to return zero records and no error for this file, which made the
+// old "no phases" screen reachable from a model and from nowhere real: a screen a run
+// cannot reach is a claim about a machine that does not exist. The rule now lives in
+// decode, and this is its screen-side half - same root, same bytes, the damaged screen
+// with the catalogue's archive action.
+func TestARecordWithNoPhasesIsDamagedOnTheScreen(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(provision.Path(dir), []byte(`{"version":1,"records":[]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m := launchModel(t, "real", false)
+	m = sized(t, m, 100, 40)
+	m.SetStateDir(dir)
+	m.openWizard(wizard.Provision)
+	m.enterProvision()
+
+	if m.provFailure == nil {
+		t.Fatalf("a record with no phases produced no failure; the screen would draw progress for a "+
+			"journal no run wrote (record at %s)", provision.Path(dir))
+	}
+	body := recordPlain(m)
+	if !strings.Contains(body, "damaged") {
+		t.Fatalf("the screen does not call a phase-less record damaged:\n%s", body)
+	}
+	if !strings.Contains(body, "start the install over") {
+		t.Fatalf("the damaged record offers no archive action:\n%s", body)
+	}
+}

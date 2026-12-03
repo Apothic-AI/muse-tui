@@ -58,11 +58,6 @@ func WizardProvisionScreen(t Tokens, g Glyphs, mo Motion, width int, s Provision
 	if next, more := s.Journal.Next(); more {
 		running = provision.StepName(next)
 	}
-	if len(s.Journal.Records) == 0 {
-		// The bead's clause: a journal with no phases is a named sentence, never a
-		// blank pane that looks like a screen still loading.
-		return WizardProvisionEmptyScreen(t, g, mo, width, s)
-	}
 	w := Wait{Kind: WaitWizard, HeadOverride: running, Elapsed: s.Elapsed, Mock: s.Mock}
 	if s.Elapsed >= WizardProvisionSlow {
 		// The progress row already says "nothing to do"; the wait line says only what
@@ -172,23 +167,6 @@ func provisionRows(t Tokens, g Glyphs, journal provision.Journal) []string {
 // only in real runs, but the mark still comes from one place so a mock variant
 // cannot acquire a verified glyph by accident.
 func verifiedStepMark(g Glyphs) string { return verifiedMark(g, false) }
-
-// WizardProvisionEmptyScreen is the "no phases" case: a sentence naming the fault
-// rather than a pane that looks like it is still loading.
-func WizardProvisionEmptyScreen(t Tokens, g Glyphs, mo Motion, width int, s ProvisionScreen) []string {
-	body := []string{
-		"The provisioning journal has no phases in it.",
-		"That is a fault in this build, not something waiting will fix.",
-		"Nothing was installed and nothing was changed.",
-	}
-	return wizardScreen(t, g, mo, width, wizard.Provision, "The install record is empty.", body,
-		wizardNotice(t, g, frameBodyWidth(width), Notice{
-			Class: NoticeFailure,
-			What:  "the install record has no phases",
-			Do:    "press r to reload it, or report this build",
-			Kept:  "nothing was installed and nothing was changed",
-		}), "r reloads the record "+g.Text(GlyphSep)+" esc leaves the wizard", s.Mock)
-}
 
 // WizardProvisionBlockedScreen is P3 waiting for the SDK token: the state swarm-8jdb
 // made real. It is not an error - nothing is wrong with the machine - and the next
@@ -421,9 +399,6 @@ func (m Model) provisionFrame() []string {
 	}
 	if m.provStopped {
 		return WizardProvisionStoppedScreen(t, g, mo, width, screen)
-	}
-	if len(m.provJournal.Records) == 0 {
-		return WizardProvisionEmptyScreen(t, g, mo, width, screen)
 	}
 	return WizardProvisionScreen(t, g, mo, width, screen)
 }

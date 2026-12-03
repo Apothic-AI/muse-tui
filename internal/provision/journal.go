@@ -280,6 +280,22 @@ func Path(stateRoot string) string { return filepath.Join(stateRoot, JournalName
 // treating damage as first run is how a resumed install forgets what it did.
 // The error names which fact it is - newer, older, or damaged - and all of them
 // still match ErrCorrupt.
+// Load reads the record at a state root, and its whole answer is one of these:
+//
+//	root has no file          -> a fresh journal of seven pending steps, no error.
+//	                             The first run is not a fault, and a stack of
+//	                             pending steps is what "not started" looks like.
+//	file exists, cannot read  -> a fresh journal AND a typed failure (ErrCorrupt).
+//	                             The caller shows the failure; the fresh journal
+//	                             only keeps the value usable.
+//	bytes are not a journal   -> a fresh journal AND ErrJournalDamaged.
+//	version this build lacks  -> a fresh journal AND ErrJournalVersion.
+//
+// There is deliberately NO answer that is "zero records and no error" (swarm-9e5v).
+// Every journal this build writes has one record per step, so a file that parses and
+// lists none did not come from this build: it is damage, and it is reported as damage
+// so the screen offers the archive rather than a sentence about a fault nobody can
+// act on. That rule is enforced in decode, which is why Load can say it here.
 func Load(stateRoot string) (Journal, error) {
 	raw, err := os.ReadFile(Path(stateRoot))
 	if errors.Is(err, os.ErrNotExist) {
@@ -334,6 +350,13 @@ func decode(raw []byte) (Journal, error) {
 		default:
 			return NewJournal(), damagedError(fmt.Sprintf("it gives a status this build does not know: %q", rec.Status))
 		}
+	}
+	if len(journal.Records) == 0 {
+		// A journal this build wrote has one record per step, so an empty list is a
+		// file nothing here produced: damage, not a first run (swarm-9e5v). Without
+		// this, the load returns a journal with no phases and no error, which is a
+		// state no screen can decide honestly.
+		return NewJournal(), damagedError("it lists no records")
 	}
 	return journal, nil
 }
