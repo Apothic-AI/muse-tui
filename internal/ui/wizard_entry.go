@@ -133,19 +133,16 @@ type wizardBlock struct {
 // has answered - registration and the node id. Reading the surface's status here
 // is the same package; nothing is written to a file another lane owns.
 func (m Model) wizardStatus() wizard.Status {
-	status := wizard.Status{Transport: m.transport, Paired: m.paired, Mode: m.transport}
-	if m.surfaces != nil {
-		d := m.surfaces.devices
-		if d.read {
-			status.Registered = d.registered
-			status.NodeID = d.nodeID
-			status.Detail = d.detail
-			if d.transport != "" {
-				status.Transport = d.transport
-			}
-		}
+	// One read for the ladder, the header and the step's facts (swarm-ch33).
+	link := m.linkFacts()
+	return wizard.Status{
+		Transport:  link.Transport,
+		Paired:     link.Paired,
+		Registered: link.Registered,
+		NodeID:     link.NodeID,
+		Detail:     link.Detail,
+		Mode:       m.transport,
 	}
-	return status
 }
 
 // openWizard puts the wizard on screen at a step. It is the one entry point: the

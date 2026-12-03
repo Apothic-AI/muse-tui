@@ -353,9 +353,12 @@ func (m Model) topBar(w int) string {
 	if m.sessionID != "" {
 		parts = append(parts, "session "+shortID(m.sessionID)+m.ell())
 	}
-	parts = append(parts, "link: "+m.transport, "paired: "+boolStr(m.paired))
-	if m.museName != "" {
-		parts = append(parts, "muse: "+m.museName)
+	// The bar renders the same read the wizard's step does (swarm-ch33): one accessor,
+	// so "paired: yes" above "Missing: a pairing" cannot happen.
+	link := m.linkFacts()
+	parts = append(parts, "link: "+link.Transport, "paired: "+boolStr(link.Paired))
+	if link.MuseName != "" {
+		parts = append(parts, "muse: "+link.MuseName)
 	}
 	parts = append(parts, "theme: "+string(m.theme))
 	text := strings.Join(parts, " "+m.sep()+" ")

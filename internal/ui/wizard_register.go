@@ -47,9 +47,10 @@ func WizardRegisterScreen(t Tokens, g Glyphs, mo Motion, width int, s RegisterSc
 	reg := wizard.RegistrationOf(s.Facts)
 	body := registerRows(t, g, reg, s.Mock)
 	if reg.Node != "" {
+		// A body row is added only when it says something the heading does not: the
+		// heading is already "Connecting this machine to Muse.", and repeating it as row
+		// 0 drew the same sentence twice (swarm-ch33).
 		body = append([]string{"Connecting this machine to Muse as " + reg.Node + "."}, body...)
-	} else {
-		body = append([]string{"Connecting this machine to Muse."}, body...)
 	}
 	if reg.Muse != "" {
 		// Shown only when the service reported it: an absent muse_name is not an
@@ -135,11 +136,15 @@ func WizardRegisterBlockedScreen(t Tokens, g Glyphs, mo Motion, width int, s Reg
 	notice := Notice{
 		Class: NoticeFailure,
 		What:  "Muse cannot register this machine yet",
-		Do:    "press r to check again, or esc to go back",
-		Kept:  "not linked",
+		// The action lives here, next to the reason it answers, and it names r. The
+		// footer therefore does not repeat r (swarm-ch33): a frame names a key once,
+		// or a person reading two versions of one instruction has to decide which is
+		// authoritative.
+		Do:   "press r to check again",
+		Kept: "not linked",
 	}
 	return wizardScreen(t, g, mo, width, wizard.Register, "Connecting this machine to Muse.", body,
-		wizardNotice(t, g, frameBodyWidth(width), notice), "r checks again "+g.Text(GlyphSep)+" esc goes back", s.Mock)
+		wizardNotice(t, g, frameBodyWidth(width), notice), "esc goes back", s.Mock)
 }
 
 // registerSentence names what is missing in one line.
@@ -245,31 +250,56 @@ func verifiedMark(g Glyphs, mock bool) string {
 
 // -- the model's side -------------------------------------------------------
 
-// registerFacts is S5's evidence, from the same source the Devices panel reads.
-// A failed status read is not a fact: it is the reason there are no facts, and
-// RegistrationOf blocks on it rather than guessing.
-func (m Model) registerFacts() wizard.RegistrationFacts {
+// linkFacts is the ONE read of the link's state: transport, pairing, registration,
+// the node id and Muse's name.
+//
+// The top bar and the wizard both take their answer from here (swarm-ch33). They used
+// to read the same field by two routes - the bar rendered m.paired every frame, while
+// the wizard's facts filled Paired only inside the Devices read - so a launch that had
+// not finished its first status read showed "paired: yes" above "Missing: a pairing".
+// One accessor makes that disagreement impossible rather than unlikely, and the test
+// asserts the two rendered answers are equal so a future split still shows up.
+//
+// The Devices read is the more specific answer when it exists: it is the service's own
+// word, refreshed. The launch's transport and pairing are the fallback for the moment
+// before the first read, because a fact the launch knows is still a fact.
+func (m Model) linkFacts() wizard.RegistrationFacts {
 	facts := wizard.RegistrationFacts{
 		Transport: m.transport,
-		Mock:      m.pairingMock(),
+		Paired:    m.paired,
+		MuseName:  m.museName,
 	}
-	if m.surfaces != nil {
-		d := m.surfaces.devices
-		if d.read {
+	if m.surfaces == nil {
+		return facts
+	}
+	d := m.surfaces.devices
+	if d.read {
+		if d.transport != "" {
 			facts.Transport = d.transport
-			if facts.Transport == "" {
-				facts.Transport = m.transport
-			}
-			facts.Paired = d.paired
-			facts.Registered = d.registered
-			facts.NodeID = d.nodeID
+		}
+		facts.Paired = d.paired
+		facts.Registered = d.registered
+		facts.NodeID = d.nodeID
+		if d.museName != "" {
 			facts.MuseName = d.museName
-			facts.Detail = d.detail
 		}
-		if d.statusErr != nil {
-			facts.Detail = d.statusErr.Error()
-		}
+		facts.Detail = d.detail
 	}
+	if d.statusErr != nil {
+		// A failed status read is not a fact: it is the reason there are no facts, and
+		// RegistrationOf blocks on it rather than guessing.
+		facts.Detail = d.statusErr.Error()
+	}
+	return facts
+}
+
+// registerFacts is S5's evidence: the same read the top bar renders, so the header and
+// the step cannot give two answers about one field. Mock is added here rather than in
+// linkFacts, because pairingMock asks the ladder which asks this read: setting it
+// below would be a cycle.
+func (m Model) registerFacts() wizard.RegistrationFacts {
+	facts := m.linkFacts()
+	facts.Mock = m.pairingMock()
 	return facts
 }
 
