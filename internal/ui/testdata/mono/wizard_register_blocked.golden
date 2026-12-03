@@ -2,13 +2,13 @@
 * muse   link: unlinked                                 step 6 of 6 - connecting
 --------------------------------------------------------------------------------
   Connecting this machine to Muse.
-  Connecting this machine to Muse.
-  Registration needs all four: a real transport, a pairing, registration and a
-  node id.
+  Registration needs all four: a live link to Muse, a pairing, registration and
+  a node id.
   Missing: a pairing.
+  Cannot read the saved pairing.
 
 
-    X Muse cannot register this machine yet - Cannot read the saved pairing.;
-    press r to check again - not linked
+    X Muse cannot register this machine yet - press r to check again, or esc to
+    go back - not linked
 
   r checks again - esc goes back

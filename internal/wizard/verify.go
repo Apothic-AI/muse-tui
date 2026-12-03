@@ -57,22 +57,57 @@ type Registration struct {
 	Blocked string
 }
 
+// The transport vocabulary, declared once so a rule can be asserted over the SET
+// rather than over one spelling (swarm-jrzb).
+//
+// "service" is the flagless default since swarm-erj.45: the core answers real Muse
+// over the musegadget service socket, and the direct Link ("real") is the developer
+// fallback a person asks for with a flag. A qualification that tested for "real"
+// therefore denied the ordinary production path - the app answered Muse and its own
+// wizard said Muse could not see the machine.
+const (
+	TransportMock    = "mock"
+	TransportService = "service"
+	TransportReal    = "real"
+)
+
+// Transports is the set the product can launch with, in one place. A guard walks it,
+// so adding a transport to the app fails a test until it is classified here.
+func Transports() []string {
+	return []string{TransportMock, TransportService, TransportReal}
+}
+
+// Live reports whether a transport is a live link to Muse: the service socket or the
+// direct Link, never the mock and never an empty or unknown value. "Live" is the
+// word the product uses for this (see the resume checks and the live tag), and it is
+// the qualification registration needs - not "real", which names one of the two.
+func Live(transport string) bool {
+	switch strings.ToLower(strings.TrimSpace(transport)) {
+	case TransportService, TransportReal:
+		return true
+	}
+	return false
+}
+
 // RegistrationOf decides the phase from the four facts, and never upgrades a
 // missing one. A mock status is never ready: mock reports paired:false by
 // construction, and a rehearsal that "registered" would be the exact claim .62
 // exists to prevent.
 func RegistrationOf(f RegistrationFacts) Registration {
 	r := Registration{Node: f.NodeID, Muse: f.MuseName}
-	if f.Mock || strings.EqualFold(strings.TrimSpace(f.Transport), "mock") {
+	if f.Mock || strings.EqualFold(strings.TrimSpace(f.Transport), TransportMock) {
 		r.Phase = RegBlocked
 		r.Blocked = "this is a mock link, so registration cannot happen here"
-		r.Missing = []string{"a real transport"}
+		r.Missing = []string{"a live link to Muse"}
 		return r
 	}
-	if !strings.EqualFold(strings.TrimSpace(f.Transport), "real") {
+	if !Live(f.Transport) {
+		// "A live link to Muse", not "a real transport": the service socket is the
+		// flagless default and it IS live, so naming "real" would send a person
+		// looking for a flag that is now the developer fallback.
 		r.Phase = RegBlocked
-		r.Missing = append(r.Missing, "a real transport")
-		r.Blocked = "the transport is not real, so Muse cannot see this machine"
+		r.Missing = append(r.Missing, "a live link to Muse")
+		r.Blocked = "the link is not live, so Muse cannot see this machine"
 		return r
 	}
 	if !f.Paired {

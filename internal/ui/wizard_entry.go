@@ -22,7 +22,7 @@ import (
 // value, never a guess, and an unknown one is said in words.
 type Readiness struct {
 	Core        string // "running (muse-core 0.1.0)"
-	Transport   string // "real" / "mock"
+	Transport   string // "service" (the default) / "real" / "mock"; see wizard.Live
 	StateDir    string // the path, plus "(writable)" when it is
 	Musegadget  string // "installed 0.4.0 at /opt/musegadget"
 	Previous    string // "none", or what an earlier attempt left

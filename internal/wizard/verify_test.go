@@ -23,8 +23,8 @@ func TestRegistrationTable(t *testing.T) {
 		missing string
 	}{
 		{"all four", regReady(), RegReady, true, ""},
-		{"no transport", RegistrationFacts{Paired: true, Registered: true, NodeID: "n"}, RegBlocked, false, "a real transport"},
-		{"mock transport", RegistrationFacts{Transport: "mock", Paired: true, Registered: true, NodeID: "n"}, RegBlocked, false, "a real transport"},
+		{"no transport", RegistrationFacts{Paired: true, Registered: true, NodeID: "n"}, RegBlocked, false, "a live link to Muse"},
+		{"mock transport", RegistrationFacts{Transport: "mock", Paired: true, Registered: true, NodeID: "n"}, RegBlocked, false, "a live link to Muse"},
 		{"not paired", RegistrationFacts{Transport: "real", Registered: true, NodeID: "n"}, RegBlocked, false, "a pairing"},
 		{"not registered", RegistrationFacts{Transport: "real", Paired: true, NodeID: "n"}, RegRegistering, false, "registration"},
 		{"no node id", RegistrationFacts{Transport: "real", Paired: true, Registered: true}, RegBlocked, false, "a node id"},
@@ -196,5 +196,67 @@ func TestALateReplyStillDecides(t *testing.T) {
 	}
 	if got := CheckVerify(late); got != VerifyOk {
 		t.Fatalf("a late reply was judged %v, want verified", got)
+	}
+}
+
+// swarm-jrzb: the refusal may not name a transport the product no longer uses as its
+// default.
+//
+// "the transport is not real" was true of the code and false of the product: service
+// is the flagless default, so a working install was told to look for the developer
+// fallback. The assertion is over the SET rather than one literal, and it holds for
+// values outside the set too, because an unknown or empty transport must also fail
+// without claiming "real" is the answer.
+func TestTheRefusalDoesNotNameTheDeveloperFallback(t *testing.T) {
+	cases := append([]string{""}, Transports()...)
+	for _, transport := range cases {
+		if Live(transport) {
+			continue
+		}
+		facts := RegistrationFacts{Transport: transport, Paired: true, Registered: true, NodeID: "n"}
+		reg := RegistrationOf(facts)
+		if reg.Ready {
+			t.Errorf("transport %q is not live and registration is ready", transport)
+		}
+		lower := strings.ToLower(reg.Blocked)
+		if strings.Contains(lower, "not real") || strings.Contains(lower, "a real transport") {
+			t.Errorf("transport %q: the refusal says %q, which names the developer fallback rather "+
+				"than what is missing (a live link)", transport, reg.Blocked)
+		}
+		if !strings.Contains(strings.Join(reg.Missing, " "), "live") {
+			t.Errorf("transport %q: the missing-list entry %q does not say the link must be live",
+				transport, reg.Missing)
+		}
+	}
+	// And the mock keeps its own reason, which is a different fact from "not live":
+	// a rehearsal is not a broken link, it is a deliberate one.
+	mock := RegistrationOf(RegistrationFacts{Transport: TransportMock, Paired: true, Registered: true, NodeID: "n"})
+	if !strings.Contains(strings.ToLower(mock.Blocked), "mock") {
+		t.Errorf("the mock refusal is %q; it must name the mock link", mock.Blocked)
+	}
+}
+
+// The set itself: a transport added to the product must be classified here, and the
+// set the product launches with is the set this package knows (swarm-jrzb).
+func TestTheTransportSetIsClassified(t *testing.T) {
+	want := map[string]bool{TransportMock: false, TransportService: true, TransportReal: true}
+	got := Transports()
+	if len(got) != len(want) {
+		t.Fatalf("Transports() is %v; the product launches %d transports", got, len(want))
+	}
+	for _, transport := range got {
+		live, known := want[transport]
+		if !known {
+			t.Errorf("Transports() declares %q, which this guard has no expectation for: classify it", transport)
+			continue
+		}
+		if Live(transport) != live {
+			t.Errorf("Live(%q) = %v, want %v", transport, Live(transport), live)
+		}
+	}
+	// The default is live. This is the promise swarm-erj.45 made and swarm-jrzb broke:
+	// the flagless path must be able to reach the linked state.
+	if !Live(TransportService) {
+		t.Fatal("the flagless default transport is not live, so the ordinary path can never register")
 	}
 }

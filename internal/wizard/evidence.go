@@ -22,14 +22,14 @@ type Level int
 const (
 	// LevelUnlinked is L0: no pairing this client can see, or no answer at all.
 	LevelUnlinked Level = iota
-	// LevelTransportNotStarted is L1: a pairing exists, the real transport has
+	// LevelTransportNotStarted is L1: a pairing exists, the live transport has
 	// not started yet. It is the same screen as L2, one step earlier.
 	LevelTransportNotStarted
 	// LevelPairedNotRegistered is L2: the service reports a pairing; the Link
 	// session has not registered.
 	LevelPairedNotRegistered
-	// LevelLinked is L3: real transport, paired, registered, and a node id. The
-	// only level that may be called linked.
+	// LevelLinked is L3: a live transport (service or real, never mock), paired,
+	// registered, and a node id. The only level that may be called linked.
 	LevelLinked
 	// LevelMock is M: the mock transport. Not a rung on the way up - a different
 	// world, with no gadget by design.

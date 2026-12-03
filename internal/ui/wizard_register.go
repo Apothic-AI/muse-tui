@@ -116,10 +116,21 @@ func registerRows(t Tokens, g Glyphs, reg wizard.Registration, mock bool) []stri
 // missing something only a person can supply, so the frame says which and stops.
 func WizardRegisterBlockedScreen(t Tokens, g Glyphs, mo Motion, width int, s RegisterScreen) []string {
 	reg := wizard.RegistrationOf(s.Facts)
+	// The frame's heading is already "Connecting this machine to Muse.", so the body
+	// does not repeat it: the heading and the first body row were the same sentence.
+	// "a live link", not "a real transport": the service socket is the flagless
+	// default and it is live, so naming "real" here told a working install it needed
+	// the developer fallback (swarm-jrzb).
 	body := []string{
-		"Connecting this machine to Muse.",
-		"Registration needs all four: a real transport, a pairing, registration and a node id.",
+		"Registration needs all four: a live link to Muse, a pairing, registration and a node id.",
 		registerSentence(reg),
+	}
+	if reason := strings.TrimSpace(reg.Blocked); reason != "" {
+		// The reason is a FACT, so it goes in the body and keeps its own words (the
+		// service's reply verbatim when there is one). It used to be glued onto the
+		// notice's action sentence, which then read "pairing.; press r" - a reason
+		// belongs next to what it explains, not inside what the person should do.
+		body = append(body, reason)
 	}
 	notice := Notice{
 		Class: NoticeFailure,
@@ -127,11 +138,8 @@ func WizardRegisterBlockedScreen(t Tokens, g Glyphs, mo Motion, width int, s Reg
 		Do:    "press r to check again, or esc to go back",
 		Kept:  "not linked",
 	}
-	if reg.Blocked != "" {
-		notice.Do = reg.Blocked + "; press r to check again"
-	}
 	return wizardScreen(t, g, mo, width, wizard.Register, "Connecting this machine to Muse.", body,
-		wizardNotice(t, g, width, notice), "r checks again "+g.Text(GlyphSep)+" esc goes back", s.Mock)
+		wizardNotice(t, g, frameBodyWidth(width), notice), "r checks again "+g.Text(GlyphSep)+" esc goes back", s.Mock)
 }
 
 // registerSentence names what is missing in one line.

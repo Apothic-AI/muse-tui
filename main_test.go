@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/Apothic-AI/muse-tui/internal/lifecycle"
+	"github.com/Apothic-AI/muse-tui/internal/wizard"
 )
 
 func TestHealthLineResolvesPayloadThenFlatFallback(t *testing.T) {
@@ -157,4 +158,79 @@ func envMap(env []string) map[string]string {
 		out[key] = value
 	}
 	return out
+}
+
+// swarm-jrzb: the wizard's readiness rule must treat every transport this product
+// can launch as the product does.
+//
+// shell fixed the flagless default to the service socket in swarm-q9h5, and the
+// wizard's registration rule kept testing for the string "real" - so on the ordinary
+// path the app answered Muse and its own wizard said Muse could not see the machine.
+// The cause was a rule stated over ONE literal; the fix states it over the SET, and
+// this guard walks the set the flags can actually produce, so a fourth transport (or
+// a mapping change) fails here rather than on a person's first screen.
+func TestEveryLaunchedTransportIsClassifiedByTheWizard(t *testing.T) {
+	launched := map[string]bool{} // transport -> reachable from the flags
+	for _, tc := range []struct {
+		mock, real bool
+	}{
+		{false, false}, // the flagless default
+		{true, false},
+		{false, true},
+	} {
+		launched[transportFor(tc.mock, tc.real)] = true
+	}
+
+	// The set the wizard classifies and the set the flags produce must be the same
+	// set: a transport the app can launch and the wizard has never heard of is how a
+	// live link reads as "not real".
+	declared := map[string]bool{}
+	for _, transport := range wizard.Transports() {
+		declared[transport] = true
+	}
+	for transport := range launched {
+		if !declared[transport] {
+			t.Errorf("the app can launch transport %q and wizard.Transports() does not declare it, "+
+				"so nothing classifies it as live or mock", transport)
+		}
+	}
+	for transport := range declared {
+		if !launched[transport] {
+			t.Errorf("wizard.Transports() declares %q and no flag combination launches it", transport)
+		}
+	}
+
+	// And the classification itself, over the whole set rather than one case: the
+	// service socket and the direct Link are live, the mock is not, and an unknown
+	// value is not live either.
+	for _, transport := range wizard.Transports() {
+		wantLive := transport != wizard.TransportMock
+		if got := wizard.Live(transport); got != wantLive {
+			t.Errorf("wizard.Live(%q) = %v, want %v", transport, got, wantLive)
+		}
+		// The wizard's registration rule must agree with that classification, with all
+		// three other facts true, so the transport is the only variable.
+		facts := wizard.RegistrationFacts{Transport: transport, Paired: true, Registered: true, NodeID: "node-1"}
+		reg := wizard.RegistrationOf(facts)
+		if wantLive {
+			if reg.Phase != wizard.RegReady || !reg.Ready {
+				t.Errorf("transport %q is live and all four facts hold, yet registration is %v (%q): "+
+					"this is the flagless path being told it is not live", transport, reg.Phase, reg.Blocked)
+			}
+			continue
+		}
+		if reg.Ready {
+			t.Errorf("transport %q is not live and registration is ready", transport)
+		}
+		if !strings.Contains(strings.ToLower(reg.Blocked), "mock") {
+			t.Errorf("the mock refusal says %q; it must name the mock link as the reason", reg.Blocked)
+		}
+	}
+
+	// The default is the case that broke: no flags must be a LIVE transport, whatever
+	// the vocabulary is today.
+	if def := transportFor(false, false); !wizard.Live(def) {
+		t.Fatalf("a flagless launch uses transport %q and the wizard does not consider it live, "+
+			"so the ordinary path can never register", def)
+	}
 }
