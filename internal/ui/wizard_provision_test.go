@@ -100,13 +100,15 @@ func provModel(t *testing.T, journal provision.Journal, stopped, failure bool) M
 	t.Helper()
 	m := launchModel(t, "real", false)
 	m.stateDir = "/home/vici/.local/state/muse"
-	m.provJournal = journal
 	m.provStopped = stopped
 	m.provStarted = fixedNow()
 	if failure {
 		m.provFailure = &provision.Failure{Sentence: "the record could not be read"}
 	}
 	m.openWizard(wizard.Provision)
+	// After openWizard: the ladder reads the record from disk on the way in
+	// (swarm-xnpp), and each case here is about what a given journal renders.
+	m.provJournal = journal
 	return m
 }
 

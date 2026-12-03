@@ -132,3 +132,58 @@ func stepOf(m Model) string {
 	}
 	return string(m.wizard.step)
 }
+
+// The guard that cannot pass while the field is empty (swarm-xnpp).
+//
+// bl5y's test constructed the journal it handed to the frame, so it proved the frame
+// reads a journal correctly and not that the app ever fills one. This one writes the
+// record to a TEMP ROOT, builds the model against that root and nothing else, and opens
+// the wizard through its one entry point: if nothing loads the record, the frame has a
+// zero Journal and the assertion fails by construction.
+func TestTheLadderReadsTheRecordFromDisk(t *testing.T) {
+	root := t.TempDir()
+	const why = "waiting for the SDK token"
+	journal := provision.NewJournal()
+	journal.Block(provision.SDKToken, fixedNow(), why)
+	if err := provision.Save(root, journal); err != nil {
+		t.Fatalf("writing the record: %v", err)
+	}
+
+	m := launchModel(t, wizard.TransportService, true)
+	m = sized(t, m, 100, 40)
+	// Only the root: no journal is handed to the model.
+	m.SetStateDir(root)
+	if len(m.provJournal.Records) != 0 {
+		t.Fatalf("the model starts with a record the test did not give it: %+v", m.provJournal)
+	}
+	m.openWizard(wizard.Register)
+
+	body := registerFrameText(m)
+	if strings.Contains(body, "esc stops waiting") {
+		t.Fatalf("the wizard waits on the registration while provision.json at %s says %q is blocked - "+
+			"the record on disk was never loaded into the model:\n%s",
+			provision.Path(root), provision.StepName(provision.SDKToken), body)
+	}
+	if !strings.Contains(body, provision.StepName(provision.SDKToken)) {
+		t.Fatalf("the frame does not name the step the record says is blocked (%q):\n%s",
+			provision.StepName(provision.SDKToken), body)
+	}
+
+	// The other direction: the same model against a root whose record is finished must
+	// wait again, so the guard cannot pass by always claiming a blocked install.
+	other := t.TempDir()
+	done := provision.NewJournal()
+	for _, step := range provision.Steps {
+		done.Finish(step, fixedNow(), "")
+	}
+	if err := provision.Save(other, done); err != nil {
+		t.Fatalf("writing the finished record: %v", err)
+	}
+	m2 := launchModel(t, wizard.TransportService, true)
+	m2 = sized(t, m2, 100, 40)
+	m2.SetStateDir(other)
+	m2.openWizard(wizard.Register)
+	if body := registerFrameText(m2); !isWaitingRegisterFrame(body) {
+		t.Fatalf("a finished record on disk and the frame does not wait on the registration:\n%s", body)
+	}
+}

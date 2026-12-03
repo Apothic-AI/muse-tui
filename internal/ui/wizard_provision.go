@@ -318,6 +318,11 @@ func (m *Model) enterProvision() {
 // rather than a fresh start: treating damage as first run is how a resumed install
 // forgets what it did.
 func (m *Model) loadJournal() {
+	if strings.TrimSpace(m.stateDir) == "" {
+		// No root to read: keep whatever a provision run already reported rather than
+		// overwriting it with an empty record (swarm-xnpp).
+		return
+	}
 	journal, err := provision.Load(m.stateDir)
 	if err != nil {
 		m.provFailure = journalFailure(err, m.stateRootOr())

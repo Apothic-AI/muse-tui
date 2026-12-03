@@ -158,6 +158,13 @@ func (m *Model) openWizard(step wizard.StepID) {
 	// Load the document once, before the first frame: a resumed token step must
 	// show the fingerprint it already recorded, not an empty field.
 	m.wizardDocument()
+	// And the install record, once, from the same entry point (swarm-xnpp): the
+	// readiness and registration steps decide from it, and it used to be filled only
+	// inside the provisioning screen's own path - so every other step read a zero
+	// Journal and drew "waiting" for a run its own record said was blocked.
+	if len(m.provJournal.Records) == 0 {
+		m.loadJournal()
+	}
 	block := &wizardBlock{level: level, step: step, at: len(m.messages)}
 	m.wizard = block
 	frame := m.wizardFrame(step)
