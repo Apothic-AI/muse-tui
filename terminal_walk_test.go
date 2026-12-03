@@ -23,6 +23,7 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"testing"
@@ -325,5 +326,88 @@ func TestTerminalQuitsPastACoreThatTrapsTerm(t *testing.T) {
 	}
 	if survivors := survivorsMentioning(t, stateDir); len(survivors) > 0 {
 		t.Fatalf("the app exited and left %d process(es) holding this run's state root:\n%s", len(survivors), strings.Join(survivors, "\n"))
+	}
+}
+
+// TestTerminalWizardScreenHoldsOneStepHeader closes a question rather than fixing a bug:
+// a live capture showed "step 6 of 6" and "step 5 of 6" at once, and the explanation is
+// that each wizard frame replaces the previous one in the transcript while a pty
+// capture accumulates every frame ever written. So the older step is history in the
+// byte stream, not a second live state.
+//
+// The distinction only exists if something reads the SCREEN, so this asserts on a
+// rendered grid and never on the stream - a count of the stream is exactly the
+// instrument whose reading caused the report.
+//
+// WHAT IT DOES NOT COVER, stated because the question was S5 to S6: a mock run cannot
+// reach S5. wizard.Classify returns LevelMock before it considers any rung (nothing
+// observable in a mock run is a fact about a device), and OpeningStep sends mock to
+// Readiness - so every reachable wizard frame in this harness is S0. The transition the
+// report saw needs LevelPairedNotRegistered, which needs a live transport, which needs
+// a paired gadget: the operator's run, not a lane's. The assertion is the same line
+// there - screen.count("step 6 of 6") == 1 - and this clause proves the mechanism it
+// depends on, on the transition a mock run can perform: open, leave, and open again.
+func TestTerminalWizardScreenHoldsOneStepHeader(t *testing.T) {
+	tm, _ := mockTerminalRun(t)
+	header := regexp.MustCompile("step [0-9]+ of 6")
+
+	// onScreen reports how many step headers the rendered screen carries, and refuses to
+	// answer at all if the model met a sequence it does not implement: a model that
+	// silently drops what it does not know would certify a screen it never drew.
+	onScreen := func(label string) int {
+		t.Helper()
+		sc := tm.screen()
+		if len(sc.unknown) > 0 {
+			t.Fatalf("%s: the screen model met control sequences it does not implement (%v), so it cannot certify what is on screen", label, sc.unknown)
+		}
+		return len(header.FindAllString(sc.text(), -1))
+	}
+
+	tm.send("/link\r")
+	tm.waitForScreen("step 1 of 6", terminalBound)
+	if n := onScreen("opened"); n != 1 {
+		t.Errorf("with the wizard open the screen carries %d step headers, want exactly 1; screen:\n%s", n, tm.screen().text())
+	}
+
+	// Left: no wizard on screen at all.
+	tm.send("\x1b")
+	deadline := time.Now().Add(terminalBound)
+	for time.Now().Before(deadline) && onScreen("escaping") > 0 {
+		time.Sleep(25 * time.Millisecond)
+	}
+	if n := onScreen("escaped"); n != 0 {
+		t.Errorf("after leaving the wizard the screen still carries %d step headers; screen:\n%s", n, tm.screen().text())
+	}
+
+	// Re-opened: the frame is written a SECOND time into the stream, and the screen must
+	// still carry one header - the swap, not an append.
+	tm.send("/link\r")
+	tm.waitForScreen("step 1 of 6", terminalBound)
+	if n := onScreen("reopened"); n != 1 {
+		t.Errorf("after re-opening the wizard the screen carries %d step headers, want exactly 1 - a replaced entry must not leave the old frame behind; screen:\n%s", n, tm.screen().text())
+	}
+
+	// A repaint (resize) writes the frame a third time. Still one.
+	mark := tm.mark()
+	tm.setSize(terminalCols, terminalRows-4)
+	for deadline := time.Now().Add(terminalBound); time.Now().Before(deadline) && len(tm.since(mark)) < 100; {
+		time.Sleep(25 * time.Millisecond)
+	}
+	if n := onScreen("repainted"); n != 1 {
+		t.Errorf("after a repaint the screen carries %d step headers, want exactly 1; screen:\n%s", n, tm.screen().text())
+	}
+
+	// The stream really does hold more than the screen: that is what makes the assertion
+	// above worth anything. If this were equal, the clause would be measuring the stream
+	// and would have closed nothing.
+	raw := len(header.FindAllString(tm.visible(), -1))
+	if raw < 3 {
+		t.Fatalf("the byte stream carries only %d step headers, so this run never wrote the extra frames that make the screen/stream distinction testable", raw)
+	}
+	t.Logf("stream carries %d step headers, screen carries %d", raw, onScreen("final"))
+
+	tm.send("\x03")
+	if code := tm.waitExit(terminalBound); code != 0 {
+		t.Errorf("the program exited %d, want 0; terminal tail:\n%s", code, tm.tail())
 	}
 }

@@ -19,6 +19,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -41,9 +42,10 @@ type terminal struct {
 	mu  sync.Mutex
 	raw []byte
 
-	exited  chan struct{}
-	code    int
-	waitErr error
+	rows, cols int
+	exited     chan struct{}
+	code       int
+	waitErr    error
 }
 
 // openPTY allocates a pty pair with TIOCSPTLCK/TIOCGPTN, the sequence every terminal
@@ -91,6 +93,7 @@ func setWinsize(fd uintptr, cols, rows int) error {
 // setSize resizes the terminal mid-run.
 func (tm *terminal) setSize(cols, rows int) {
 	tm.t.Helper()
+	tm.rows, tm.cols = rows, cols
 	if err := setWinsize(tm.master.Fd(), cols, rows); err != nil {
 		tm.t.Fatalf("resizing the terminal to %dx%d: %v", cols, rows, err)
 	}
@@ -125,7 +128,7 @@ func startTerminal(t *testing.T, argv, env []string, cols, rows int) *terminal {
 	}
 	slave.Close()
 
-	tm := &terminal{t: t, master: master, cmd: cmd, exited: make(chan struct{})}
+	tm := &terminal{t: t, master: master, cmd: cmd, rows: rows, cols: cols, exited: make(chan struct{})}
 	go func() {
 		buf := make([]byte, 32*1024)
 		for {
@@ -164,6 +167,29 @@ func (tm *terminal) bytes() []byte {
 	tm.mu.Lock()
 	defer tm.mu.Unlock()
 	return append([]byte(nil), tm.raw...)
+}
+
+// screen renders the stream so far into the grid a person would see. Every caller
+// gets a fresh model: a stale grid would answer the previous frame, not this one.
+func (tm *terminal) screen() *screenModel {
+	sc := newScreenModel(tm.rows, tm.cols)
+	sc.apply(tm.rawText())
+	return sc
+}
+
+// waitForScreen blocks until the phrase is on the SCREEN, not merely in the byte
+// stream: a capture keeps every repaint, so the stream is a history and the screen
+// is a state.
+func (tm *terminal) waitForScreen(phrase string, bound time.Duration) {
+	tm.t.Helper()
+	deadline := time.Now().Add(bound)
+	for time.Now().Before(deadline) {
+		if tm.screen().count(phrase) > 0 {
+			return
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	tm.t.Fatalf("the screen never showed %q within %s; screen:\n%s", phrase, bound, tm.screen().text())
 }
 
 // rawText is the transcript including escape sequences.
@@ -313,3 +339,219 @@ func widestLine(s string) int {
 	}
 	return widest
 }
+
+// screenModel renders a pty byte stream into the grid a person would see.
+//
+// WHY THIS EXISTS: a pty transcript is an append-only log of every byte ever written,
+// including every repaint. Asking "is this phrase on the screen" of that log answers a
+// different question - it is how a wizard's earlier step reads as a second live state.
+// The model is the difference between the log and the screen.
+//
+// ITS VOCABULARY IS ENUMERATED FROM WHAT THIS RENDERER ACTUALLY EMITS (captured from a
+// real run, then normalised): SGR colours, cursor-home (CSI H), cursor row (CSI n;H),
+// erase display (CSI J and 2J), private modes (CSI ?n h/l), device status report
+// (CSI 6n), and one OSC sequence. There is NO erase-line and NO cursor-up, because this
+// renderer repaints by homing - if that ever changes, this model must fail loudly rather
+// than quietly drop the new sequence, which is why unknownControl records every sequence
+// it does not implement and callers are expected to fail on a non-empty list.
+type screenModel struct {
+	rows, cols int
+	cells      [][]rune
+	r, c       int
+	unknown    []string
+}
+
+func newScreenModel(rows, cols int) *screenModel {
+	cells := make([][]rune, rows)
+	for i := range cells {
+		cells[i] = make([]rune, cols)
+		for j := range cells[i] {
+			cells[i][j] = ' '
+		}
+	}
+	return &screenModel{rows: rows, cols: cols, cells: cells}
+}
+
+// scroll moves the grid up one row, the way a terminal does at the bottom.
+func (s *screenModel) scroll() {
+	copy(s.cells, s.cells[1:])
+	last := make([]rune, s.cols)
+	for i := range last {
+		last[i] = ' '
+	}
+	s.cells[s.rows-1] = last
+}
+
+// newline advances the cursor, scrolling at the bottom.
+func (s *screenModel) newline() {
+	s.r++
+	if s.r >= s.rows {
+		s.scroll()
+		s.r = s.rows - 1
+	}
+}
+
+// put writes one rune at the cursor and advances it, wrapping at the right edge.
+func (s *screenModel) put(ch rune) {
+	if s.c >= s.cols {
+		s.c = 0
+		s.newline()
+	}
+	s.cells[s.r][s.c] = ch
+	s.c++
+}
+
+// eraseDisplay implements CSI J: 0 to the end, 1 from the start, 2 everything.
+func (s *screenModel) eraseDisplay(mode int) {
+	blank := func(r, from, to int) {
+		for c := from; c < to && c < s.cols; c++ {
+			s.cells[r][c] = ' '
+		}
+	}
+	switch mode {
+	case 0:
+		blank(s.r, s.c, s.cols)
+		for r := s.r + 1; r < s.rows; r++ {
+			blank(r, 0, s.cols)
+		}
+	case 1:
+		for r := 0; r < s.r; r++ {
+			blank(r, 0, s.cols)
+		}
+		blank(s.r, 0, s.c+1)
+	case 2:
+		for r := 0; r < s.rows; r++ {
+			blank(r, 0, s.cols)
+		}
+	}
+}
+
+// apply reads the whole stream, in order.
+func (s *screenModel) apply(raw string) {
+	rs := []rune(raw)
+	for i := 0; i < len(rs); i++ {
+		ch := rs[i]
+		switch ch {
+		case 0x1b:
+			i = s.escape(rs, i)
+		case '\r':
+			s.c = 0
+		case '\n':
+			s.newline()
+		case '\b':
+			if s.c > 0 {
+				s.c--
+			}
+		case 0x07:
+			// BEL: nothing to draw.
+		default:
+			s.put(ch)
+		}
+	}
+}
+
+// escape consumes one escape sequence starting at rs[start] and returns the index of
+// its last rune.
+func (s *screenModel) escape(rs []rune, start int) int {
+	if start+1 >= len(rs) {
+		return start
+	}
+	switch rs[start+1] {
+	case '[':
+		j := start + 2
+		for j < len(rs) && !(rs[j] >= 0x40 && rs[j] <= 0x7e) {
+			j++
+		}
+		if j >= len(rs) {
+			return len(rs) - 1
+		}
+		s.csi(string(rs[start+2:j]), rs[j])
+		return j
+	case ']':
+		// OSC: skip to BEL or ST.
+		j := start + 2
+		for j < len(rs) {
+			if rs[j] == 0x07 {
+				return j
+			}
+			if rs[j] == 0x1b && j+1 < len(rs) && rs[j+1] == '\\' {
+				return j + 1
+			}
+			j++
+		}
+		return len(rs) - 1
+	default:
+		s.unknown = append(s.unknown, string(rs[start:min(start+2, len(rs))]))
+		return start + 1
+	}
+}
+
+// csi applies one control sequence.
+func (s *screenModel) csi(params string, final rune) {
+	// Strip a private-mode prefix, remembering it: "?25l" is not the same as "25l".
+	private := strings.HasPrefix(params, "?")
+	body := strings.TrimPrefix(params, "?")
+	nums := []int{}
+	for _, part := range strings.Split(body, ";") {
+		if part == "" {
+			nums = append(nums, 0)
+			continue
+		}
+		n, err := strconv.Atoi(part)
+		if err != nil {
+			s.unknown = append(s.unknown, "\x1b["+params+string(final))
+			return
+		}
+		nums = append(nums, n)
+	}
+	at := func(i, def int) int {
+		if i < len(nums) && nums[i] > 0 {
+			return nums[i]
+		}
+		return def
+	}
+	if private {
+		switch final {
+		case 'h', 'l':
+			return // cursor visibility, bracketed paste: nothing to draw
+		}
+		s.unknown = append(s.unknown, "\x1b["+params+string(final))
+		return
+	}
+	switch final {
+	case 'H', 'f':
+		s.r = at(0, 1) - 1
+		s.c = at(1, 1) - 1
+		if s.r >= s.rows {
+			s.r = s.rows - 1
+		}
+		if s.c >= s.cols {
+			s.c = s.cols - 1
+		}
+	case 'J':
+		s.eraseDisplay(at(0, 0))
+	case 'm':
+		return // colours and attributes do not change the text
+	case 'n':
+		// Device status report: this model has no reply channel. It is recorded as
+		// handled because it draws nothing, and the app demonstrably paints without it.
+		return
+	default:
+		s.unknown = append(s.unknown, "\x1b["+params+string(final))
+	}
+}
+
+// text is the grid as it stands, rows joined.
+func (s *screenModel) text() string {
+	var b strings.Builder
+	for i, row := range s.cells {
+		if i > 0 {
+			b.WriteString("\n")
+		}
+		b.WriteString(strings.TrimRight(string(row), " "))
+	}
+	return b.String()
+}
+
+// count is how many times phrase appears on the SCREEN - not in the byte stream.
+func (s *screenModel) count(phrase string) int { return strings.Count(s.text(), phrase) }
