@@ -177,6 +177,23 @@ func (tm *terminal) screen() *screenModel {
 	return sc
 }
 
+// waitForScreenMatch blocks until the screen matches re, and returns what it matched.
+// A clause that waits for a LITERAL step name is tied to whichever step the route
+// happens to render; waiting for the shape lets the stage change without the clause
+// failing for a legitimate reason - the promise is one header per stage, not step 1.
+func (tm *terminal) waitForScreenMatch(re *regexp.Regexp, bound time.Duration) string {
+	tm.t.Helper()
+	deadline := time.Now().Add(bound)
+	for time.Now().Before(deadline) {
+		if m := re.FindString(tm.screen().text()); m != "" {
+			return m
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	tm.t.Fatalf("the screen never matched %s within %s; screen:\n%s", re, bound, tm.screen().text())
+	return ""
+}
+
 // waitForScreen blocks until the phrase is on the SCREEN, not merely in the byte
 // stream: a capture keeps every repaint, so the stream is a history and the screen
 // is a state.

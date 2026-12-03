@@ -364,7 +364,8 @@ func TestTerminalWizardScreenHoldsOneStepHeader(t *testing.T) {
 	}
 
 	tm.send("/link\r")
-	tm.waitForScreen("step 1 of 6", terminalBound)
+	step := tm.waitForScreenMatch(header, terminalBound)
+	t.Logf("the wizard opened at %q", step)
 	if n := onScreen("opened"); n != 1 {
 		t.Errorf("with the wizard open the screen carries %d step headers, want exactly 1; screen:\n%s", n, tm.screen().text())
 	}
@@ -382,7 +383,8 @@ func TestTerminalWizardScreenHoldsOneStepHeader(t *testing.T) {
 	// Re-opened: the frame is written a SECOND time into the stream, and the screen must
 	// still carry one header - the swap, not an append.
 	tm.send("/link\r")
-	tm.waitForScreen("step 1 of 6", terminalBound)
+	step2 := tm.waitForScreenMatch(header, terminalBound)
+	t.Logf("re-opened at %q", step2)
 	if n := onScreen("reopened"); n != 1 {
 		t.Errorf("after re-opening the wizard the screen carries %d step headers, want exactly 1 - a replaced entry must not leave the old frame behind; screen:\n%s", n, tm.screen().text())
 	}
