@@ -23,6 +23,7 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 
+	"github.com/Apothic-AI/muse-tui/internal/provision"
 	"github.com/Apothic-AI/muse-tui/internal/wizard"
 )
 
@@ -308,6 +309,10 @@ func (m Model) registerFacts() wizard.RegistrationFacts {
 // deadline rather than letting the wait run forever.
 func (m *Model) enterRegister() {
 	m.registerStarted = m.nowFunc()
+	// Read the install record before offering a wait (swarm-bl5y): a registration
+	// cannot finish while an earlier step is waiting on a person, and the record is
+	// what knows that.
+	m.loadJournal()
 	m.motion = m.motion.With(SignalClock, SignalPulse)
 	m.refreshWizard()
 }
@@ -489,10 +494,39 @@ func (m Model) registerFrame() []string {
 	t, g, mo := m.tokens(), m.glyphsFor(), m.motionFor()
 	width := m.contentWidthOr(0)
 	screen := RegisterScreen{Facts: m.registerFacts(), Elapsed: m.motionFor().Elapsed(), Mock: m.pairingMock()}
+	// The record comes first: an earlier step waiting on a person gates everything
+	// after it, so a wait here would be a misdirection (swarm-bl5y).
+	if step, why, waiting := blockedStep(m.provJournal); waiting {
+		return WizardRegisterWaitingOnInstallScreen(t, g, mo, width, step, why, screen.Mock)
+	}
 	if wizard.RegistrationOf(screen.Facts).Phase == wizard.RegBlocked {
 		return WizardRegisterBlockedScreen(t, g, mo, width, screen)
 	}
 	return WizardRegisterScreen(t, g, mo, width, screen)
+}
+
+// WizardRegisterWaitingOnInstallScreen is S5 when the install record says an earlier
+// step is waiting on a person.
+//
+// The reason is the record's own detail, not a sentence typed here (the ca6x rule):
+// the run wrote "waiting for the SDK token" when it blocked, and this screen quotes it.
+// The step's name is provision.StepName's, so the next blocked step is named correctly
+// without a new branch.
+func WizardRegisterWaitingOnInstallScreen(t Tokens, g Glyphs, mo Motion, width int, step provision.Step, why string, mock bool) []string {
+	name := provision.StepName(step)
+	body := []string{"That step: " + name + "."}
+	if reason := strings.TrimSpace(why); reason != "" && !strings.EqualFold(reason, name) {
+		// Only when it says something the step's name does not already say: the token
+		// step's name and the record's detail are the same sentence today.
+		body = append(body, reason+".")
+	}
+	return wizardScreen(t, g, mo, width, wizard.Register, "This machine is not registered yet.", body,
+		wizardNotice(t, g, frameBodyWidth(width), Notice{
+			Class: NoticeAttention,
+			What:  "the install is waiting for you, so registration cannot finish yet",
+			Do:    "press enter to go to that step",
+			Kept:  "nothing has been registered with Muse yet",
+		}), "enter to that step "+g.Text(GlyphSep)+" esc goes back", mock)
 }
 
 // handleRegisterKey is S5's keyboard: r checks again, esc goes back one step.
@@ -504,6 +538,14 @@ func (m *Model) handleRegisterKey(msg tea.KeyMsg) (bool, tea.Cmd) {
 	case msg.Type == tea.KeyRunes && len(msg.Runes) == 1 && msg.Runes[0] == 'r':
 		m.enterRegister()
 		return true, m.registerCmd()
+	case msg.Type == tea.KeyEnter:
+		// The step the copy names: enter goes to the step the record says is waiting,
+		// which is the only way this registration can ever finish (swarm-bl5y).
+		if _, _, waiting := blockedStep(m.provJournal); waiting {
+			m.replaceWizard(wizard.Provision)
+			return true, nil
+		}
+		return true, nil
 	case msg.Type == tea.KeyEsc:
 		if prev, ok := prevStep(wizard.Register); ok {
 			m.replaceWizard(prev.ID)

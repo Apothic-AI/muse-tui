@@ -425,12 +425,31 @@ func (m Model) provisionFrame() []string {
 
 // blocked reports whether any step is waiting on the person.
 func blocked(journal provision.Journal) bool {
+	_, _, waiting := blockedStep(journal)
+	return waiting
+}
+
+// blockedStep names the step the install record says is waiting on a person, with the
+// record's own words for why (swarm-bl5y).
+//
+// `.8jdb` established that a blocked step is BLOCKED, not skipped: its own screen, an
+// attention notice, and a resume. That model existed and had exactly one reader - the
+// provisioning screen - so the readiness step went on waiting for a registration the
+// record already said could not finish. This is the one read both screens use, driven
+// from provision.Steps so a new blocked step needs no new branch anywhere.
+func blockedStep(journal provision.Journal) (provision.Step, string, bool) {
 	for _, step := range provision.Steps {
-		if journal.Status(step) == provision.Blocked {
-			return true
+		if journal.Status(step) != provision.Blocked {
+			continue
 		}
+		for _, rec := range journal.Records {
+			if rec.Step == step {
+				return step, rec.Detail, true
+			}
+		}
+		return step, "", true
 	}
-	return false
+	return provision.Preflight, "", false
 }
 
 // provCancelMessage is the sentence a stop leaves behind: how far the run got, and

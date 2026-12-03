@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Apothic-AI/muse-tui/internal/provision"
 	"github.com/Apothic-AI/muse-tui/internal/wizard"
 )
 
@@ -209,6 +210,9 @@ func TestRegisterVerifyGoldens(t *testing.T) {
 			return WizardRegisterBlockedScreen(t, g, mo, w, RegisterScreen{
 				Facts: wizard.RegistrationFacts{Transport: "real", Detail: "Cannot read the saved pairing."},
 			})
+		}},
+		{"wizard_register_install_waiting", func(t Tokens, g Glyphs, mo Motion, w int) []string {
+			return WizardRegisterWaitingOnInstallScreen(t, g, mo, w, provision.SDKToken, "waiting for the SDK token", false)
 		}},
 		{"wizard_register_timeout", func(t Tokens, g Glyphs, mo Motion, w int) []string {
 			return WizardRegisterScreen(t, g, mo, w, RegisterScreen{
