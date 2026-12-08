@@ -34,12 +34,23 @@ func token() string {
 }
 
 // recordingExec records what the child would have seen.
+//
+// It implements Interactive as well as Exec, because a run that carries the
+// token is now answered on a terminal (swarm-l47d.6): the recorder keeps the
+// Answers the app would have typed, which is where the token is allowed to be.
 type recordingExec struct {
 	mu   sync.Mutex
 	argv [][]string
 	envs []map[string]string
-	code int
-	err  error
+	// answers is one entry per interactive run: the prompts the app would have
+	// answered, with the replies it would have typed.
+	answers [][]Answer
+	// silentPrompts makes an interactive run report that the child printed no
+	// prompt at all. That is the arm for "the installer finished without asking
+	// for the token", which must be a failure, never a silent success.
+	silentPrompts bool
+	code          int
+	err           error
 }
 
 func (r *recordingExec) Run(ctx context.Context, argv []string, env map[string]string) (int, error) {
@@ -54,6 +65,31 @@ func (r *recordingExec) Run(ctx context.Context, argv []string, env map[string]s
 	return r.code, r.err
 }
 
+func (r *recordingExec) RunInteractive(_ context.Context, argv []string, answers []Answer) (InteractiveResult, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.argv = append(r.argv, append([]string(nil), argv...))
+	r.envs = append(r.envs, map[string]string{})
+	r.answers = append(r.answers, append([]Answer(nil), answers...))
+	result := InteractiveResult{Code: r.code}
+	if !r.silentPrompts {
+		for _, answer := range answers {
+			result.Answered = append(result.Answered, answer.Prompt)
+		}
+	}
+	return result, r.err
+}
+
+// lastAnswers is the Answers of the last interactive run, if any.
+func (r *recordingExec) lastAnswers() []Answer {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if len(r.answers) == 0 {
+		return nil
+	}
+	return r.answers[len(r.answers)-1]
+}
+
 func (r *recordingExec) last() ([]string, map[string]string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -61,6 +97,17 @@ func (r *recordingExec) last() ([]string, map[string]string) {
 		return nil, nil
 	}
 	return r.argv[len(r.argv)-1], r.envs[len(r.envs)-1]
+}
+
+// answersIncludeToken reports whether the token was prepared as the reply to the
+// installer's own prompt, which is the only place it is allowed to be.
+func answersIncludeToken(answers []Answer, want string) bool {
+	for _, answer := range answers {
+		if answer.Prompt == tokenPrompt && answer.Reply.Raw() == want {
+			return true
+		}
+	}
+	return false
 }
 
 // pinned writes an installer with a known digest and returns it pinned.
@@ -338,7 +385,7 @@ func TestExit78BecomesTheCertificateSentenceWithNoBareNumber(t *testing.T) {
 	}
 }
 
-func TestTheInstallerGetsTheTokenInEnvAndNotInArgv(t *testing.T) {
+func TestTheInstallerGetsTheTokenOnItsTerminalAndNotInArgv(t *testing.T) {
 	installer := pinned(t, "#!/bin/sh\nexit 0\n")
 	recorder := &recordingExec{}
 	installer.Exec = recorder
@@ -355,13 +402,51 @@ func TestTheInstallerGetsTheTokenInEnvAndNotInArgv(t *testing.T) {
 			t.Fatalf("the token is in argv: %v", argv)
 		}
 	}
-	if got := env["MUSEGADGET_SDK_TOKEN"]; got != token() {
-		t.Fatalf("the child's environment carries %q, want the token", got)
+	for key, value := range env {
+		if strings.Contains(value, token()) {
+			t.Fatalf("the token is in the child's environment under %s", key)
+		}
 	}
 	// The escalation prefix is preserved and comes first, so the script is
 	// actually run privileged rather than accidentally not.
 	if len(argv) < 2 || argv[0] != "pkexec" || argv[1] != installer.Path {
 		t.Fatalf("argv = %v, want [pkexec %s]", argv, installer.Path)
+	}
+
+	// The token is the reply to the installer's own prompt, and only there.
+	answers := recorder.lastAnswers()
+	delivered := false
+	for _, answer := range answers {
+		switch {
+		case answer.Prompt == tokenPrompt:
+			if answer.Reply.Raw() != token() {
+				t.Fatal("the token prompt's reply is not the token")
+			}
+			delivered = true
+		case answer.Reply.Raw() == token():
+			t.Fatalf("the token is a reply to the wrong prompt: %q", answer.Prompt)
+		}
+	}
+	if !delivered {
+		t.Fatalf("no reply was prepared for the token prompt: %+v", answers)
+	}
+}
+
+// A run that finishes without ever printing the token prompt cannot have saved
+// a token, so it is a failure even when the installer exits 0.
+func TestAnInstallerThatNeverAsksForTheTokenIsNotASuccess(t *testing.T) {
+	installer := pinned(t, "#!/bin/sh\nexit 0\n")
+	recorder := &recordingExec{silentPrompts: true}
+	installer.Exec = recorder
+
+	err := installer.RunInstaller(context.Background(), Privilege{
+		Prefix: PkexecPrefix(), Token: NewSecret(token()),
+	})
+	if err == nil {
+		t.Fatal("an installer that never asked for the token was reported as a success")
+	}
+	if !strings.Contains(err.Error(), "without asking for the SDK token") {
+		t.Fatalf("the failure does not say what happened: %v", err)
 	}
 }
 

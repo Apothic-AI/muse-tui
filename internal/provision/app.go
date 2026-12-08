@@ -438,7 +438,7 @@ func (e Environment) steps(resolve func() error, note *string) map[Step]StepFunc
 // Mock performs nothing real and records that as a skip, because a mock run that
 // installed a system service would be the most expensive kind of lie. A live run
 // verifies the installer's pinned digest BEFORE the privileged child exists, and
-// passes the token through the child's environment only.
+// hands the token to the child's own terminal prompt only.
 func (e Environment) installService(ctx context.Context, report Report) error {
 	if e.Mock {
 		// Mock needs P2 alone (provisioning.md 4.1), and it must not touch the

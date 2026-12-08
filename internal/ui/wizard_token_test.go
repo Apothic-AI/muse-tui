@@ -3,8 +3,10 @@ package ui
 // S3's guarantees (docs/design/wizard.md S3, provisioning.md section 7;
 // swarm-erj.59). The token is the only secret the app handles, so each of these
 // tests asserts an absence: from the screen, from the model, from the state
-// directory, from argv - and one presence, in the privileged child's
-// environment, which is the single place it is allowed to be.
+// directory, from argv, and from the child's environment - and one presence, in
+// the reply typed at the installer's own terminal prompt, which is the single
+// place it is allowed to be (install.sh reads --sdk-token or /dev/tty, and
+// nothing else; swarm-l47d.6).
 
 import (
 	"context"
@@ -62,9 +64,10 @@ func tokenMaterial(text, token string) bool {
 
 // recordingExec is provision's Exec, recording exactly what the child would see.
 type recordingExec struct {
-	argv []string
-	env  map[string]string
-	code int
+	argv    []string
+	env     map[string]string
+	answers []provision.Answer
+	code    int
 }
 
 func (r *recordingExec) Run(_ context.Context, argv []string, env map[string]string) (int, error) {
@@ -73,9 +76,24 @@ func (r *recordingExec) Run(_ context.Context, argv []string, env map[string]str
 	return r.code, nil
 }
 
-// The handoff puts the token in the privileged child's environment and nowhere
-// else: not argv, not the screen, not the model, not wizard.json, not os.Args.
-func TestTokenReachesOnlyTheChildEnvironment(t *testing.T) {
+// RunInteractive is where the token is allowed to be: the reply the app types at
+// install.sh's own prompt. install.sh reads the token from --sdk-token (argv) or
+// /dev/tty and nothing else, so the environment carries no copy (swarm-l47d.6).
+func (r *recordingExec) RunInteractive(_ context.Context, argv []string, answers []provision.Answer) (provision.InteractiveResult, error) {
+	r.argv = append([]string{}, argv...)
+	r.env = map[string]string{}
+	r.answers = append([]provision.Answer{}, answers...)
+	result := provision.InteractiveResult{Code: r.code}
+	for _, answer := range answers {
+		result.Answered = append(result.Answered, answer.Prompt)
+	}
+	return result, nil
+}
+
+// The handoff types the token at the privileged child's own terminal prompt and
+// puts it nowhere else: not argv, not the environment, not the screen, not the
+// model, not wizard.json, not os.Args.
+func TestTokenReachesOnlyTheChildTerminal(t *testing.T) {
 	token := fakeToken()
 	m := tokenModel(t, "real")
 	delivered := 0
@@ -115,8 +133,19 @@ func TestTokenReachesOnlyTheChildEnvironment(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the privileged step refused: %v", err)
 	}
-	if got := exec.env["MUSEGADGET_SDK_TOKEN"]; got != token {
-		t.Fatalf("the child environment carried %q, want the token", got)
+	typedAtPrompt := false
+	for _, answer := range exec.answers {
+		if answer.Reply.Raw() == token {
+			typedAtPrompt = true
+		}
+	}
+	if !typedAtPrompt {
+		t.Fatalf("the token was not typed at the installer's prompt: %+v", exec.answers)
+	}
+	for key, value := range exec.env {
+		if strings.Contains(value, token) {
+			t.Fatalf("the token is in the child's environment under %s", key)
+		}
 	}
 	for _, arg := range exec.argv {
 		if strings.Contains(arg, token) || tokenMaterial(arg, token) {

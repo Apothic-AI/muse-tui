@@ -10,7 +10,8 @@ package provision
 //   - the installer is verified against its pinned digest BEFORE it is executed,
 //     because a privilege dialog in front of an unverified script is an
 //     unverified script with better manners;
-//   - the token rides in the child's environment and never in argv;
+//   - the token is typed into the child's own terminal and never appears in
+//     argv or the environment;
 //   - every way the dialog can end - declined, no polkit agent at all - is a
 //     sentence with a next action, never a failed spawn loop;
 //   - the installer's own exit status is mapped to a class, so 78 arrives as a
@@ -27,6 +28,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"os/user"
 	"path/filepath"
 	"strings"
 )
@@ -55,7 +57,12 @@ type Exec interface {
 }
 
 // OSExec is the real Exec.
-type OSExec struct{}
+type OSExec struct {
+	// onOutput, when set, receives every chunk the installer's terminal
+	// produced. Tests use it to look at the child while it is still waiting at
+	// a prompt; the app never sets it, and nothing here stores what it sees.
+	onOutput func(string)
+}
 
 // Run implements Exec with os/exec.
 func (OSExec) Run(ctx context.Context, argv []string, env map[string]string) (int, error) {
@@ -63,8 +70,10 @@ func (OSExec) Run(ctx context.Context, argv []string, env map[string]string) (in
 		return 0, errors.New("provision: nothing to run")
 	}
 	command := exec.CommandContext(ctx, argv[0], argv[1:]...)
-	// The child gets this process's environment plus the additions. The token
-	// is an addition, so it is never in argv and never in a file.
+	// The child gets this process's environment plus the additions. No caller
+	// passes a secret through here: the SDK token reaches install.sh only on the
+	// terminal pty_linux.go gives it, because install.sh never reads the
+	// environment (swarm-l47d.6).
 	command.Env = append(os.Environ(), sortedEnv(env)...)
 	var stderr strings.Builder
 	command.Stderr = &stderr
@@ -145,12 +154,71 @@ type Privilege struct {
 	// Prefix is the escalation command, e.g. ["pkexec"]. Empty means the
 	// installer runs unprivileged, which is only correct in a test fixture.
 	Prefix []string
-	// Token is handed to the child's environment, never to argv.
+	// Token is typed into the child's own terminal prompt, never onto its
+	// command line and never into its environment. install.sh reads the token
+	// from --sdk-token (argv, world-readable) or from /dev/tty, and nothing
+	// else, so the terminal is the only channel that is both working and
+	// private.
 	Token Secret
 }
 
-// RunInstaller verifies the installer and runs it privileged, with the token in
-// the environment and nothing secret in argv.
+// Answer is one reply to one prompt a child prints on its own terminal.
+type Answer struct {
+	// Prompt is a substring of the child's output that identifies the prompt.
+	Prompt string
+	// Reply is what is typed at it, followed by a newline. It is a Secret so a
+	// formatting verb cannot print it.
+	Reply Secret
+}
+
+// InteractiveResult is what a run that talked to a terminal learned.
+type InteractiveResult struct {
+	// Code is the child's exit status, 0 on success.
+	Code int
+	// Answered names the prompts the child actually printed, in the order it
+	// printed them. It is evidence, not decoration: a run that was never asked
+	// for the token cannot have saved one.
+	Answered []string
+}
+
+// Interactive is an Exec that can run a child on its own controlling terminal,
+// so an installer that reads /dev/tty can be answered without a person sitting
+// in front of it.
+type Interactive interface {
+	RunInteractive(ctx context.Context, argv []string, answers []Answer) (InteractiveResult, error)
+}
+
+// The two prompts the pinned installer prints on its own terminal.
+const (
+	// tokenPrompt is install.sh's prompt_sdk_token(): the only working channel
+	// for the token that is not world-readable argv.
+	tokenPrompt = "Muse SDK token"
+	// confirmPrompt is install.sh's ask "Continue?" in choose_account(). The
+	// answer is yes: the account was already chosen by --run-as, and a no here
+	// would be a cancel we did not ask for.
+	confirmPrompt = "Continue?"
+)
+
+// RunInstaller verifies the installer and runs it privileged, with the account
+// its commands run as named on the command line and nothing secret in argv.
+//
+// The account is the fix for swarm-l47d.5. install.sh's choose_account() takes
+// RUN_AS from SUDO_USER when euid is 0, and pkexec sets PKEXEC_UID instead, so
+// an argv without --run-as dies before the installer does anything. Operator()
+// resolves the same account the installer would have taken from SUDO_USER.
+//
+// --yes is deliberately NOT passed, although the installer supports it. Its
+// prompt_sdk_token() returns early when ASSUME_YES is set, and the token prompt
+// is the only channel through which the token reaches
+// /var/lib/musegadget/sdk_token (install.sh has no MUSEGADGET_SDK_TOKEN of its
+// own, and pkexec strips the environment). Passing --yes would make P3 look
+// finished while silently skipping the token; swarm-l47d.6 owns that channel.
+//
+// With a token the child runs on a pty (pty_linux.go) and the token is typed at
+// install.sh's own prompt. A run that finishes without ever printing that prompt
+// is reported as a failure even when its exit status is 0: the installer has no
+// other way to receive the token, so "success" there would be a service that
+// stops pairing later, in a place nobody is watching.
 //
 // The returned error is already classified: ErrChecksum for an unverified
 // script, ErrPrivilege for a declined dialog, ErrTrustStore for exit 78,
@@ -159,18 +227,43 @@ func (i SDKInstaller) RunInstaller(ctx context.Context, privilege Privilege) err
 	if err := i.Verify(); err != nil {
 		return err
 	}
-	argv := append([]string{}, privilege.Prefix...)
-	argv = append(argv, i.Path)
+	argv := installerArgv(privilege.Prefix, i.Path, Operator())
 
-	env := map[string]string{}
-	if !privilege.Token.IsZero() {
-		env["MUSEGADGET_SDK_TOKEN"] = privilege.Token.Raw()
+	// No token: nothing needs a terminal, so the child gets the plain pipe run
+	// it always had. With a token, the terminal is not an optimisation - it is
+	// the delivery mechanism, because install.sh never reads the environment.
+	if privilege.Token.IsZero() {
+		code, err := i.exec().Run(ctx, argv, nil)
+		return installerExit(code, err)
 	}
-
-	code, err := i.exec().Run(ctx, argv, env)
+	interactive, ok := i.exec().(Interactive)
+	if !ok {
+		return fmt.Errorf("provision: this build cannot give the installer a terminal, so the SDK token has nowhere to go")
+	}
+	result, err := interactive.RunInteractive(ctx, argv, []Answer{
+		{Prompt: tokenPrompt, Reply: privilege.Token},
+		{Prompt: confirmPrompt, Reply: NewSecret("y")},
+	})
 	if err != nil {
 		// The process never started. That is not a declined dialog and must not
 		// be dressed as one: it is a missing or broken escalation tool.
+		return fmt.Errorf("%w: the installer could not be started", ErrService)
+	}
+	if err := installerExit(result.Code, nil); err != nil {
+		return err
+	}
+	for _, prompt := range result.Answered {
+		if prompt == tokenPrompt {
+			return nil
+		}
+	}
+	return fmt.Errorf("provision: the installer finished without asking for the SDK token, so it cannot have saved one")
+}
+
+// installerExit maps the installer's exit status to the catalogue's classes, so
+// a refusal arrives as a sentence and not as a number.
+func installerExit(code int, startErr error) error {
+	if startErr != nil {
 		return fmt.Errorf("%w: the installer could not be started", ErrService)
 	}
 	switch code {
@@ -191,9 +284,10 @@ func (i SDKInstaller) RunInstaller(ctx context.Context, privilege Privilege) err
 //
 // This is the fallback's whole purpose - a machine with no agent must still be
 // provisionable - and the token deliberately does not appear: the copyable line
-// tells the person to let the installer prompt for the token itself, or to put
-// it in the environment by hand. A fallback that carried the credential would be
-// a credential in a shell history.
+// tells the person to let the installer prompt for the token itself. A fallback
+// that carried the credential would be a credential in a shell history - and so
+// would an environment variable on that line, which is why the fallback does not
+// suggest one either (install.sh does not read it; swarm-l47d.6).
 func CommandLine(installerPath string) string {
 	return fmt.Sprintf(
 		"sudo %s\n\nIf it asks for the SDK token, paste it at its own prompt. "+
@@ -201,9 +295,51 @@ func CommandLine(installerPath string) string {
 			"every user on this machine through /proc.", installerPath)
 }
 
-// PkexecPrefix is the escalation command this app uses when polkit is present.
+// installerArgv is the command line for the installer: the escalation, the
+// pinned script, and the account Muse's commands run as.
 //
-// --disable-internal-agent is not passed: pkexec's internal text agent is what
+// A name is added only when one resolves. Upstream refuses root as the account,
+// so an app that runs as root with no SUDO_USER or PKEXEC_UID still gets the
+// installer's own "choose the account" sentence rather than a flag naming an
+// account the person did not choose. That shape is the app being started the
+// wrong way, not the bug this bead is about: a normal desktop launch resolves
+// the account the process already runs as.
+func installerArgv(prefix []string, path, account string) []string {
+	argv := append([]string{}, prefix...)
+	argv = append(argv, path)
+	if account != "" && account != "root" {
+		argv = append(argv, "--run-as", account)
+	}
+	return argv
+}
+
+// Operator is the account the Muse's commands run with, resolved the way
+// install.sh's choose_account() would resolve it if its inputs were intact.
+//
+// pkexec does not set SUDO_USER - it sets PKEXEC_UID - so an installer started
+// through it has no account of its own to take, and this app is the only party
+// that knows one. The order is deliberate: an explicit sudo launch names the
+// account in SUDO_USER; a pkexec launch names its uid in PKEXEC_UID; an ordinary
+// desktop launch is already running as the right account. An empty answer means
+// the account could not be read, and installerArgv then adds no flag rather
+// than invent one.
+func Operator() string {
+	if name := strings.TrimSpace(os.Getenv("SUDO_USER")); name != "" {
+		return name
+	}
+	if uid := strings.TrimSpace(os.Getenv("PKEXEC_UID")); uid != "" {
+		if account, err := user.LookupId(uid); err == nil && account.Username != "" {
+			return account.Username
+		}
+	}
+	if account, err := user.Current(); err == nil {
+		return account.Username
+	}
+	return ""
+}
+
+// PkexecPrefix is the escalation command this app uses when polkit is present.
+// // --disable-internal-agent is not passed: pkexec's internal text agent is what
 // lets a terminal-only machine still work, and forcing it off would turn
 // "no GUI agent" into "cannot provision".
 func PkexecPrefix() []string { return []string{"pkexec"} }

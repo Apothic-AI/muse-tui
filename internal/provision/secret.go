@@ -5,9 +5,9 @@ package provision
 // The token is a credential. Three things are true of it and none is a style
 // choice:
 //
-//   - it reaches a child process only through that child's environment, never
-//     through argv, because /proc/<pid>/cmdline is world-readable and
-//     /proc/<pid>/environ is not;
+//   - it reaches the installer through that installer's own terminal prompt,
+//     never through argv (world-readable /proc/<pid>/cmdline) and never through
+//     the environment (pkexec strips it, and install.sh never reads it);
 //   - this app never writes it anywhere: not to provision.json, not to the
 //     diagnostics log, not to a transcript;
 //   - the only form this app may display or log is the length plus a sha256
@@ -17,8 +17,8 @@ package provision
 // The type below exists to make the second and third rule hard to break by
 // accident: a Secret formats as its display form in every verb, including
 // %v/%s/%q/%x and GoString, so the only way to leak it is to deliberately call
-// Raw(), which is used in exactly one place - the environment handed to the
-// privileged child.
+// Raw(), which is used in exactly one place - the reply typed into the
+// privileged child's terminal (pty_linux.go).
 
 import (
 	"crypto/sha256"
@@ -44,8 +44,8 @@ type Secret struct {
 // rejected with a sentence, and that is ValidToken's job at the paste site.
 func NewSecret(value string) Secret { return Secret{value: value} }
 
-// Raw is the credential itself. It exists for one caller: the environment of
-// the privileged child. Nothing logs its return value.
+// Raw is the credential itself. It exists for one caller: the reply typed at
+// the installer's own /dev/tty prompt. Nothing logs its return value.
 func (s Secret) Raw() string { return s.value }
 
 // IsZero reports whether no token was set.

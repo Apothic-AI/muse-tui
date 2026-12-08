@@ -1466,8 +1466,13 @@ func TestP3RunsThePinnedInstallerWithTheTokenOutOfArgv(t *testing.T) {
 			t.Fatalf("the token is in argv: %v", argv)
 		}
 	}
-	if childEnv["MUSEGADGET_SDK_TOKEN"] != token() {
-		t.Fatalf("the child's environment carries %q, want the token", childEnv["MUSEGADGET_SDK_TOKEN"])
+	for key, value := range childEnv {
+		if strings.Contains(value, token()) {
+			t.Fatalf("the token is in the child's environment under %s", key)
+		}
+	}
+	if !answersIncludeToken(recorder.lastAnswers(), token()) {
+		t.Fatalf("the token was not the answer to the installer's prompt: %+v", recorder.lastAnswers())
 	}
 	journal, err := Load(env.StateRoot)
 	if err != nil {
@@ -1670,8 +1675,13 @@ func TestAResumeAfterS3HandsTheTokenRunsP3AndTheJournalProvesIt(t *testing.T) {
 			t.Fatalf("the token is in argv: %v", argv)
 		}
 	}
-	if childEnv["MUSEGADGET_SDK_TOKEN"] != token() {
-		t.Fatal("the token did not reach the child's environment")
+	for key, value := range childEnv {
+		if strings.Contains(value, token()) {
+			t.Fatalf("the token is in the child's environment under %s", key)
+		}
+	}
+	if !answersIncludeToken(recorder.lastAnswers(), token()) {
+		t.Fatal("the token did not reach the installer's terminal prompt")
 	}
 
 	after, err := Load(env.StateRoot)
