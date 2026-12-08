@@ -22,8 +22,11 @@ package provision
 //     is the account check that runs BEFORE it.
 //
 // The fixture records what it did in FAKE_REPORT rather than on stderr, because
-// OSExec discards the child's output (the separate P2 finding in the audit);
-// the report is this test's instrument, not a change to what the child prints.
+// the report is this test's instrument, not a change to what the child prints:
+// a report file survives the run and is readable after it, while stderr is a
+// stream. (This used to add "because OSExec discards the child's output"; that
+// reason expired when swarm-l47d.7 kept the installer's last line for the failure
+// sentence, so the fixture keeps its report for the reason that still holds.)
 
 import (
 	"context"

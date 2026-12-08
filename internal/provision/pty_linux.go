@@ -123,6 +123,11 @@ func (e OSExec) RunInteractive(ctx context.Context, argv []string, answers []Ans
 	result := InteractiveResult{}
 	answered := make([]bool, len(answers))
 	readerDone := make(chan struct{})
+	// capture is what the child said, kept for a failure sentence
+	// (swarm-l47d.7). The rolling string below exists to match prompts and is
+	// reset after every answer, so it cannot double as this: a refusal printed
+	// after the token prompt would be thrown away with the matched tail.
+	capture := newInstallerTail()
 
 	go func() {
 		defer close(readerDone)
@@ -135,6 +140,9 @@ func (e OSExec) RunInteractive(ctx context.Context, argv []string, answers []Ans
 				// Tests observe the terminal here; nothing in the app sets it.
 				if e.onOutput != nil {
 					e.onOutput(text)
+				}
+				if _, captureErr := capture.Write(chunk[:n]); captureErr != nil {
+					return
 				}
 				tail += text
 				if len(tail) > 4096 {
@@ -167,9 +175,12 @@ func (e OSExec) RunInteractive(ctx context.Context, argv []string, answers []Ans
 
 	waitErr := command.Wait()
 	// If a grandchild still holds the pty, the reader is blocked on Read; the
-	// close unblocks it. Nothing is lost that is surfaced anywhere.
+	// close unblocks it.
 	master.Close()
 	<-readerDone
+	// Read after the reader goroutine has finished, so the capture is complete
+	// and no lock is needed for it.
+	result.Output = capture.Last()
 
 	if waitErr != nil {
 		var exitErr *exec.ExitError

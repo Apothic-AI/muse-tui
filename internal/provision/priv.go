@@ -57,6 +57,28 @@ type Exec interface {
 	Run(ctx context.Context, argv []string, env map[string]string) (int, error)
 }
 
+// RunResult is what a run left behind: its exit status, and the installer's own
+// last words when the Exec could report them.
+type RunResult struct {
+	// Code is the child's exit status, 0 on success.
+	Code int
+	// Output is the last line the child printed, with terminal escapes removed
+	// and clipped, or empty when it printed nothing readable. It is a fact the
+	// failure sentence quotes - never a number on its own (swarm-l47d.7).
+	Output string
+}
+
+// CapturingExec is an Exec that can also report the last of what the child said.
+//
+// It is a second interface rather than a wider Exec because the output is a
+// diagnostic, not a contract: every recording Exec in the tests returns an exit
+// code and has no output to report, and the sentence then falls back to the exit
+// status alone - the pre-fix behaviour, and the negative control that shows the
+// quote is an addition rather than a replacement.
+type CapturingExec interface {
+	RunCapturing(ctx context.Context, argv []string, env map[string]string) (RunResult, error)
+}
+
 // OSExec is the real Exec.
 type OSExec struct {
 	// onOutput, when set, receives every chunk the installer's terminal
@@ -66,9 +88,21 @@ type OSExec struct {
 }
 
 // Run implements Exec with os/exec.
-func (OSExec) Run(ctx context.Context, argv []string, env map[string]string) (int, error) {
+func (e OSExec) Run(ctx context.Context, argv []string, env map[string]string) (int, error) {
+	result, err := e.RunCapturing(ctx, argv, env)
+	return result.Code, err
+}
+
+// RunCapturing implements CapturingExec: the same run, and the bounded tail of
+// what the child printed.
+//
+// Until swarm-l47d.7 both streams went into a strings.Builder nothing ever read,
+// so every refusal sentence upstream prints was merged into a buffer and
+// discarded. The capture below is that builder's replacement, and it is capped
+// (installer_output.go) because the child is a script this app did not write.
+func (e OSExec) RunCapturing(ctx context.Context, argv []string, env map[string]string) (RunResult, error) {
 	if len(argv) == 0 {
-		return 0, errors.New("provision: nothing to run")
+		return RunResult{}, errors.New("provision: nothing to run")
 	}
 	command := exec.CommandContext(ctx, argv[0], argv[1:]...)
 	// The child gets this process's environment plus the additions. No caller
@@ -76,18 +110,23 @@ func (OSExec) Run(ctx context.Context, argv []string, env map[string]string) (in
 	// terminal pty_linux.go gives it, because install.sh never reads the
 	// environment (swarm-l47d.6).
 	command.Env = append(os.Environ(), sortedEnv(env)...)
-	var stderr strings.Builder
-	command.Stderr = &stderr
-	command.Stdout = &stderr
+	tail := newInstallerTail()
+	// stdout and stderr are one stream, deliberately: the installer's refusal can
+	// arrive on either, and os/exec serialises writes when both fields are the
+	// same comparable Writer, so no lock is needed here.
+	command.Stdout = tail
+	command.Stderr = tail
 	err := command.Run()
+	result := RunResult{Output: tail.Last()}
 	if err == nil {
-		return 0, nil
+		return result, nil
 	}
 	var exitErr *exec.ExitError
 	if errors.As(err, &exitErr) {
-		return exitErr.ExitCode(), nil
+		result.Code = exitErr.ExitCode()
+		return result, nil
 	}
-	return 0, err
+	return RunResult{}, err
 }
 
 // sortedEnv renders environment additions deterministically.
@@ -180,6 +219,10 @@ type InteractiveResult struct {
 	// printed them. It is evidence, not decoration: a run that was never asked
 	// for the token cannot have saved one.
 	Answered []string
+	// Output is the last line the child printed on its terminal, sanitised and
+	// clipped the same way OSExec.RunCapturing reports it, so the failure
+	// sentence quotes the installer on both paths (swarm-l47d.7).
+	Output string
 }
 
 // Interactive is an Exec that can run a child on its own controlling terminal,
@@ -240,8 +283,8 @@ func (i SDKInstaller) RunInstaller(ctx context.Context, privilege Privilege) err
 	// it always had. With a token, the terminal is not an optimisation - it is
 	// the delivery mechanism, because install.sh never reads the environment.
 	if privilege.Token.IsZero() {
-		code, err := i.exec().Run(ctx, argv, nil)
-		return installerExit(code, err)
+		result, err := runCapturing(ctx, i.exec(), argv, nil)
+		return installerExit(result, err)
 	}
 	interactive, ok := i.exec().(Interactive)
 	if !ok {
@@ -256,7 +299,7 @@ func (i SDKInstaller) RunInstaller(ctx context.Context, privilege Privilege) err
 		// be dressed as one: it is a missing or broken escalation tool.
 		return fmt.Errorf("%w: the installer could not be started", ErrService)
 	}
-	if err := installerExit(result.Code, nil); err != nil {
+	if err := installerExit(RunResult{Code: result.Code, Output: result.Output}, nil); err != nil {
 		return err
 	}
 	for _, prompt := range result.Answered {
@@ -269,11 +312,11 @@ func (i SDKInstaller) RunInstaller(ctx context.Context, privilege Privilege) err
 
 // installerExit maps the installer's exit status to the catalogue's classes, so
 // a refusal arrives as a sentence and not as a number.
-func installerExit(code int, startErr error) error {
+func installerExit(result RunResult, startErr error) error {
 	if startErr != nil {
 		return fmt.Errorf("%w: the installer could not be started", ErrService)
 	}
-	switch code {
+	switch result.Code {
 	case 0:
 		return nil
 	case ExitNotAuthorized, ExitNoAgent:
@@ -283,7 +326,39 @@ func installerExit(code int, startErr error) error {
 	case ExitTrustStore:
 		return fmt.Errorf("%w: the installer refused on CA certificates", ErrTrustStore)
 	}
-	return fmt.Errorf("%w: the installer exited %d", ErrService, code)
+	return fmt.Errorf("%w: %s", ErrService, installerDetail(result))
+}
+
+// runCapturing is Exec.Run, plus the child's last words when the Exec can report
+// them. Both the plain and the terminal path go through here so there is one call
+// site to keep honest; a fake that cannot capture still runs, and its failure
+// sentence is the exit status alone.
+func runCapturing(ctx context.Context, execer Exec, argv []string, env map[string]string) (RunResult, error) {
+	if capturing, ok := execer.(CapturingExec); ok {
+		return capturing.RunCapturing(ctx, argv, env)
+	}
+	code, err := execer.Run(ctx, argv, env)
+	return RunResult{Code: code}, err
+}
+
+// installerDetail is the fact the ServiceWontStart sentence quotes: the exit
+// status, and the installer's own last line when it printed one.
+//
+// The exit status stays in the sentence - it is what a person reports to a
+// maintainer - but it is no longer the ONLY thing said, which was the defect:
+// upstream's refusals are written for a person and were being dropped one line
+// before the screen (swarm-l47d.7: "the installer exited N").
+func installerDetail(result RunResult) string {
+	if line := strings.TrimSpace(result.Output); line != "" {
+		detail := fmt.Sprintf("the installer exited %d and said: %s", result.Code, line)
+		// The quote is the installer's, so it may end in a path or a word rather
+		// than a full stop; the sentence still has to end as one.
+		if !strings.HasSuffix(detail, ".") && !strings.HasSuffix(detail, "!") && !strings.HasSuffix(detail, "?") {
+			detail += "."
+		}
+		return detail
+	}
+	return fmt.Sprintf("the installer exited %d.", result.Code)
 }
 
 // CommandLine is the text a person can copy when there is no polkit agent: the
