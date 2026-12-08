@@ -33,6 +33,14 @@ func token() string {
 	return TokenPrefix + strings.Repeat("a1b2c3d4", 5) + "abc"
 }
 
+// testEscalation is the stand-in escalation every test path in this package
+// uses. The real prefix is not merely unused here: PkexecPrefix refuses to hand
+// it out in a test process, and RunInstaller, RunPairing and PairWindow.Start
+// refuse it before any child exists (swarm-l47d.11). A fixture that needs to
+// exec its own argv writes a stand-in script instead (fakeEscalationPrefix in
+// priv_account_test.go); nothing in a test names the system binary.
+var testEscalation = []string{"test-escalation"}
+
 // recordingExec records what the child would have seen.
 //
 // It implements Interactive as well as Exec, because a run that carries the
@@ -321,7 +329,7 @@ func TestDecliningThePrivilegeDialogIsASentenceAndNotASpawnLoop(t *testing.T) {
 			installer.Exec = recorder
 
 			err := installer.RunInstaller(context.Background(), Privilege{
-				Prefix: PkexecPrefix(), Token: NewSecret(token()),
+				Prefix: testEscalation, Token: NewSecret(token()),
 			})
 			if err == nil {
 				t.Fatal("a refused privilege dialog was reported as success")
@@ -358,7 +366,7 @@ func TestExit78BecomesTheCertificateSentenceWithNoBareNumber(t *testing.T) {
 	recorder := &recordingExec{code: ExitTrustStore}
 	installer.Exec = recorder
 
-	err := installer.RunInstaller(context.Background(), Privilege{Prefix: []string{"pkexec"}})
+	err := installer.RunInstaller(context.Background(), Privilege{Prefix: testEscalation})
 	if err == nil {
 		t.Fatal("exit 78 was reported as success")
 	}
@@ -392,7 +400,7 @@ func TestTheInstallerGetsTheTokenOnItsTerminalAndNotInArgv(t *testing.T) {
 	secret := NewSecret(token())
 
 	if err := installer.RunInstaller(context.Background(), Privilege{
-		Prefix: PkexecPrefix(), Token: secret,
+		Prefix: testEscalation, Token: secret,
 	}); err != nil {
 		t.Fatalf("run: %v", err)
 	}
@@ -409,8 +417,8 @@ func TestTheInstallerGetsTheTokenOnItsTerminalAndNotInArgv(t *testing.T) {
 	}
 	// The escalation prefix is preserved and comes first, so the script is
 	// actually run privileged rather than accidentally not.
-	if len(argv) < 2 || argv[0] != "pkexec" || argv[1] != installer.Path {
-		t.Fatalf("argv = %v, want [pkexec %s]", argv, installer.Path)
+	if len(argv) < 2 || argv[0] != testEscalation[0] || argv[1] != installer.Path {
+		t.Fatalf("argv = %v, want [%s %s]", argv, testEscalation[0], installer.Path)
 	}
 
 	// The token is the reply to the installer's own prompt, and only there.
@@ -440,7 +448,7 @@ func TestAnInstallerThatNeverAsksForTheTokenIsNotASuccess(t *testing.T) {
 	installer.Exec = recorder
 
 	err := installer.RunInstaller(context.Background(), Privilege{
-		Prefix: PkexecPrefix(), Token: NewSecret(token()),
+		Prefix: testEscalation, Token: NewSecret(token()),
 	})
 	if err == nil {
 		t.Fatal("an installer that never asked for the token was reported as a success")
@@ -456,7 +464,7 @@ func TestTheInstallerIsPinnedAndAWrongDigestAborts(t *testing.T) {
 	good := pinned(t, "#!/bin/sh\nexit 0\n")
 	recorder := &recordingExec{}
 	good.Exec = recorder
-	if err := good.RunInstaller(context.Background(), Privilege{Prefix: []string{"pkexec"}}); err != nil {
+	if err := good.RunInstaller(context.Background(), Privilege{Prefix: testEscalation}); err != nil {
 		t.Fatalf("a correctly pinned installer failed: %v", err)
 	}
 	if len(recorder.argv) != 1 {
@@ -468,7 +476,7 @@ func TestTheInstallerIsPinnedAndAWrongDigestAborts(t *testing.T) {
 	wrong.SHA256 = strings.Repeat("0", 64)
 	before := &recordingExec{}
 	wrong.Exec = before
-	err := wrong.RunInstaller(context.Background(), Privilege{Prefix: []string{"pkexec"}})
+	err := wrong.RunInstaller(context.Background(), Privilege{Prefix: testEscalation})
 	if err == nil {
 		t.Fatal("an installer with a wrong digest ran")
 	}
@@ -490,7 +498,7 @@ func TestAnUnpinnedInstallerWillNotRunAtAll(t *testing.T) {
 	installer.SHA256 = ""
 	recorder := &recordingExec{}
 	installer.Exec = recorder
-	if err := installer.RunInstaller(context.Background(), Privilege{Prefix: []string{"pkexec"}}); err == nil {
+	if err := installer.RunInstaller(context.Background(), Privilege{Prefix: testEscalation}); err == nil {
 		t.Fatal("an unpinned installer ran")
 	}
 	if len(recorder.argv) != 0 {

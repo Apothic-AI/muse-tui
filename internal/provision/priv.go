@@ -31,6 +31,7 @@ import (
 	"os/user"
 	"path/filepath"
 	"strings"
+	"testing"
 )
 
 // ExitTrustStore is the installer's own refusal when the trust store cannot
@@ -227,6 +228,12 @@ func (i SDKInstaller) RunInstaller(ctx context.Context, privilege Privilege) err
 	if err := i.Verify(); err != nil {
 		return err
 	}
+	// The pin is checked first so a damaged download still reads as a damaged
+	// download; the escalation guard comes before the argv is built and long
+	// before exec, so a test process cannot reach the real binary by any route.
+	if err := guardEscalation(privilege.Prefix); err != nil {
+		return err
+	}
 	argv := installerArgv(privilege.Prefix, i.Path, Operator())
 
 	// No token: nothing needs a terminal, so the child gets the plain pipe run
@@ -338,11 +345,100 @@ func Operator() string {
 	return ""
 }
 
+// The real escalation, named in exactly one place.
+const (
+	// realEscalationBinary is the binary this app escalates through on a normal
+	// desktop. It is spelled out, not left to PATH, because the refusal below
+	// has to name the thing it refused.
+	realEscalationBinary = "/usr/bin/pkexec"
+	// realEscalationName is how that binary appears in an argv.
+	realEscalationName = "pkexec"
+
+	// AllowRealEscalationEnv is the ONLY way a test process may obtain the real
+	// prefix, and it has to be set deliberately. No CI job sets it, no Makefile
+	// target sets it, and nothing in this repo sets it: that is the point. It is
+	// an explicit override for a human reproducing the production argv by hand,
+	// not a capability switch - the program already knows it is a test process
+	// (testing.Testing), so the ordinary path needs no variable at all.
+	AllowRealEscalationEnv = "MUSE_ALLOW_REAL_ESCALATION"
+)
+
+// escalationRefusal is the sentence a test process gets instead of the real
+// escalation prefix. It names the binary and says why, because the next reader
+// is a lane that wrote the same default this guard exists to stop.
+const escalationRefusal = "provision: refusing the real escalation prefix: " + realEscalationBinary +
+	" obtains root through polkit with nobody at the keyboard (measured 2026-12-08T20:11:25Z, swarm-l47d.11)," +
+	" so a test process may not name it. Inject a stand-in prefix (Environment.EscalationPrefix or" +
+	" Privilege.Prefix), or set " + AllowRealEscalationEnv + "=1 deliberately."
+
 // PkexecPrefix is the escalation command this app uses when polkit is present.
-// // --disable-internal-agent is not passed: pkexec's internal text agent is what
+//
+// It is a constructor with a guard, not a constant, and the reason is a measured
+// incident (swarm-l47d.11): a test that defaulted to this value spawned
+// /usr/bin/pkexec, polkitd granted one-shot authorization with nobody at the
+// keyboard, and the installer ran as root. A comment saying "no polkit
+// interaction" did not prevent it, because the hazard was the DEFAULT. So the
+// real value is refused inside a test process, before any child exists, and the
+// refusal is an error rather than an empty slice: empty means "run the
+// installer unprivileged", which would be the same defect wearing a quieter
+// coat.
+//
+// --disable-internal-agent is not passed: pkexec's internal text agent is what
 // lets a terminal-only machine still work, and forcing it off would turn
 // "no GUI agent" into "cannot provision".
-func PkexecPrefix() []string { return []string{"pkexec"} }
+func PkexecPrefix() ([]string, error) {
+	prefix := []string{realEscalationName}
+	if err := guardEscalation(prefix); err != nil {
+		return nil, err
+	}
+	return prefix, nil
+}
+
+// guardEscalation refuses a real escalation prefix in a test process, before any
+// child is created. It is the second half of the seam: PkexecPrefix withholds
+// the value, and this refuses it if a caller wrote the literal instead. The
+// literal is not hypothetical - this repo's own tests used to write
+// Privilege{Prefix: []string{"pkexec"}} in a dozen places, which is why one
+// guard on the constructor would not have been enough.
+//
+// The scope is deliberately the binary this app escalates through. "sudo" is a
+// different escalation with its own password path and is not silently refused
+// here; a fixture that wants to exec its own argv must use a stand-in name (see
+// fakeEscalationPrefix in the tests), not the system binary's name.
+func guardEscalation(prefix []string) error {
+	if !testing.Testing() || realEscalationAllowed() {
+		return nil
+	}
+	if !namesRealEscalation(prefix) {
+		return nil
+	}
+	return errors.New(escalationRefusal)
+}
+
+// namesRealEscalation reports whether any element of prefix would execute the
+// system pkexec. A bare name resolves through PATH and an absolute path names
+// the file directly, so both are caught; a path ending in the name is caught by
+// its base.
+func namesRealEscalation(prefix []string) bool {
+	for _, elem := range prefix {
+		if elem == "" {
+			continue
+		}
+		if filepath.Clean(elem) == realEscalationBinary || filepath.Base(elem) == realEscalationName {
+			return true
+		}
+	}
+	return false
+}
+
+// realEscalationAllowed reports whether the explicit override is set.
+func realEscalationAllowed() bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv(AllowRealEscalationEnv))) {
+	case "1", "true":
+		return true
+	}
+	return false
+}
 
 // PkexecAvailable reports whether pkexec exists on this machine, so the caller
 // can choose between the dialog and the copyable fallback instead of spawning a
@@ -363,6 +459,9 @@ func PairingCommand() []string { return []string{"musegadget", "pair"} }
 func RunPairing(ctx context.Context, privilege Privilege, execer Exec) error {
 	if execer == nil {
 		execer = OSExec{}
+	}
+	if err := guardEscalation(privilege.Prefix); err != nil {
+		return err
 	}
 	argv := append([]string{}, privilege.Prefix...)
 	argv = append(argv, PairingCommand()...)

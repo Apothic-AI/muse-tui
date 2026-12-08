@@ -1051,6 +1051,11 @@ func launchEnv(t *testing.T, mock bool) Environment {
 		CacheRoot: filepath.Join(dir, "cache"),
 		Home:      filepath.Join(dir, "home"),
 		Mock:      mock,
+		// A launch environment in a test process always says what its
+		// escalation is. Nil would resolve the real pkexec, which the guard
+		// refuses (swarm-l47d.11); a test that wants to measure that refusal
+		// clears this field deliberately.
+		EscalationPrefix: testEscalation,
 	}
 	for _, d := range []string{env.DataRoot, env.StateRoot, env.CacheRoot, env.Home} {
 		if err := os.MkdirAll(d, 0o700); err != nil {
@@ -1458,8 +1463,8 @@ func TestP3RunsThePinnedInstallerWithTheTokenOutOfArgv(t *testing.T) {
 		t.Fatalf("the installer ran %d times, want 1", len(recorder.argv))
 	}
 	argv, childEnv := recorder.last()
-	if argv[0] != "pkexec" || argv[1] != path {
-		t.Fatalf("argv = %v, want [pkexec %s]", argv, path)
+	if argv[0] != testEscalation[0] || argv[1] != path {
+		t.Fatalf("argv = %v, want [%s %s]", argv, testEscalation[0], path)
 	}
 	for _, arg := range argv {
 		if strings.Contains(arg, token()) {

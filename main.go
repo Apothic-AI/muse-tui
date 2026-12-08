@@ -430,7 +430,16 @@ func main() {
 	// S4's mechanics (swarm-erj.60): lifecycle's window, with the escalation prefix
 	// and the state root it records into, and the presence facts PlanElevation
 	// decides from. The wizard supplies the facts; it never draws the decision.
-	model.SetPairWindow(&provision.PairWindow{StateRoot: roots.State, Prefix: provision.PkexecPrefix()})
+	// The prefix comes from the guarded constructor, so a build that asked for
+	// the real escalation binary inside a test would be refused here rather than
+	// launched (swarm-l47d.11). A shipped build never sees the error; if it ever
+	// did, the window is left unset instead of falling back to running the
+	// helper unprivileged, and the reason is printed.
+	if prefix, err := provision.PkexecPrefix(); err != nil {
+		fmt.Fprintln(os.Stderr, "muse-tui:", err)
+	} else {
+		model.SetPairWindow(&provision.PairWindow{StateRoot: roots.State, Prefix: prefix})
+	}
 	model.SetElevationProbe(wizard.ReadElevationFacts)
 	model.SetAdapterAddressProbe(wizard.ReadAdapterAddress)
 	// swarm-h8tp: the wizard drives the provisioner for the phases that need it. The

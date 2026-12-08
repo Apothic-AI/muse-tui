@@ -89,11 +89,11 @@ func TestTheElevationCommandIsFixedAndCarriesNothingFromTheTokenOrThePerson(t *t
 
 	// And the argv itself, through the real runner.
 	recorder := &recordingExec{}
-	if err := RunPairing(context.Background(), Privilege{Prefix: PkexecPrefix(), Token: NewSecret(token())}, recorder); err != nil {
+	if err := RunPairing(context.Background(), Privilege{Prefix: testEscalation, Token: NewSecret(token())}, recorder); err != nil {
 		t.Fatalf("run pairing: %v", err)
 	}
 	argv, env := recorder.last()
-	want := []string{"pkexec", "musegadget", "pair"}
+	want := append(append([]string{}, testEscalation...), "musegadget", "pair")
 	if len(argv) != len(want) {
 		t.Fatalf("argv = %v, want %v", argv, want)
 	}
@@ -433,7 +433,7 @@ func TestThePhoneStepsUseAPronounWhenThereIsNoName(t *testing.T) {
 func TestRunPairingRefusalIsAnErrorAndNotASilentSuccess(t *testing.T) {
 	for _, code := range []int{ExitNotAuthorized, ExitNoAgent} {
 		recorder := &recordingExec{code: code}
-		err := RunPairing(context.Background(), Privilege{Prefix: PkexecPrefix()}, recorder)
+		err := RunPairing(context.Background(), Privilege{Prefix: testEscalation}, recorder)
 		if err == nil {
 			t.Fatalf("exit %d was reported as success", code)
 		}
@@ -449,7 +449,7 @@ func TestRunPairingRefusalIsAnErrorAndNotASilentSuccess(t *testing.T) {
 
 func TestRunPairingStartFailureIsItsOwnSentence(t *testing.T) {
 	recorder := &recordingExec{err: errors.New("no such file")}
-	err := RunPairing(context.Background(), Privilege{Prefix: []string{"pkexec"}}, recorder)
+	err := RunPairing(context.Background(), Privilege{Prefix: testEscalation}, recorder)
 	if err == nil {
 		t.Fatal("a helper that could not start was reported as success")
 	}

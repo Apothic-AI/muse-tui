@@ -129,7 +129,7 @@ func TestTokenReachesOnlyTheChildTerminal(t *testing.T) {
 	exec := &recordingExec{}
 	err := provision.SDKInstaller{
 		Path: script, SHA256: hex.EncodeToString(digest[:]), Exec: exec,
-	}.RunInstaller(context.Background(), provision.Privilege{Prefix: []string{"pkexec"}, Token: handed})
+	}.RunInstaller(context.Background(), provision.Privilege{Prefix: uiTestEscalation, Token: handed})
 	if err != nil {
 		t.Fatalf("the privileged step refused: %v", err)
 	}

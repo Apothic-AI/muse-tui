@@ -61,6 +61,13 @@ type Environment struct {
 	// InstallerExec runs the privileged child. Nil means the real one; a test
 	// supplies a recorder so no polkit dialog and no root are involved.
 	InstallerExec Exec
+	// EscalationPrefix is the escalation command the privileged step runs
+	// through. Nil means the real one, which PkexecPrefix refuses to hand to a
+	// test process; a test injects a stand-in instead (swarm-l47d.11). There is
+	// deliberately no other default, because the incident was a default: the
+	// test that spawned /usr/bin/pkexec was not trying to, it just did not say
+	// otherwise.
+	EscalationPrefix []string
 	// PkexecProbe overrides the "is there a privilege dialog here" question, so
 	// a test can describe a machine with no agent.
 	PkexecProbe func() bool
@@ -470,6 +477,13 @@ func (e Environment) installService(ctx context.Context, report Report) error {
 	if err != nil {
 		return err
 	}
+	// The escalation seam decides before anything is spawned (swarm-l47d.11):
+	// outside a test process this resolves the real pkexec, and inside one it is
+	// either the test's own stand-in or a refusal that names the real binary.
+	prefix, err := e.escalationPrefix()
+	if err != nil {
+		return err
+	}
 	if !e.pkexecAvailable() {
 		// No agent on this machine. A sentence and a copyable fallback, not a
 		// spawn of a command that is not there.
@@ -479,7 +493,7 @@ func (e Environment) installService(ctx context.Context, report Report) error {
 	// The error is already classified by RunInstaller, so nothing here can turn
 	// a refusal into a retry: one attempt, then the sentence.
 	return installer.RunInstaller(ctx, Privilege{
-		Prefix: PkexecPrefix(),
+		Prefix: prefix,
 		Token:  e.Token,
 	})
 }
@@ -504,6 +518,17 @@ func (e Environment) installer() (SDKInstaller, error) {
 		digest = field[0] // `sha256sum` files carry the file name too
 	}
 	return SDKInstaller{Path: path, SHA256: digest, Exec: e.InstallerExec}, nil
+}
+
+// escalationPrefix is the injection point for the escalation command. An
+// injected prefix is used as-is (the sign of a test that said what it wanted);
+// nil resolves the real one, which refuses inside a test process rather than
+// falling back to anything.
+func (e Environment) escalationPrefix() ([]string, error) {
+	if len(e.EscalationPrefix) > 0 {
+		return append([]string{}, e.EscalationPrefix...), nil
+	}
+	return PkexecPrefix()
 }
 
 // pkexecAvailable is a field so a test can say what a machine with no agent

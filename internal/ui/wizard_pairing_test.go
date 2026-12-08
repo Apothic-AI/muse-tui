@@ -21,6 +21,11 @@ import (
 	"github.com/Apothic-AI/muse-tui/internal/wizard"
 )
 
+// uiTestEscalation is the stand-in escalation this package's tests inject. The
+// real prefix is refused inside a test process (swarm-l47d.11), so no test here
+// names the system binary.
+var uiTestEscalation = []string{"test-escalation"}
+
 // pairRecorder is provision's Exec for the pairing helper: it records what the
 // child was given and reports the code a test asks for.
 type pairRecorder struct {
@@ -44,7 +49,7 @@ func pairWindow(t *testing.T, rec *pairRecorder) (*provision.PairWindow, time.Ti
 	now := fixedNow()
 	return &provision.PairWindow{
 		StateRoot: t.TempDir(),
-		Prefix:    provision.PkexecPrefix(),
+		Prefix:    uiTestEscalation,
 		Exec:      rec,
 		Now:       func() time.Time { return now },
 	}, now
@@ -167,7 +172,7 @@ func TestStartRunsTheFixedCommandAndCountsFromTheRecord(t *testing.T) {
 	if rec.calls != 1 {
 		t.Fatalf("the helper ran %d times, want 1", rec.calls)
 	}
-	if got := strings.Join(rec.argv, " "); got != "pkexec musegadget pair" {
+	if got := strings.Join(rec.argv, " "); got != uiTestEscalation[0]+" musegadget pair" {
 		t.Fatalf("argv was %q, want the fixed command", got)
 	}
 	if len(rec.env) != 0 {

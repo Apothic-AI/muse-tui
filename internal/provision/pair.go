@@ -334,6 +334,12 @@ func (w PairWindow) State() WindowState {
 // beside a running one would advertise twice, and two advertisements is how a
 // phone pairs with the wrong instance.
 func (w PairWindow) Start(ctx context.Context) (WindowState, PairOutcome, error) {
+	// Same seam as RunPairing, at this window's own spawn site: a test process
+	// may not start the real escalation, and the refusal happens before the
+	// record is written, before the helper exists (swarm-l47d.11).
+	if err := guardEscalation(w.Prefix); err != nil {
+		return WindowState{}, "", err
+	}
 	if state := w.State(); state.Open {
 		state.Reattached = true // a record was already open: nothing new starts
 		return state, "", nil
