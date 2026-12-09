@@ -269,12 +269,19 @@ func (m Model) shellView() string {
 	if len(blocks) > 0 {
 		blocks = append(blocks, m.dividerBlock(paneH))
 	}
-	// An open surface takes the conversation pane's place. The conversation is
-	// not rendered while it is closed away, and nothing about it is reset, so
-	// closing the surface returns to the same session and the same transcript.
-	if m.surfacesOpen() {
+	// An open search takes the column's place. When the column is collapsed
+	// (a narrow terminal) it takes the conversation pane's place instead: a
+	// search key that drew nothing would be a key that does nothing, and the
+	// search view must never be a pane with no width to draw in (swarm-dv5g).
+	switch {
+	case m.searchActive() && lay.Chats == 0:
+		blocks = append(blocks, m.searchBlock(lay.Conversation, paneH))
+		// An open surface takes the conversation pane's place. The conversation is
+		// not rendered while it is closed away, and nothing about it is reset, so
+		// closing the surface returns to the same session and the same transcript.
+	case m.surfacesOpen():
 		blocks = append(blocks, m.surfaceBlock(lay.Conversation, paneH))
-	} else {
+	default:
 		blocks = append(blocks, m.conversationBlock(lay.Conversation, paneH))
 	}
 
@@ -398,10 +405,16 @@ type railItem struct {
 	dotWord string
 }
 
+// railSearchIndex is the row of the Search entry in railItems(), named so the
+// pointer path (swarm-7x2p) can map a click to openSearch by meaning rather than
+// by counting. A renderer that adds a rail row uses it to keep the hit region
+// and the drawn rail in step.
+const railSearchIndex = 1
+
 func (m Model) railItems() []railItem {
 	return []railItem{
 		{label: "Chats", active: m.panel == "chats", dot: m.working, dotWord: "running"},
-		{label: "Search", active: m.panel == "search"},
+		{label: "Search", active: m.searchActive()},
 		{label: "Feed", active: m.panel == "feed", dot: m.unseenFeed, dotWord: "new"},
 		{label: "Ideas", active: m.panel == "ideas"},
 		{label: "Goals", active: m.panel == "goals"},
@@ -530,45 +543,17 @@ func (m Model) chatState(id string) chatState {
 	return chatIdle
 }
 
-// chatsBlock draws the chats column: search with its archived menu, the main
-// chat pinned at the top, then side chats with their +.
+// chatsBlock draws the chats column. Its normal face is the chat list: the main
+// chat pinned at the top, then side chats with their +. While a search is open
+// the column draws the search view instead (searchBlock): the search column is
+// something a person invokes, never a permanent part of the launch layout
+// (swarm-dv5g — "the search column was open by default").
 func (m Model) chatsBlock(w, h int) string {
+	if m.searchActive() {
+		return m.searchBlock(w, h)
+	}
 	var ls []line
 
-	search := "Search chats" + m.ell()
-	switch {
-	case m.searching:
-		search = "Search: " + m.input.Value()
-	case m.search != "":
-		search = "Search: " + m.search
-	}
-	col := m.columnStyle()
-	ls = append(ls, line{text: search, style: &col})
-
-	archived := m.chats.Archived()
-	// The search field's menu, spelled out with its count: it is not only an
-	// icon, and it says how many chats are behind it.
-	menuLabel := fmt.Sprintf("  menu: archived (%d)", len(archived))
-	if m.menu.kind == menuArchived {
-		menuLabel = "  menu: archived - open"
-	}
-	colMuted := m.columnMutedStyle()
-	ls = append(ls, line{text: menuLabel, style: &colMuted})
-	ls = append(ls, m.rule(w))
-
-	if m.menu.kind == menuArchived {
-		colTitle := m.columnTitleStyle()
-		ls = append(ls, line{text: " Archived chats", style: &colTitle})
-		if len(archived) == 0 {
-			ls = append(ls, line{text: "  (none archived)", style: &colMuted})
-		}
-		for _, e := range archived {
-			ls = append(ls, m.chatRow(e, w))
-		}
-		ls = append(ls, line{})
-		ls = append(ls, line{text: " esc closes the menu", style: &colMuted})
-		return renderBlock(ls, w, h, m.columnStyle())
-	}
 	if m.menu.kind == menuChat {
 		ls = append(ls, m.chatMenuLines(w)...)
 	}
@@ -585,7 +570,7 @@ func (m Model) chatsBlock(w, h int) string {
 	}
 
 	colTitle := m.columnTitleStyle()
-	colMuted = m.columnMutedStyle()
+	colMuted := m.columnMutedStyle()
 	ls = append(ls, line{text: " MAIN CHAT", style: &colTitle})
 	switch {
 	case len(mainChats) == 0:
@@ -599,8 +584,8 @@ func (m Model) chatsBlock(w, h int) string {
 	ls = append(ls, m.rule(w))
 	ls = append(ls, line{text: twoCols(" SIDE CHATS", "+ new", w, m.ell()), style: &colTitle})
 	switch {
-	case len(sideChats) == 0 && m.search != "":
-		ls = append(ls, line{text: fmt.Sprintf("  (no chats match %q)", m.search), style: &colMuted})
+	case len(sideChats) == 0 && m.searchTerm() != "":
+		ls = append(ls, line{text: fmt.Sprintf("  (no chats match %q)", m.searchTerm()), style: &colMuted})
 	case len(sideChats) == 0:
 		ls = append(ls, line{text: "  (no side chats)", style: &colMuted})
 	default:
@@ -618,14 +603,124 @@ func (m Model) chatsBlock(w, h int) string {
 	return renderBlock(ls, w, h, m.columnStyle())
 }
 
-// filteredChats applies the search field. An empty search shows every visible
-// chat.
+// searchActive reports whether the search column is open. It is open exactly
+// while the search field has focus, which is what makes the column something a
+// person invoked rather than a permanent part of the launch layout
+// (swarm-dv5g).
+func (m Model) searchActive() bool { return m.searching }
+
+// searchTerm is the text the open search is matching on: what has been typed
+// into the field. A closed search has no term, so nothing filters a list whose
+// query is no longer on screen.
+func (m Model) searchTerm() string {
+	if !m.searchActive() {
+		return ""
+	}
+	return strings.TrimSpace(m.input.Value())
+}
+
+// openSearch opens the search column and focuses its field. It is the ONE way
+// the column opens: ctrl+F calls it, and the pointer path (swarm-7x2p) calls
+// the same method from the rail's Search row, so a click cannot drift from the
+// keybinding. railSearchIndex names that row for the hit region.
+func (m *Model) openSearch() {
+	m.searching = true
+	m.input.SetValue(m.search)
+	m.input.CursorEnd()
+	m.input.Placeholder = searchHint
+	m.render()
+}
+
+// closeSearch closes the search column and clears its field. Dismissing (esc)
+// and completing (enter) both land here: the search is over when the column is
+// gone, and no filter is left behind for a query the person can no longer see
+// (swarm-dv5g).
+func (m *Model) closeSearch() {
+	m.search = strings.TrimSpace(m.input.Value()) // seed the next search
+	m.searching = false
+	if m.menu.kind == menuArchived {
+		m.menu = menuState{}
+	}
+	m.input.SetValue("")
+	m.input.Placeholder = inputHint
+	m.render()
+}
+
+// searchBlock draws the search column: the query, the search field's archived
+// menu, and the chats that match. It is the only place the archived menu is
+// drawn, because that menu belongs to the search field, and it replaces the
+// chat list while the search is open.
+func (m Model) searchBlock(w, h int) string {
+	var ls []line
+	col := m.columnStyle()
+	colMuted := m.columnMutedStyle()
+
+	query := m.searchTerm()
+	head := "Search chats" + m.ell()
+	if query != "" {
+		head = "Search: " + query
+	}
+	ls = append(ls, line{text: fitWidth(head, w, m.ell()), style: &col})
+
+	archived := m.chats.Archived()
+	// The search field's menu, spelled out with its count: it is not only an
+	// icon, and it says how many chats are behind it.
+	menuLabel := fmt.Sprintf("  menu: archived (%d)", len(archived))
+	if m.menu.kind == menuArchived {
+		menuLabel = "  menu: archived - open"
+	}
+	ls = append(ls, line{text: menuLabel, style: &colMuted})
+	ls = append(ls, m.rule(w))
+
+	if m.menu.kind == menuArchived {
+		colTitle := m.columnTitleStyle()
+		ls = append(ls, line{text: " Archived chats", style: &colTitle})
+		if len(archived) == 0 {
+			ls = append(ls, line{text: "  (none archived)", style: &colMuted})
+		}
+		for _, e := range archived {
+			ls = append(ls, m.chatRow(e, w))
+		}
+		ls = append(ls, line{})
+		ls = append(ls, line{text: " esc closes the menu", style: &colMuted})
+		return renderBlock(ls, w, h, m.columnStyle())
+	}
+
+	if query == "" {
+		// An open field with nothing typed yet is not a result set: say what the
+		// column wants instead of showing every chat under a search header.
+		ls = append(ls, line{text: " type to search your chats", style: &colMuted})
+		ls = append(ls, line{text: fmt.Sprintf(" %d chat(s) indexed", len(m.chats.Visible())), style: &colMuted})
+		ls = append(ls, line{})
+		ls = append(ls, line{text: " esc closes", style: &colMuted})
+		return renderBlock(ls, w, h, m.columnStyle())
+	}
+
+	visible := m.filteredChats()
+	colTitle := m.columnTitleStyle()
+	ls = append(ls, line{text: fmt.Sprintf(" RESULTS (%d)", len(visible)), style: &colTitle})
+	if len(visible) == 0 {
+		ls = append(ls, line{text: fmt.Sprintf("  (no chats match %q)", query), style: &colMuted})
+	}
+	for _, e := range visible {
+		ls = append(ls, m.chatRow(e, w))
+	}
+	ls = append(ls, line{})
+	ls = append(ls, line{text: " esc closes", style: &colMuted})
+	return renderBlock(ls, w, h, m.columnStyle())
+}
+
+// filteredChats applies the search. Only an OPEN search filters the list: a
+// closed search leaves no filter behind, because the column that showed the
+// query is gone and a list silently missing rows would have no visible reason
+// (swarm-dv5g).
 func (m Model) filteredChats() []chats.Entry {
 	visible := m.chats.Visible()
-	if m.search == "" {
+	q := m.searchTerm()
+	if q == "" {
 		return visible
 	}
-	q := strings.ToLower(m.search)
+	q = strings.ToLower(q)
 	var out []chats.Entry
 	for _, e := range visible {
 		if strings.Contains(strings.ToLower(e.DisplayTitle()), q) || strings.Contains(strings.ToLower(e.ID), q) {
@@ -811,19 +906,23 @@ func (m *Model) handleShellKey(k teaKey) (bool, tea.Cmd) {
 	}
 	if m.searching {
 		switch k.kind {
-		case keyEsc:
-			m.searching = false
-			m.search = ""
-			m.input.SetValue("")
-			m.input.Placeholder = inputHint
-			m.render()
+		case keyEsc, keyEnter:
+			// Both endings close the column: enter means the search is finished,
+			// esc means it was dropped. Neither leaves a filter behind, so the
+			// chat list that comes back is every chat, not a shorter list with no
+			// visible reason (swarm-dv5g).
+			m.closeSearch()
 			return true, nil
-		case keyEnter:
-			m.search = strings.TrimSpace(m.input.Value())
-			m.searching = false
-			m.input.SetValue("")
-			m.input.Placeholder = inputHint
-			m.render()
+		case keyCtrlR:
+			// The archived menu is the search field's menu, so its key toggles it
+			// open and closed inside the column. Closing it closes the column too:
+			// the menu has no life of its own outside the search field.
+			if m.menu.kind == menuArchived {
+				m.closeSearch()
+			} else {
+				m.menu = menuState{kind: menuArchived}
+				m.render()
+			}
 			return true, nil
 		}
 		return false, nil // typing goes to the search field
@@ -852,19 +951,16 @@ func (m *Model) handleShellKey(k teaKey) (bool, tea.Cmd) {
 		m.openChatMenu()
 		return true, nil
 	case keyCtrlR:
-		if m.menu.kind == menuArchived {
-			m.menu = menuState{}
-		} else {
-			m.menu = menuState{kind: menuArchived}
-		}
+		// The archived menu belongs to the search field, so opening it opens the
+		// search column. ctrl+R again closes both (see the menu arm above).
+		m.openSearch()
+		m.menu = menuState{kind: menuArchived}
 		m.render()
 		return true, nil
 	case keyCtrlF:
-		m.searching = true
-		m.input.SetValue(m.search)
-		m.input.CursorEnd()
-		m.input.Placeholder = "search chats — enter applies · esc clears"
-		m.render()
+		// The one entry point to the search column: the rail's Search row calls
+		// the same method once pointer support lands (swarm-7x2p).
+		m.openSearch()
 		return true, nil
 	case keyCtrlG:
 		m.cycleTheme()

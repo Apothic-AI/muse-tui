@@ -1,13 +1,13 @@
 # golden tier=mono width=80
 * muse - quality: mono - session chat-mai... - link: mock - paired: no - them...
->Chats   |Search chats...               |Muse  Fix the build                    
- Search  |  menu: archived (1)          |- ready - enter to send - m mock link  
+>Chats   | MAIN CHAT                    |Muse  Fix the build                    
+ Search  |>   Fix the build             |- ready - enter to send - m mock link  
  Feed    |------------------------------|                                       
- Ideas   | MAIN CHAT                    |Connected to muse-core over ACP.       
- Goals   |>   Fix the build             |Session chat-mai... - a fresh Muse side
- Library |------------------------------|chat.                                  
- Devices | SIDE CHATS              + new|Type a message, or /help for Muse      
-         |    Read the plan             |commands.                              
+ Ideas   | SIDE CHATS              + new|Connected to muse-core over ACP.       
+ Goals   |    Read the plan             |Session chat-mai... - a fresh Muse side
+ Library |                              |chat.                                  
+ Devices |                              |Type a message, or /help for Muse      
+         |                              |commands.                              
          |                              |                                       
          |                              |                                       
          |                              |                                       

@@ -330,8 +330,10 @@ func TestMenuOwnsItsKeys(t *testing.T) {
 	}
 }
 
-// The search field filters the list, and the archived menu shows archived chats
-// without letting them back into the visible list.
+// The search column: invoked from the keyboard (and from the rail, through the
+// same openSearch seam a pointer click will use), it filters live while it is
+// open, it holds the archived menu, and both endings close it without leaving a
+// filter behind (swarm-dv5g).
 func TestSearchAndArchivedMenu(t *testing.T) {
 	entries := []chats.Entry{
 		{ID: "main-1", Title: "Fix the build", Created: at(1), Updated: at(2), Main: true},
@@ -342,8 +344,10 @@ func TestSearchAndArchivedMenu(t *testing.T) {
 	m = sized(t, m, 120, 20)
 
 	m.handleShellKey(teaKey{keyCtrlF})
+	if !m.searchActive() {
+		t.Fatal("ctrl+F did not open the search column")
+	}
 	m.input.SetValue("plan")
-	m.handleShellKey(teaKey{keyEnter})
 	block := plain(m.chatsBlock(ChatsWidth, 16))
 	if !strings.Contains(block, "Read the plan") {
 		t.Fatalf("search hid the matching chat:\n%s", block)
@@ -352,7 +356,20 @@ func TestSearchAndArchivedMenu(t *testing.T) {
 		t.Fatalf("search left a non-matching chat in the list:\n%s", block)
 	}
 
-	m.search = ""
+	// Enter finishes the search and closes the column. The filter goes with it:
+	// the list that comes back is every chat, not a shorter list whose query is
+	// no longer on screen.
+	m.handleShellKey(teaKey{keyEnter})
+	if m.searchActive() {
+		t.Fatal("enter left the search column open")
+	}
+	block = plain(m.chatsBlock(ChatsWidth, 16))
+	if !strings.Contains(block, "Fix the build") || !strings.Contains(block, "Read the plan") {
+		t.Fatalf("closing the search left a hidden filter behind:\n%s", block)
+	}
+
+	// The archived menu belongs to the search field, so ctrl+R opens the column
+	// with the menu already open, and its second press closes both.
 	m.handleShellKey(teaKey{keyCtrlR})
 	block = plain(m.chatsBlock(ChatsWidth, 16))
 	if !strings.Contains(block, "Archived chats") || !strings.Contains(block, "Old notes") {
@@ -360,6 +377,10 @@ func TestSearchAndArchivedMenu(t *testing.T) {
 	}
 	if strings.Contains(block, "Fix the build") {
 		t.Fatalf("archived menu shows unarchived chats:\n%s", block)
+	}
+	m.handleShellKey(teaKey{keyCtrlR})
+	if m.searchActive() {
+		t.Fatal("the second ctrl+R did not close the archived menu with the search column")
 	}
 }
 
@@ -396,16 +417,18 @@ func goldenEntries() []chats.Entry {
 }
 
 // The wide layout: rail, chats column and conversation side by side, with the
-// main chat pinned above the side chats.
+// main chat pinned above the side chats. The search column is NOT here: at
+// launch the column is the chat list, and search is something you invoke
+// (swarm-dv5g).
 const goldenWide = `✦ muse · quality: 256 · session chat-mai… · link: mock · paired: no · theme: da…
->Chats   │Search chats…                 │Muse  Fix the build
- Search  │  menu: archived (1)          │— ready · enter to send · ◇ mock link
+>Chats   │ MAIN CHAT                    │Muse  Fix the build
+ Search  │>   Fix the build             │— ready · enter to send · ◇ mock link
  Feed    │──────────────────────────────│
- Ideas   │ MAIN CHAT                    │Connected to muse-core over ACP.
- Goals   │>   Fix the build             │Session chat-mai… — a fresh Muse side
- Library │──────────────────────────────│chat.
- Devices │ SIDE CHATS              + new│Type a message, or /help for Muse
-         │    Read the plan             │commands.
+ Ideas   │ SIDE CHATS              + new│Connected to muse-core over ACP.
+ Goals   │    Read the plan             │Session chat-mai… — a fresh Muse side
+ Library │                              │chat.
+ Devices │                              │Type a message, or /help for Muse
+         │                              │commands.
          │                              │
          │                              │╭─────────────────────────────────────╮
          │                              ││ > Message Muse  ( /help for comma…  │
@@ -443,16 +466,16 @@ func TestGoldenCollapsedLayout(t *testing.T) {
 
 // The empty state: no chats recorded. It says so, and it does not draw a row
 // for the open session the index has not recorded.
-const goldenEmpty = `Search chats…
-  menu: archived (0)
-──────────────────────────────
- MAIN CHAT
+const goldenEmpty = ` MAIN CHAT
   (no main chat yet)
 ──────────────────────────────
  SIDE CHATS              + new
   (no side chats)
 
  (this chat is not recorded...
+
+
+
 
 `
 
@@ -465,14 +488,14 @@ func TestGoldenEmptyChatList(t *testing.T) {
 
 // A chat list with a running dot and a waiting mark. Both marks carry a word,
 // so neither depends on colour or on the glyph alone.
-const goldenStates = `Search chats…
-  menu: archived (1)
-──────────────────────────────
- MAIN CHAT
+const goldenStates = ` MAIN CHAT
   ◐ Fix the build         wait
 ──────────────────────────────
  SIDE CHATS              + new
 > ● Read the plan          run
+
+
+
 
 
 
@@ -491,10 +514,7 @@ func TestGoldenRunningAndWaitingMarks(t *testing.T) {
 }
 
 // The per-chat menu: Make main chat, Pin, Rename, Archive, Close.
-const goldenChatMenu = `Search chats…
-  menu: archived (1)
-──────────────────────────────
- Chat menu · Fix the build
+const goldenChatMenu = ` Chat menu · Fix the build
 > Make main chat
   Pin
   Rename
@@ -506,7 +526,10 @@ const goldenChatMenu = `Search chats…
 >   Fix the build
 ──────────────────────────────
  SIDE CHATS              + new
-    Read the plan`
+    Read the plan
+
+
+`
 
 func TestGoldenChatMenu(t *testing.T) {
 	m := sized(t, fixtureTier(t, Tier256, "chat-main-1", goldenEntries()), 80, 14)

@@ -1,13 +1,13 @@
 # golden tier=truecolor width=100
 ✦ muse · quality: truecolor · session chat-mai… · link: mock · paired: no · theme: dark
- Chats   │Search chats…                 │▣ Devices
- Search  │  menu: archived (1)          │───────────────────────────────────────────────────────────
+ Chats   │ MAIN CHAT                    │▣ Devices
+ Search  │>   Fix the build             │───────────────────────────────────────────────────────────
  Feed    │──────────────────────────────│This machine, the Link it holds, and the device health
- Ideas   │ MAIN CHAT                    │muse-core reports.
- Goals   │>   Fix the build             │
- Library │──────────────────────────────│Link
->Devices │ SIDE CHATS              + new│  transport    mock
-         │    Read the plan             │  paired       no
+ Ideas   │ SIDE CHATS              + new│muse-core reports.
+ Goals   │    Read the plan             │
+ Library │                              │Link
+>Devices │                              │  transport    mock
+         │                              │  paired       no
          │                              │  registered   no
          │                              │  muse         — none: no Muse is paired
          │                              │  node id      — none: mock Link has no pairing identity

@@ -1,13 +1,13 @@
 # golden tier=mono width=120
 * muse - quality: mono - session chat-mai... - link: mock - paired: no - theme: dark                                    
->Chats   |Search chats...               |Muse  Fix the build                                                            
- Search  |  menu: archived (1)          |- ready - enter to send - m mock link                                          
+>Chats   | MAIN CHAT                    |Muse  Fix the build                                                            
+ Search  |>   Fix the build             |- ready - enter to send - m mock link                                          
  Feed    |------------------------------|                                                                               
- Ideas   | MAIN CHAT                    |Connected to muse-core over ACP. Session chat-mai... - a fresh Muse side chat. 
- Goals   |>   Fix the build             |Type a message, or /help for Muse commands.                                    
- Library |------------------------------|                                                                               
- Devices | SIDE CHATS              + new|                                                                               
-         |    Read the plan             |                                                                               
+ Ideas   | SIDE CHATS              + new|Connected to muse-core over ACP. Session chat-mai... - a fresh Muse side chat. 
+ Goals   |    Read the plan             |Type a message, or /help for Muse commands.                                    
+ Library |                              |                                                                               
+ Devices |                              |                                                                               
+         |                              |                                                                               
          |                              |                                                                               
          |                              |                                                                               
          |                              |                                                                               

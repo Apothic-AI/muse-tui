@@ -1,13 +1,13 @@
 # golden tier=16 width=100
 ✦ muse · quality: 16 · session chat-mai… · link: mock · paired: no · theme: dark
- Chats   │Search chats…                 │◈ Feed
- Search  │  menu: archived (1)          │───────────────────────────────────────────────────────────
+ Chats   │ MAIN CHAT                    │◈ Feed
+ Search  │>   Fix the build             │───────────────────────────────────────────────────────────
 >Feed    │──────────────────────────────│Muse's daily briefing: what it read, noticed and posted
- Ideas   │ MAIN CHAT                    │since yesterday.
- Goals   │>   Fix the build             │
- Library │──────────────────────────────│⚠ unavailable over Link
- Devices │ SIDE CHATS              + new│Link has no feed method, so muse-core cannot read Muse's
-         │    Read the plan             │daily briefing and this panel shows the Feed's layout with
+ Ideas   │ SIDE CHATS              + new│since yesterday.
+ Goals   │    Read the plan             │
+ Library │                              │⚠ unavailable over Link
+ Devices │                              │Link has no feed method, so muse-core cannot read Muse's
+         │                              │daily briefing and this panel shows the Feed's layout with
          │                              │no posts in it: unavailable, not empty.
          │                              │closing it: swarm-72k — Link read methods for these
          │                              │surfaces

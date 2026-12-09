@@ -1074,6 +1074,11 @@ const (
 	// No ellipsis: it is prose, not truncation, and mono may not draw U+2026.
 	inputHint = "Message Muse  ( /help for commands )"
 
+	// searchHint is the composer's placeholder while the search column has the
+	// keyboard. Both endings close the column, so the hint names both and
+	// promises neither a filter nor a result that outlives it (swarm-dv5g).
+	searchHint = "search chats  ( enter or esc closes )"
+
 	fileWriteMethod = "_ai.apothic/muse/device/file_write"
 	// maxWriteChunk is muse-core's MAX_CHUNK_BYTES: the most one file.write
 	// call may carry. A /write payload is never split across chunks.
