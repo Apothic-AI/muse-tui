@@ -49,7 +49,7 @@ func TestProvisionProgressComesFromTheJournal(t *testing.T) {
 	}
 	early := body(3, time.Second)
 	late := body(3, 5*time.Minute)
-	if !strings.Contains(early, "3/7") {
+	if !strings.Contains(early, "3/8") {
 		t.Fatalf("the progress row does not count finished phases:\n%s", early)
 	}
 	if strings.Contains(early, "%") || strings.Contains(late, "%") {
@@ -58,7 +58,7 @@ func TestProvisionProgressComesFromTheJournal(t *testing.T) {
 	if !strings.Contains(early, strings.Fields(early)[1]) || early != late {
 		// The only difference five minutes may make is the slow line, which lives in
 		// the wait row; the count and the rows are the journal's.
-		if !strings.Contains(late, "3/7") {
+		if !strings.Contains(late, "3/8") {
 			t.Fatalf("the count changed with the clock:\n%s", late)
 		}
 	}
@@ -73,9 +73,9 @@ func TestProvisionScreensForEveryJournalState(t *testing.T) {
 		m    Model
 		want string
 	}{
-		{"in progress", provModel(t, journalAt(3, provision.Running, now), false, false), "3/7"},
+		{"in progress", provModel(t, journalAt(3, provision.Running, now), false, false), "3/8"},
 		{"blocked on the token", provModel(t, journalAt(3, provision.Blocked, now), false, false), "waiting for your SDK token"},
-		{"stopped by the person", provModel(t, journalAt(3, provision.Pending, now), true, false), "stopped after 3 of 7 phases"},
+		{"stopped by the person", provModel(t, journalAt(3, provision.Pending, now), true, false), "stopped after 3 of 8 phases"},
 	}
 	for _, c := range cases {
 		body := squash(plain(strings.Join(c.m.provisionFrame(), "\n")))
@@ -124,8 +124,8 @@ func TestCancelKeepsThePhasesAndResumesAtTheFirstIncomplete(t *testing.T) {
 	m.stateDir = dir
 	m.openWizard(wizard.Provision)
 	m.enterProvision()
-	if done, total := m.provJournal.Progress(); done != 3 || total != 7 {
-		t.Fatalf("loaded progress %d/%d, want 3/7", done, total)
+	if done, total := m.provJournal.Progress(); done != 3 || total != 8 {
+		t.Fatalf("loaded progress %d/%d, want 3/8", done, total)
 	}
 	// The person stops it.
 	m, _ = press(t, m, tea.KeyMsg{Type: tea.KeyEsc})
@@ -133,7 +133,7 @@ func TestCancelKeepsThePhasesAndResumesAtTheFirstIncomplete(t *testing.T) {
 		t.Fatal("esc did not stop the screen")
 	}
 	body := squash(plain(strings.Join(m.provisionFrame(), "\n")))
-	if !strings.Contains(body, "stopped after 3 of 7 phases") {
+	if !strings.Contains(body, "stopped after 3 of 8 phases") {
 		t.Fatalf("the stopped screen does not say how far it got:\n%s", body)
 	}
 	// Nothing was un-finished by stopping: the record on disk is untouched.

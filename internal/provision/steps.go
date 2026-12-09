@@ -42,6 +42,8 @@ func StepName(step Step) string {
 		return "Waiting for the SDK token"
 	case Pairing:
 		return "Pairing with your Muse"
+	case PairingAccess:
+		return "Making the pairing readable"
 	case Verify:
 		return "Talking to Muse once"
 	case Finalize:
@@ -53,6 +55,11 @@ func StepName(step Step) string {
 // NeedsOperator reports whether the step stops for a person to act. Those rows
 // say what to do and what happens next (provisioning.md 4.2), and the tests hold
 // them to it.
+//
+// PairingAccess is deliberately NOT one of them: it may put a system privilege
+// dialog on the screen, but the dialog is the OS's, and the step finishes either
+// way. A row that waited for an action here would hold the run open behind a
+// window this app does not own.
 func NeedsOperator(step Step) bool {
 	switch step {
 	case SDKToken, Pairing:

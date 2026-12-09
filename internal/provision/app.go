@@ -71,6 +71,14 @@ type Environment struct {
 	// PkexecProbe overrides the "is there a privilege dialog here" question, so
 	// a test can describe a machine with no agent.
 	PkexecProbe func() bool
+	// PairingPath overrides the pairing file this launch checks and repairs.
+	// Empty means PairingFile. It exists so a test can put the SDK's state
+	// somewhere it owns - never so a shipped build can point the repair at
+	// another path.
+	PairingPath string
+	// Account overrides the account the repair gives the pairing to. Empty
+	// means Operator(), which is the account the app already runs as.
+	Account string
 	// ServiceProbe reports (active, enabled) for the SDK service, from the
 	// system's own state. Nil means "no evidence", so the step runs.
 	ServiceProbe func() (active, enabled bool)
@@ -134,6 +142,11 @@ type Launch struct {
 	// (today: P3 needs the SDK token from S3). A blocked launch is not fatal.
 	Blocked     bool
 	BlockedWhat string
+	// PairingAccess is the sentence about the pairing file's readability, when
+	// this launch repaired it or left history replay degraded (swarm-okq9). It
+	// is empty on a machine where the pairing is already readable and nothing
+	// had to change - a no-op is not news.
+	PairingAccess string
 	// Fatal is true when the launch must stop.
 	Fatal bool
 }
@@ -198,6 +211,29 @@ func Provision(ctx context.Context, env Environment, repair Repairer, resolve fu
 	//    wrong instead of printing a syscall.
 	launch.Findings = append(launch.Findings, Diagnose(env.observe())...)
 
+	// 2b. P5b's condition can stop holding without the journal changing: an SDK
+	//     reinstall recreates /var/lib/musegadget root-owned, which is exactly
+	//     what makes a relaunch show no earlier messages (swarm-okq9). So every
+	//     launch asks the cheap question - an open(), no privileges, no child -
+	//     and returns the record to pending when the answer says the work is
+	//     needed again. A mock run touches nothing and never reopens.
+	//
+	//     The error is deliberately not reported here: the runner reads the same
+	//     journal a few lines below and turns a corrupt one into its own typed
+	//     failure, and two stories about one file is exactly the defect this
+	//     package spends its comments on.
+	if !env.Mock && env.pairingAccessNeeded() {
+		if _, err := Reopen(env.StateRoot, PairingAccess); err == nil && env.OnProgress == nil && out != nil {
+			// No screen is drawing yet (the launch runs before the TUI), so the
+			// wait has to be said in words: a privilege dialog with no line
+			// above it reads as a hung start. The wizard path sets OnProgress,
+			// where the step row is the animation instead - and writing to
+			// stderr behind the alt screen would garble it.
+			fmt.Fprintf(out, "muse-tui: making the Muse pairing readable by %s; your system will ask for permission\n",
+				env.pairingAccount())
+		}
+	}
+
 	// 3. Journal the run. The journal is written whether or not the steps
 	//    succeed, which is what lets the next launch resume instead of guessing.
 	//
@@ -207,10 +243,11 @@ func Provision(ctx context.Context, env Environment, repair Repairer, resolve fu
 	//    person needs when nothing is installed.
 	var resolveErr error
 	var note string
+	var access AccessOutcome
 	steps := env.steps(func() error {
 		resolveErr = resolve()
 		return resolveErr
-	}, &note)
+	}, &note, &access)
 	journalResult, err := Runner{
 		StateRoot: env.StateRoot,
 		Steps:     steps,
@@ -223,6 +260,11 @@ func Provision(ctx context.Context, env Environment, repair Repairer, resolve fu
 	}.Run(ctx)
 	launch.Result = journalResult
 	launch.Note = note
+	// Only a repair or a degradation is news; "already readable, nothing had to
+	// change" is deliberately not printed on every healthy launch.
+	if access.Degraded() || access.Status == AccessRepaired {
+		launch.PairingAccess = access.Sentence
+	}
 	if journalResult.Blocked {
 		launch.Blocked = true
 		launch.BlockedWhat = journalResult.BlockedWhat
@@ -344,12 +386,12 @@ func (e Environment) cacheDamaged() string {
 	return ""
 }
 
-// steps is the seven-step run, with the work this half can actually do.
+// steps is the provisioning run, with the work this half can actually do.
 //
 // P1 checks the machine, P2 resolves the core (and probes the network only if
-// that fails), and in mock the remaining five are skipped by name rather than
+// that fails), and in mock the remaining steps are skipped by name rather than
 // pretended: mock needs P2 alone (provisioning.md 4.1).
-func (e Environment) steps(resolve func() error, note *string) map[Step]StepFunc {
+func (e Environment) steps(resolve func() error, note *string, access *AccessOutcome) map[Step]StepFunc {
 	return map[Step]StepFunc{
 		Preflight: func(ctx context.Context, report Report) error {
 			if !strings.Contains(strings.ToLower(runtimeOS()), "linux") {
@@ -431,7 +473,10 @@ func (e Environment) steps(resolve func() error, note *string) map[Step]StepFunc
 		SDKService: func(ctx context.Context, report Report) error { return e.installService(ctx, report) },
 		SDKToken:   func(ctx context.Context, report Report) error { return e.skipUnlessLive() },
 		Pairing:    func(ctx context.Context, report Report) error { return e.skipUnlessLive() },
-		Verify:     func(ctx context.Context, report Report) error { return e.skipUnlessLive() },
+		PairingAccess: func(ctx context.Context, report Report) error {
+			return e.ensurePairing(ctx, report, access)
+		},
+		Verify: func(ctx context.Context, report Report) error { return e.skipUnlessLive() },
 		Finalize: func(ctx context.Context, report Report) error {
 			// Finalize has real work even in mock: mark the journal complete is
 			// the runner's job, so all this half owes is to not lie about it.
@@ -650,6 +695,9 @@ func (e Environment) render(launch Launch) string {
 	}
 	if launch.Note != "" {
 		lines = append(lines, "muse-tui: "+launch.Note)
+	}
+	if launch.PairingAccess != "" {
+		lines = append(lines, "muse-tui: "+launch.PairingAccess)
 	}
 	if launch.Blocked {
 		// The named state, in words a person can act on, and where the action is.

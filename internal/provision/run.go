@@ -26,6 +26,20 @@ var ErrSkipped = errors.New("provision: skipped")
 // run resumes at exactly this step (swarm-8jdb).
 var ErrNeedsToken = errors.New("provision: waiting for the SDK token")
 
+// ErrNoted is how a step finishes and keeps its own sentence.
+//
+// ErrSkipped already carries a detail ("already active and enabled"), and that
+// detail is the only thing that makes an idempotent run checkable afterwards.
+// A step that DID something, or that stopped short without failing the launch,
+// needs the same thing: the journal is the record of what happened on this
+// machine, and "P5b pairing access: done" with no words is a receipt, not a
+// record (swarm-okq9).
+//
+// It is deliberately not an error class: a noted step is finished. Only
+// ErrSkipped and ErrNoted treat the error as carrying words; anything else is
+// still a failure the catalogue turns into a sentence.
+var ErrNoted = errors.New("provision: noted")
+
 // Report is how a step says it is moving. total <= 0 means no denominator
 // exists (the installer reports nothing), and the runner keeps the heartbeat.
 type Report func(done, total int, detail string)
@@ -142,6 +156,22 @@ func (r Runner) Run(ctx context.Context) (Result, error) {
 				detail = StepName(step) + " does not apply here"
 			}
 			journal.Skip(step, r.now(), detail)
+			if saveErr := Save(r.StateRoot, journal); saveErr != nil {
+				return Result{Journal: journal, Step: step}, saveErr
+			}
+			r.emit(Progress{Step: step, Done: doneCount(journal), Total: Total(),
+				Detail: StepName(step)})
+			continue
+		}
+		if errors.Is(err, ErrNoted) {
+			// Work was done, or was stopped short on purpose, and the step's own
+			// sentence is what the next reader needs. Same shape as ErrSkipped,
+			// different status: this one finished DONE.
+			detail := strings.TrimSpace(strings.TrimPrefix(err.Error(), ErrNoted.Error()+":"))
+			if detail == "" {
+				detail = StepName(step)
+			}
+			journal.Finish(step, r.now(), detail)
 			if saveErr := Save(r.StateRoot, journal); saveErr != nil {
 				return Result{Journal: journal, Step: step}, saveErr
 			}

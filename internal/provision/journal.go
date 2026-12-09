@@ -120,13 +120,19 @@ const (
 	SDKService   Step = "P3 sdk service"
 	SDKToken     Step = "P4 sdk token"
 	Pairing      Step = "P5 pairing window"
-	Verify       Step = "P6 verify"
-	Finalize     Step = "P7 finalize"
+	// PairingAccess is P5b: make the pairing readable by the user who runs the
+	// app (swarm-okq9). It is named after P5 rather than renumbering P6/P7
+	// because a step name is what the journal holds: renaming a step that a
+	// machine already recorded as done would make that record unreadable, and
+	// reordering must never do that (see the header).
+	PairingAccess Step = "P5b pairing access"
+	Verify        Step = "P6 verify"
+	Finalize      Step = "P7 finalize"
 )
 
 // Steps is the order the provisioner runs them in, and the total a progress
 // counter counts to.
-var Steps = []Step{Preflight, CoreArtifact, SDKService, SDKToken, Pairing, Verify, Finalize}
+var Steps = []Step{Preflight, CoreArtifact, SDKService, SDKToken, Pairing, PairingAccess, Verify, Finalize}
 
 // Status is how one step stands. Running and Failed are both unfinished: a
 // crash leaves a record running, and either state resumes at that step.
@@ -244,6 +250,41 @@ func (j *Journal) Block(step Step, now time.Time, detail string) {
 // Fail marks step failed, which leaves it as the step to resume at.
 func (j *Journal) Fail(step Step, now time.Time, detail string) {
 	j.set(step, Failed, now, detail)
+}
+
+// Reopen returns a finished step to Pending, so the next run repeats it.
+//
+// A step's record says what was true when it last ran, and one of them can stop
+// being true on a machine that has not changed its journal: the pairing file's
+// ownership is reset by an SDK reinstall, so "P5b pairing access" can be done
+// on a machine where the condition it established is gone (swarm-okq9). The
+// caller asks the cheap question first; this is how the answer turns back into
+// work.
+//
+// A step that is already pending, running, failed or blocked is left alone: it
+// already has work to do, and reopening it would rewrite the reason it stopped.
+// A journal that cannot be read is not repaired here - the runner reads it next
+// and reports its own typed failure, so this never becomes a second, different
+// story about the same file.
+func Reopen(stateRoot string, step Step) (bool, error) {
+	journal, err := Load(stateRoot)
+	if err != nil {
+		return false, err
+	}
+	switch journal.Status(step) {
+	case Done, Skipped:
+	default:
+		return false, nil
+	}
+	i := journal.index(step)
+	if i < 0 {
+		return false, nil
+	}
+	journal.Records[i] = Record{Step: step, Status: Pending}
+	if err := Save(stateRoot, journal); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // Next is the first step that is not done and not skipped, and false when

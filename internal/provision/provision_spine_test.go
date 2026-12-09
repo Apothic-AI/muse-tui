@@ -118,7 +118,7 @@ func TestKillingBetweenP2AndP3ResumesAtP3WithoutRedoingP2(t *testing.T) {
 			t.Fatalf("resumed run re-ran %q, which the journal already had as done", step)
 		}
 	}
-	want := []Step{SDKService, SDKToken, Pairing, Verify, Finalize}
+	want := []Step{SDKService, SDKToken, Pairing, PairingAccess, Verify, Finalize}
 	if len(ran) != len(want) {
 		t.Fatalf("ran %v, want %v", ran, want)
 	}
@@ -1056,6 +1056,12 @@ func launchEnv(t *testing.T, mock bool) Environment {
 		// refuses (swarm-l47d.11); a test that wants to measure that refusal
 		// clears this field deliberately.
 		EscalationPrefix: testEscalation,
+		// P5b reads the SDK's pairing state, and a test must describe the
+		// machine it provisions instead of reading the host's: an empty temp
+		// directory is "the SDK is not installed here", so the step skips and
+		// no escalation argv names a real path (swarm-okq9). The arms that
+		// exercise the repair set this to their own fixture.
+		PairingPath: filepath.Join(dir, "musegadget", "pairing.json"),
 	}
 	for _, d := range []string{env.DataRoot, env.StateRoot, env.CacheRoot, env.Home} {
 		if err := os.MkdirAll(d, 0o700); err != nil {

@@ -90,7 +90,7 @@ func TestTheWizardDrivesTheRealProvisionerAgainstATempRoot(t *testing.T) {
 		t.Fatal("the model still thinks a run is in progress")
 	}
 	body := squash(plain(strings.Join(m.provisionFrame(), "\n")))
-	if !strings.Contains(body, "7/7") {
+	if !strings.Contains(body, "8/8") {
 		t.Fatalf("the screen does not show the finished count:\n%s", body)
 	}
 }
@@ -241,13 +241,13 @@ func TestAProgressEventCannotContradictTheJournal(t *testing.T) {
 	m.provRunning = true
 	// A lying event: it claims every step is done.
 	m, _ = press(t, m, provProgressMsg{progress: provision.Progress{
-		Step: provision.SDKService, Done: 7, Total: 7, Detail: "installing the muse sdk",
+		Step: provision.SDKService, Done: 8, Total: 8, Detail: "installing the muse sdk",
 	}})
 	body := squash(plain(strings.Join(m.provisionFrame(), "\n")))
-	if !strings.Contains(body, "2/7") {
+	if !strings.Contains(body, "2/8") {
 		t.Fatalf("the event moved the count away from the journal:\n%s", body)
 	}
-	if strings.Contains(body, "7/7") {
+	if strings.Contains(body, "8/8") {
 		t.Fatalf("the screen shows a completion the journal does not have:\n%s", body)
 	}
 	// The rows after the running one are still hollow: no step was marked done.
@@ -295,7 +295,7 @@ func TestAStepDenominatorDoesNotMoveThePhaseCount(t *testing.T) {
 		Step: provision.SDKService, Done: 410, Total: 900, Detail: "downloading musegadget",
 	}})
 	body := squash(plain(strings.Join(m.provisionFrame(), "\n")))
-	if !strings.Contains(body, "2/7") {
+	if !strings.Contains(body, "2/8") {
 		t.Fatalf("the phase count is not the journal's:\n%s", body)
 	}
 	if !strings.Contains(body, "410/900") {
