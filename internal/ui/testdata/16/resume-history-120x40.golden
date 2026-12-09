@@ -1,15 +1,15 @@
 # golden tier=16 width=120
 [90m✦ muse · quality: 16 · session chat-123… · link: service · paired: no · theme: dark                                     [0m
-[1;37m>Chats   [0m[90m│[0m[37mSearch chats…                 [0m[90m│[0mMuse  New chat                                                                 
-[37m Search  [0m[90m│[0m[90m  menu: archived (1)          [0m[90m│[0m[1;90m—[0m [90mready[0m [90m·[0m [90menter to send[0m[37m                                                        [0m
+[1;37m>Chats   [0m[90m│[0m[1;90m MAIN CHAT                    [0m[90m│[0mMuse  New chat                                                                 
+[37m Search  [0m[90m│[0m[37m    Fix the build             [0m[90m│[0m[1;90m—[0m [90mready[0m [90m·[0m [90menter to send[0m[37m                                                        [0m
 [37m Feed    [0m[90m│[0m[90m──────────────────────────────[0m[90m│[0m[37m                                                                               [0m
-[37m Ideas   [0m[90m│[0m[1;90m MAIN CHAT                    [0m[90m│[0mConnected to muse-core over ACP. Session chat-123… — resumed from an earlier   
-[37m Goals   [0m[90m│[0m[37m    Fix the build             [0m[90m│[0mrun.                                                                           
-[37m Library [0m[90m│[0m[90m──────────────────────────────[0m[90m│[0m↺ restored history· session chat-123…· 3 event(s) from an earlier run          
-[37m Devices [0m[90m│[0m[1;90m SIDE CHATS              + new[0m[90m│[0m  replayed, not received now·read from Muse's stored chat history (direct Link)
-[37m         [0m[90m│[0m[37m    Read the plan             [0m[90m│[0myou  hello Muse                                                                
+[37m Ideas   [0m[90m│[0m[1;90m SIDE CHATS              + new[0m[90m│[0mConnected to muse-core over ACP. Session chat-123… — resumed from an earlier   
+[37m Goals   [0m[90m│[0m[37m    Read the plan             [0m[90m│[0mrun.                                                                           
+[37m Library [0m[90m│[0m[37m                              [0m[90m│[0m↺ restored history· session chat-123…· 3 event(s) from an earlier run          
+[37m Devices [0m[90m│[0m[90m (this chat is not recorded...[0m[90m│[0m  replayed, not received now·read from Muse's stored chat history (direct Link)
+[37m         [0m[90m│[0m[37m                              [0m[90m│[0myou  hello Muse                                                                
 [37m         [0m[90m│[0m[37m                              [0m[90m│[0mMuse  hello back                                                               
-[37m         [0m[90m│[0m[90m (this chat is not recorded...[0m[90m│[0myou  and again                                                                 
+[37m         [0m[90m│[0m[37m                              [0m[90m│[0myou  and again                                                                 
 [37m         [0m[90m│[0m[37m                              [0m[90m│[0mType a message, or /help for Muse commands.                                    
 [37m         [0m[90m│[0m[37m                              [0m[90m│[0m                                                                               
 [37m         [0m[90m│[0m[37m                              [0m[90m│[0m                                                                               

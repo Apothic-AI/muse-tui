@@ -1,15 +1,15 @@
 # golden tier=mono width=120
 * muse - quality: mono - session chat-123... - link: service - paired: no - theme: dark                                 
->Chats   |Search chats...               |Muse  New chat                                                                 
- Search  |  menu: archived (1)          |- ready - enter to send                                                        
+>Chats   | MAIN CHAT                    |Muse  New chat                                                                 
+ Search  |    Fix the build             |- ready - enter to send                                                        
  Feed    |------------------------------|                                                                               
- Ideas   | MAIN CHAT                    |Connected to muse-core over ACP. Session chat-123... - resumed from an earlier 
- Goals   |    Fix the build             |run.                                                                           
- Library |------------------------------|^ restored history- session chat-123...- 3 event(s) from an earlier run        
- Devices | SIDE CHATS              + new|  replayed, not received now-read from Muse's stored chat history (direct Link)
-         |    Read the plan             |you  hello Muse                                                                
+ Ideas   | SIDE CHATS              + new|Connected to muse-core over ACP. Session chat-123... - resumed from an earlier 
+ Goals   |    Read the plan             |run.                                                                           
+ Library |                              |^ restored history- session chat-123...- 3 event(s) from an earlier run        
+ Devices | (this chat is not recorded...|  replayed, not received now-read from Muse's stored chat history (direct Link)
+         |                              |you  hello Muse                                                                
          |                              |Muse  hello back                                                               
-         | (this chat is not recorded...|you  and again                                                                 
+         |                              |you  and again                                                                 
          |                              |Type a message, or /help for Muse commands.                                    
          |                              |                                                                               
          |                              |                                                                               
