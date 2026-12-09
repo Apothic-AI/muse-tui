@@ -87,6 +87,11 @@ type Options struct {
 	// one. It exists for building a target series you are not running; such a tree
 	// refuses to run here, by design, so the caller has to say so out loud.
 	AllowForeignPython bool
+	// Ldflags is passed to the go build that produces the TUI binary, so the tree
+	// carries the version and commit the release was built from (-X main.Version,
+	// -X main.Commit). Empty means the binary keeps the defaults in main.go, which
+	// is what a developer build wants.
+	Ldflags string
 }
 
 // builderFacts are the keys THIS PACKAGE needs to read, decoded from the builder's
@@ -169,7 +174,12 @@ func Build(ctx context.Context, o Options) (Tree, error) {
 	}
 
 	binary := filepath.Join(root, BinaryName)
-	if out, err := run(ctx, module, "go", "build", "-trimpath", "-o", binary, "."); err != nil {
+	buildArgs := []string{"build", "-trimpath"}
+	if o.Ldflags != "" {
+		buildArgs = append(buildArgs, "-ldflags", o.Ldflags)
+	}
+	buildArgs = append(buildArgs, "-o", binary, ".")
+	if out, err := run(ctx, module, "go", buildArgs...); err != nil {
 		return Tree{}, fmt.Errorf("release: go build failed: %v: %s", err, firstLine(out))
 	}
 

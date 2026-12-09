@@ -21,11 +21,12 @@ func main() {
 	out := flag.String("out", "dist/release", "output tree")
 	python := flag.String("python", "", "interpreter used to build; empty means the one the runtime pins (python3 on /usr/bin:/bin)")
 	foreign := flag.Bool("allow-foreign-python", false, "build for an interpreter the runtime does not use (the tree will refuse to run here)")
+	ldflags := flag.String("ldflags", "", "passed to the TUI's go build, e.g. -X main.Version=0.1.0 -X main.Commit=4722b9d")
 	flag.Parse()
 
 	t, err := release.Build(context.Background(), release.Options{
 		ModuleDir: *module, CoreDir: *core, OutDir: *out, Python: *python,
-		AllowForeignPython: *foreign,
+		AllowForeignPython: *foreign, Ldflags: *ldflags,
 	})
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)

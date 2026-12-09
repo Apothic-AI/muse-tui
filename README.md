@@ -28,12 +28,20 @@ Talk to your Muse over the Agent Client Protocol. It spawns `muse-core`
 ## 🚀 Run
 
 ```sh
-go run .                       # TUI, mock Link transport (default)
-MUSE_LINK_TRANSPORT=real go run .   # live Muse, needs a paired gadget
+# Installed release binary (make install at the repository root). No flags: the
+# core selects the musegadget service socket, which is the ordinary live path.
+muse
+muse --mock                    # no gadget: deterministic mock Link, replies labelled [mock link]
+muse --version                 # version and commit the release was built from
+
+# Developer form, from this directory:
+go run .                       # live (the default since swarm-erj.45)
+go run . --mock                # mock Link
 ```
 
-`muse-core` is found via `--core` (default: `../muse-core/run.sh` if it
-exists, else `muse-core` on PATH).
+`muse-core` is resolved from the app's own tree (`<exedir>/core/current`, the bundled
+tier), then the app-managed install, and only then a checkout; `--core` overrides all of
+them. A release tree is built by `make install` at the repository root.
 
 ## ✅ Headless end-to-end check (no TTY needed)
 

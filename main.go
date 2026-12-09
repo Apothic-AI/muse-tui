@@ -34,11 +34,15 @@ import (
 	"github.com/Apothic-AI/muse-tui/internal/wizard"
 )
 
-// Version and coreProtocol are this app's half of the version contract:
+// Version, Commit and coreProtocol are this app's half of the version contract:
 // --version prints "muse-tui <version> protocol <int>" on one line, the same
-// shape muse-core prints, so a bug report can carry both.
-const (
+// shape muse-core prints, so a bug report can carry both. Version and Commit are
+// VARIABLES so a release build stamps them (-ldflags -X main.Version=..., -X
+// main.Commit=...); `make install` at the repository root is that build. A plain
+// `go build` keeps the defaults below, and an empty Commit is simply not printed.
+var (
 	Version      = "0.1.0"
+	Commit       = ""
 	coreProtocol = 1
 )
 
@@ -71,7 +75,11 @@ func main() {
 	flag.Parse()
 
 	if *showVersion {
-		fmt.Printf("muse-tui %s protocol %d\n", Version, coreProtocol)
+		line := fmt.Sprintf("muse-tui %s protocol %d", Version, coreProtocol)
+		if Commit != "" {
+			line += " commit " + Commit
+		}
+		fmt.Println(line)
 		return
 	}
 	if *mock && *real {
