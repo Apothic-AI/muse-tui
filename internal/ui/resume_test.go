@@ -91,8 +91,11 @@ func TestStartFallbackShowsTheReason(t *testing.T) {
 	}
 }
 
-// /new persists: a new chat that is not recorded cannot be resumed next launch.
-func TestNewSessionRecordsTheIDForTheNextLaunch(t *testing.T) {
+// A minted chat is NOT recorded at mint time: session/new returns an id a live
+// Muse does not have until the first send, so storing it would make the next
+// launch resume a chat that was never created (swarm-c8b4). The first answered
+// turn is what records it.
+func TestFirstAnsweredTurnRecordsTheID(t *testing.T) {
 	var saved []string
 	m := New(nil, Start{SessionID: "old-1", Transport: "mock", Save: func(id string) error {
 		saved = append(saved, id)
@@ -103,26 +106,47 @@ func TestNewSessionRecordsTheIDForTheNextLaunch(t *testing.T) {
 	if updated.sessionID != "new-2" {
 		t.Fatalf("session id after /new = %q, want new-2", updated.sessionID)
 	}
+	if len(saved) != 0 {
+		t.Fatalf("a mint was recorded before it was usable: %v", saved)
+	}
+	// Muse answers in it: now the id names a chat a resume can find.
+	next, _ = updated.Update(promptDoneMsg{stopReason: "end_turn"})
+	updated = next.(Model)
 	if len(saved) != 1 || saved[0] != "new-2" {
-		t.Fatalf("recorded ids = %v, want exactly [new-2]", saved)
+		t.Fatalf("recorded ids = %v, want exactly [new-2] after the first answer", saved)
 	}
 	if !strings.Contains(join(updated), "relaunching resumes this chat") {
-		t.Fatalf("a recorded new session does not say it will be resumed:\n%s", join(updated))
+		t.Fatalf("a recorded session does not say it will be resumed:\n%s", join(updated))
 	}
 }
 
-// A mint whose id cannot be recorded must not promise a resume it cannot keep.
-func TestNewSessionSaysWhenItCannotBeRecorded(t *testing.T) {
-	m := New(nil, Start{SessionID: "old-1", Transport: "mock", Save: func(string) error {
+// A cancelled turn did not create anything on the Link side, so it must not
+// record the id either.
+func TestCancelledTurnDoesNotRecordTheID(t *testing.T) {
+	var saved []string
+	m := New(nil, Start{SessionID: "old-1", Transport: "mock", Save: func(id string) error {
+		saved = append(saved, id)
+		return nil
+	}})
+	next, _ := m.Update(promptDoneMsg{stopReason: "cancelled"})
+	if len(saved) != 0 {
+		t.Fatalf("a cancelled turn recorded %v", saved)
+	}
+	_ = next
+}
+
+// A session whose id cannot be recorded must not promise a resume it cannot keep.
+func TestUnrecordableSessionSaysSoWhenItIsAnswered(t *testing.T) {
+	m := New(nil, Start{SessionID: "new-3", Transport: "mock", Save: func(string) error {
 		return errStateReadOnly
 	}})
-	next, _ := m.Update(newSessionMsg{sessionID: "new-3"})
+	next, _ := m.Update(promptDoneMsg{stopReason: "end_turn"})
 	text := join(next.(Model))
 	if !strings.Contains(text, "could not be recorded") {
-		t.Fatalf("an unrecorded new session is not reported:\n%s", text)
+		t.Fatalf("an unrecorded session is not reported:\n%s", text)
 	}
 	if strings.Contains(text, "relaunching resumes this chat") {
-		t.Fatalf("an unrecorded new session promised a resume:\n%s", text)
+		t.Fatalf("an unrecorded session promised a resume:\n%s", text)
 	}
 }
 

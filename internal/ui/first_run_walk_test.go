@@ -116,9 +116,10 @@ func typeLine(t *testing.T, m Model, line string) Model {
 // name that said "real launch" would travel into a status report as a claim this
 // test cannot support.
 func TestFirstRunWalkLadderOpensOnAnUnpairedLaunch(t *testing.T) {
-	m := launchModel(t, "real", false)
+	m := withRead(launchModel(t, "real", false), "real", false, false, "")
 
-	// The startup rule the app runs at launch: the ladder, not an opener.
+	// The startup rule the app runs at launch: the ladder, not an opener. It
+	// decides on the first link/status read (swarm-c8b4).
 	m.MaybeAutoOpenWizard()
 
 	if m.wizard == nil {

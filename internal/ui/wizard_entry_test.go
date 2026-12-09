@@ -23,6 +23,18 @@ func launchModel(t *testing.T, transport string, paired bool) Model {
 	return m
 }
 
+// withRead gives the model the first link/status answer: the startup rule decides
+// on a read, never on the launch's own pairing flag (swarm-c8b4).
+func withRead(m Model, transport string, paired, registered bool, nodeID string) Model {
+	m.surfaces = NewSurfaces(80, 20, SessionFacts{Transport: transport, Paired: paired}, nil)
+	m.surfaces.devices.read = true
+	m.surfaces.devices.transport = transport
+	m.surfaces.devices.paired = paired
+	m.surfaces.devices.registered = registered
+	m.surfaces.devices.nodeID = nodeID
+	return m
+}
+
 // A mock launch never opens the wizard by itself: mock is the developer path and
 // everything is unlinked there, so auto-opening would trap every developer.
 func TestMockNeverAutoOpens(t *testing.T) {
@@ -45,7 +57,7 @@ func TestMockNeverAutoOpens(t *testing.T) {
 // A real unlinked launch opens at S0, and an explicit /link still opens it later:
 // the startup rule is once, the invitation is not.
 func TestAutoOpenOnlyOnce(t *testing.T) {
-	m := launchModel(t, "real", false)
+	m := withRead(launchModel(t, "real", false), "real", false, false, "")
 	m.MaybeAutoOpenWizard()
 	if m.wizard == nil {
 		t.Fatal("a real unlinked launch did not open the wizard")
@@ -81,13 +93,52 @@ func TestAutoOpenOnlyOnce(t *testing.T) {
 // connecting, skipping token and pairing: re-entering them could replace a working
 // pairing.
 func TestPairedNotRegisteredOpensAtConnecting(t *testing.T) {
-	m := launchModel(t, "real", true)
+	m := withRead(launchModel(t, "real", true), "real", true, false, "")
 	m.MaybeAutoOpenWizard()
 	if m.wizard == nil {
 		t.Fatal("a paired but unregistered launch did not open the wizard")
 	}
 	if m.wizard.step != wizard.Register {
 		t.Fatalf("opened at %s, want %s", m.wizard.step, wizard.Register)
+	}
+}
+
+// The shape Tom's machine actually reports: registered over the live service with
+// node_id null. It is not L3 (the ladder wants a node id), but it IS registered,
+// so no wizard opens and the missing node id is said in one line instead of
+// trapping the person behind a screen whose exit condition can never hold
+// (swarm-c8b4).
+func TestRegisteredWithoutNodeIDOpensNothingAndSaysWhy(t *testing.T) {
+	m := withRead(launchModel(t, "service", true), "service", true, true, "")
+	m.MaybeAutoOpenWizard()
+	if m.wizard != nil {
+		t.Fatalf("a registered machine opened the wizard at %s", m.wizard.step)
+	}
+	body := strings.Join(m.messages, "\n")
+	if !strings.Contains(body, "registered with Muse") {
+		t.Fatalf("transcript does not say the machine is registered: %q", body)
+	}
+	if !strings.Contains(body, "no node id") {
+		t.Fatalf("transcript does not name the missing node id: %q", body)
+	}
+}
+
+// A wizard that is already open closes itself when the read that lands says the
+// machine is registered. A wizard a person cannot dismiss is not a wizard.
+func TestOpenWizardClosesWhenTheReadSaysRegistered(t *testing.T) {
+	m := withRead(launchModel(t, "service", true), "service", true, false, "")
+	m.MaybeAutoOpenWizard()
+	if m.wizard == nil || m.wizard.step != wizard.Register {
+		t.Fatalf("setup: wizard = %+v, want an open S5", m.wizard)
+	}
+	// The read lands: the service has registered this machine since the launch.
+	status := DeviceStatus{read: true, transport: "service", paired: true, registered: true}
+	m2, _ := press(t, m, devicesMsg{status: status})
+	if m2.wizard != nil {
+		t.Fatalf("the wizard stayed open at %s after the read said registered", m2.wizard.step)
+	}
+	if body := strings.Join(m2.messages, "\n"); !strings.Contains(body, "registered with Muse") {
+		t.Fatalf("closing the wizard said nothing in the transcript: %q", body)
 	}
 }
 

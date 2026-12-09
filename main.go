@@ -412,6 +412,12 @@ func main() {
 		Paired:    paired,
 		MuseName:  museName,
 		Resumed:   opened.Resumed,
+		// Recorded says whether this id is already on disk. A minted id is not:
+		// session/new mints a chat a live Muse does not have until the first
+		// send, and persisting it early is what made every relaunch print a
+		// resume error (swarm-c8b4). The model records it once a turn in it
+		// has been answered.
+		Recorded:  opened.Recorded,
 		History:   opened.History,
 		Notes:     opened.Notes,
 		Save:      store.Write,

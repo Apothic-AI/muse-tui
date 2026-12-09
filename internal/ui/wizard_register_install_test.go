@@ -15,6 +15,7 @@ package ui
 // next blocked step is covered without a fixture that names the token step.
 
 import (
+	"errors"
 	"strings"
 	"testing"
 
@@ -185,5 +186,61 @@ func TestTheLadderReadsTheRecordFromDisk(t *testing.T) {
 	m2.openWizard(wizard.Register)
 	if body := registerFrameText(m2); !isWaitingRegisterFrame(body) {
 		t.Fatalf("a finished record on disk and the frame does not wait on the registration:\n%s", body)
+	}
+}
+
+// skippedJournal is the shape Tom's provision.json has: the install is COMPLETE and
+// the four live steps that would register this machine were SKIPPED. A complete
+// record with skipped live steps is not "still working on it" - it is "this install
+// will never register this machine", and S5 must not wait on it (swarm-c8b4).
+func skippedJournal() provision.Journal {
+	journal := provision.NewJournal()
+	for _, step := range []provision.Step{provision.Preflight, provision.CoreArtifact, provision.Finalize} {
+		journal.Finish(step, fixedNow(), "")
+	}
+	for _, step := range []provision.Step{provision.SDKService, provision.SDKToken, provision.Pairing, provision.Verify} {
+		journal.Skip(step, fixedNow(), "provision: skipped")
+	}
+	journal.Complete = true
+	return journal
+}
+
+// The registration wait with no producer: the record says P3-P6 were skipped, so
+// nothing will register the machine. The frame must say that and offer the install
+// step, never sit on "registering this machine".
+func TestASkippedRegistrationDoesNotWait(t *testing.T) {
+	m := registerAt(t, skippedJournal())
+	body := registerFrameText(m)
+	if isWaitingRegisterFrame(body) {
+		t.Fatalf("S5 waits for a registration its own record says was skipped:\n%s", body)
+	}
+	if !strings.Contains(body, "skipped") {
+		t.Fatalf("the frame does not say the registering steps were skipped:\n%s", body)
+	}
+	if !strings.Contains(body, "enter to the install step") {
+		t.Fatalf("the frame does not offer the step that fixes it:\n%s", body)
+	}
+	// The key the copy names must do what the copy says.
+	next, _ := press(t, m, tea.KeyMsg{Type: tea.KeyEnter})
+	if next.wizard == nil || next.wizard.step != wizard.Provision {
+		t.Fatalf("enter on the unfunded screen went to %+v, want the install step", next.wizard)
+	}
+}
+
+// A failed status read is not a pairing problem, and the screen must not send a
+// person to re-pair a machine when the only fault is that nothing answered.
+func TestAFailedStatusReadIsNotAPairing(t *testing.T) {
+	m := launchModel(t, wizard.TransportService, false)
+	m = sized(t, m, 100, 40)
+	m.surfaces = NewSurfaces(100, 20, SessionFacts{Transport: wizard.TransportService}, nil)
+	m.surfaces.devices.read = true
+	m.surfaces.devices.statusErr = errors.New("muse-core closed the connection")
+	m.openWizard(wizard.Register)
+	body := registerFrameText(m)
+	if !strings.Contains(body, "could not be read") {
+		t.Fatalf("a failed read is not named as a read failure:\n%s", body)
+	}
+	if strings.Contains(body, "Missing: a pairing") {
+		t.Fatalf("a failed read is reported as a missing pairing:\n%s", body)
 	}
 }

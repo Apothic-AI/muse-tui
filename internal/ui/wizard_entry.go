@@ -12,6 +12,7 @@ package ui
 
 import (
 	"fmt"
+	"strings"
 
 	tea "github.com/charmbracelet/bubbletea"
 
@@ -135,12 +136,17 @@ type wizardBlock struct {
 func (m Model) wizardStatus() wizard.Status {
 	// One read for the ladder, the header and the step's facts (swarm-ch33).
 	link := m.linkFacts()
+	var readErr error
+	if m.surfaces != nil {
+		readErr = m.surfaces.devices.statusErr
+	}
 	return wizard.Status{
 		Transport:  link.Transport,
 		Paired:     link.Paired,
 		Registered: link.Registered,
 		NodeID:     link.NodeID,
 		Detail:     link.Detail,
+		Err:        readErr,
 		Mode:       m.transport,
 	}
 }
@@ -172,6 +178,11 @@ func (m *Model) openWizard(step wizard.StepID) {
 	m.messages = append(m.messages, frame...)
 	m.input.Placeholder = wizardHint()
 	m.render()
+	if step == wizard.Register {
+		// S5 is a clocked wait: arm its bound and issue the first read now, or the
+		// step is a still picture of the launch's facts (swarm-c8b4).
+		m.enterRegister()
+	}
 }
 
 // replaceWizard swaps the open block for another step's frame.
@@ -287,14 +298,81 @@ func (m Model) WizardAutoOpened() bool { return m.wizardAutoOpened }
 // maybeAutoOpenWizard is the startup rule. Real mode below L3 opens; mock never
 // does; and it opens at most once per session, because a wizard that reopens after
 // a dismiss is a wizard nobody can dismiss.
+//
+// It decides on the first link/status READ, not on the launch's own pairing flag:
+// the launch knows it is paired but not whether Muse has registered this machine,
+// and opening on that guess is how a registered machine got an S5 it could never
+// satisfy (swarm-c8b4).
 func (m *Model) maybeAutoOpenWizard() {
-	level := wizard.Classify(m.wizardStatus())
+	if m.wizardAutoOpened {
+		return
+	}
+	if m.surfaces == nil || !m.surfaces.devices.read {
+		return
+	}
+	status := m.wizardStatus()
+	if wizard.Registered(status) {
+		// The machine is registered, so there is no wizard to show and none to
+		// trap: say the one thing that is still missing, once, and stop.
+		m.wizardAutoOpened = true
+		m.noteRegisteredMachine(status)
+		return
+	}
+	level := wizard.Classify(status)
 	step, open := wizard.ShouldAutoOpen(level, m.wizardAutoOpened)
 	if !open {
 		return
 	}
 	m.wizardAutoOpened = true
 	m.openWizard(step)
+}
+
+// maybeCloseRegisteredWizard closes an auto-opened wizard whose reason is gone:
+// link/status says this machine is registered over a live link.
+//
+// A wizard the person opened themselves (/link) is theirs to close, and one they
+// have moved past the first steps is mid-task, so only the steps the startup rule
+// opens are closed here. Nothing waits for a keystroke: a wizard a person cannot
+// dismiss is a wizard, not a hang with better manners (swarm-c8b4).
+func (m *Model) maybeCloseRegisteredWizard() {
+	if m.wizard == nil || !m.wizardAutoOpened {
+		return
+	}
+	switch m.wizard.step {
+	case wizard.Readiness, wizard.Register:
+	default:
+		return
+	}
+	status := m.wizardStatus()
+	if !wizard.Registered(status) {
+		return
+	}
+	block := m.wizard
+	m.replaceRange(block.at, block.lines, []string{"", m.dim(registeredSentence(status))})
+	m.wizard = nil
+	m.input.Placeholder = inputHint
+	if m.working {
+		m.input.Placeholder = workingHint
+	}
+	m.render()
+}
+
+// noteRegisteredMachine says why no wizard opened, in one line. The node-id gap
+// is part of it: the ladder cannot call a machine linked without one, and hiding
+// that would make /status disagree with the absence of a wizard.
+func (m *Model) noteRegisteredMachine(status wizard.Status) {
+	m.messages = append(m.messages, m.dim(registeredSentence(status)))
+	m.render()
+}
+
+// registeredSentence is the one sentence the transcript gets for a registered
+// machine: what stands, and what the service did not report.
+func registeredSentence(status wizard.Status) string {
+	line := "this machine is registered with Muse - no linking wizard is needed"
+	if strings.TrimSpace(status.NodeID) == "" {
+		line += "; link/status reported no node id"
+	}
+	return line
 }
 
 // linkCmd is /link: an explicit request, so it opens even in mock (that is the

@@ -288,10 +288,36 @@ func (m Model) linkFacts() wizard.RegistrationFacts {
 	}
 	if d.statusErr != nil {
 		// A failed status read is not a fact: it is the reason there are no facts, and
-		// RegistrationOf blocks on it rather than guessing.
+		// RegistrationOf blocks on it rather than guessing. ReadErr carries the reason
+		// separately so the screen can say "the read failed" instead of "a pairing is
+		// missing" - the two are different problems with different fixes (swarm-c8b4).
 		facts.Detail = d.statusErr.Error()
+		facts.ReadErr = d.statusErr.Error()
 	}
 	return facts
+}
+
+// registrationSkipped reports the install steps that would register this machine
+// and that the record says were skipped.
+//
+// A complete record whose P3-P6 are all skipped is an ordinary install shape (a
+// mock run, or a machine that never got the SDK service), and it is exactly the
+// case where S5's wait has no producer: nothing in the app will register this
+// machine, so "registering this machine" waits for an event that cannot happen.
+// The four steps are read from provision.Steps' vocabulary, never from a copy.
+func registrationSkipped(j provision.Journal) ([]string, bool) {
+	if !j.Complete {
+		return nil, false
+	}
+	live := []provision.Step{provision.SDKService, provision.SDKToken, provision.Pairing, provision.Verify}
+	names := make([]string, 0, len(live))
+	for _, step := range live {
+		if j.Status(step) != provision.Skipped {
+			return nil, false
+		}
+		names = append(names, provision.StepName(step))
+	}
+	return names, true
 }
 
 // registerFacts is S5's evidence: the same read the top bar renders, so the header and
@@ -502,7 +528,35 @@ func (m Model) registerFrame() []string {
 	if wizard.RegistrationOf(screen.Facts).Phase == wizard.RegBlocked {
 		return WizardRegisterBlockedScreen(t, g, mo, width, screen)
 	}
+	// A wait with no producer is a hang with better manners. When the install
+	// record says the steps that register this machine were skipped, waiting is
+	// not slow - it is impossible - so the screen names that and offers the step
+	// that fixes it (swarm-c8b4).
+	if skipped, ok := registrationSkipped(m.provJournal); ok {
+		return WizardRegisterUnfundedScreen(t, g, mo, width, screen, skipped)
+	}
 	return WizardRegisterScreen(t, g, mo, width, screen)
+}
+
+// WizardRegisterUnfundedScreen is S5 when nothing in this install will register
+// the machine.
+//
+// It is a FAILURE, not an attention line: the record is complete, the live steps
+// were skipped, and every second spent here is spent waiting for a producer that
+// does not exist. The action is the install step, because that is what runs them.
+func WizardRegisterUnfundedScreen(t Tokens, g Glyphs, mo Motion, width int, s RegisterScreen, skipped []string) []string {
+	body := []string{
+		"This machine is not registered, and nothing in this install will register it:",
+		"the install record marks these steps skipped: " + strings.Join(skipped, ", ") + ".",
+	}
+	return wizardScreen(t, g, mo, width, wizard.Register,
+		"Registration was skipped during the install.", body,
+		wizardNotice(t, g, frameBodyWidth(width), Notice{
+			Class: NoticeFailure,
+			What:  "the install finished without registering this machine",
+			Do:    "press enter to run the install step",
+			Kept:  "nothing has been registered with Muse yet",
+		}), "enter to the install step "+g.Text(GlyphSep)+" esc goes back", s.Mock)
 }
 
 // WizardRegisterWaitingOnInstallScreen is S5 when the install record says an earlier
@@ -540,8 +594,14 @@ func (m *Model) handleRegisterKey(msg tea.KeyMsg) (bool, tea.Cmd) {
 		return true, m.registerCmd()
 	case msg.Type == tea.KeyEnter:
 		// The step the copy names: enter goes to the step the record says is waiting,
-		// which is the only way this registration can ever finish (swarm-bl5y).
+		// which is the only way this registration can ever finish (swarm-bl5y). The
+		// same key runs the install when the record says the registering steps were
+		// skipped outright (swarm-c8b4).
 		if _, _, waiting := blockedStep(m.provJournal); waiting {
+			m.replaceWizard(wizard.Provision)
+			return true, nil
+		}
+		if _, skipped := registrationSkipped(m.provJournal); skipped {
 			m.replaceWizard(wizard.Provision)
 			return true, nil
 		}

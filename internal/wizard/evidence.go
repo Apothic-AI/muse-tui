@@ -109,6 +109,26 @@ func Classify(s Status) Level {
 	return LevelUnlinked
 }
 
+// Registered reports whether the service says this machine is registered over a
+// live link - the wizard's exit condition.
+//
+// It is deliberately weaker than LevelLinked: L3 also requires a node id, and a
+// service that answers registered:true with node_id:null (measured on this
+// machine, 2026-12-09) would otherwise keep an auto-opened wizard on screen
+// forever over a machine that is already talking to Muse. Registration is what
+// the wizard exists to obtain; a missing node id is a fact to say, not a reason
+// to hold the person inside a wizard (swarm-c8b4).
+func Registered(s Status) bool {
+	mode := strings.ToLower(strings.TrimSpace(s.Transport))
+	if mode == "" {
+		mode = strings.ToLower(strings.TrimSpace(s.Mode))
+	}
+	if s.Err != nil || !Live(mode) {
+		return false
+	}
+	return s.Paired && s.Registered
+}
+
 // LinkWords is the header's own wording for a level. It is the only place the
 // shell asks "what do I call this", so the header, the status line and the
 // wizard cannot disagree.

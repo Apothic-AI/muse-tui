@@ -106,7 +106,10 @@ func TestResolveLoadsTheStoredSession(t *testing.T) {
 	}
 }
 
-// No stored id is the ordinary first launch: mint, and record it for next time.
+// No stored id is the ordinary first launch: mint, and record NOTHING. A minted
+// id does not exist on a live Muse until the first send, so writing it here is
+// what made every relaunch ask to resume a chat that was never created
+// (swarm-c8b4). The caller records it once a turn in it has been answered.
 func TestResolveMintsWhenNoIDIsStored(t *testing.T) {
 	agent := &fakeAgent{minted: "fresh-1"}
 	store := storeAt(t, "")
@@ -130,8 +133,11 @@ func TestResolveMintsWhenNoIDIsStored(t *testing.T) {
 	if len(out.Notes) != 0 {
 		t.Fatalf("a first launch has nothing to report, got notes %v", out.Notes)
 	}
-	if got, err := store.Read(); err != nil || got != "fresh-1" {
-		t.Fatalf("stored id after mint = %q (err %v), want fresh-1 recorded for next launch", got, err)
+	if out.Recorded {
+		t.Fatal("a minted id must not be reported as recorded: it is not on disk and cannot be resumed yet")
+	}
+	if got, err := store.Read(); err != nil || got != "" {
+		t.Fatalf("stored id after mint = %q (err %v), want nothing recorded until the chat is usable", got, err)
 	}
 }
 
@@ -164,10 +170,38 @@ func TestResolveFallsBackAndSaysSoWhenLoadFails(t *testing.T) {
 	if !strings.Contains(note, "no Muse side chat") {
 		t.Fatalf("note %q must carry the agent's reason", note)
 	}
-	// The fallback id is recorded, so the next launch resumes the chat that is
-	// actually live rather than retrying the dead id forever.
-	if got, err := store.Read(); err != nil || got != "fresh-2" {
-		t.Fatalf("stored id after fallback = %q (err %v), want fresh-2", got, err)
+	// A load that failed for a reason OTHER than "Muse does not have this chat"
+	// (here: a plain error) leaves the stored id alone. The chat may still be
+	// there, and forgetting it would lose a resume a later launch could honour.
+	if got, err := store.Read(); err != nil || got != "chat-gone" {
+		t.Fatalf("stored id after a non-missing load failure = %q (err %v), want chat-gone kept", got, err)
+	}
+}
+
+// The resume Tom hit: the stored id names a chat Muse does not have, because it
+// was minted and persisted before the first send ever created it. The fallback
+// must be clean AND the dead id must be dropped, or every later launch repeats
+// the same resume (swarm-c8b4).
+func TestResolveForgetsAStoredIDMuseNoLongerHas(t *testing.T) {
+	agent := &fakeAgent{loadErr: acp.MissingSession("chat-gone"), minted: "fresh-5"}
+	store := storeAt(t, "chat-gone")
+
+	out, err := Resolve(agent, store)
+	if err != nil {
+		t.Fatalf("Resolve: %v", err)
+	}
+	if out.Resumed || out.SessionID != "fresh-5" || out.Recorded {
+		t.Fatalf("outcome = %+v, want a fresh, unrecorded session", out)
+	}
+	note := strings.Join(out.Notes, " ")
+	if !strings.Contains(note, "no longer exists in Muse") {
+		t.Fatalf("notes = %q, want the missing chat named in words a person can read", note)
+	}
+	if strings.Contains(note, "ACP error") {
+		t.Fatalf("notes = %q, want no wire code in a sentence shown to a person", note)
+	}
+	if got, err := store.Read(); err != nil || got != "" {
+		t.Fatalf("stored id after the missing-chat fallback = %q (err %v), want it cleared", got, err)
 	}
 }
 
@@ -193,26 +227,25 @@ func TestResolveSaysSoWhenTheStateFileCannotBeRead(t *testing.T) {
 	}
 }
 
-// A mint that cannot be recorded is still a working session, but the launch must
-// not promise a resume it cannot deliver.
-func TestResolveNotesAnUnrecordableMint(t *testing.T) {
-	dir := t.TempDir()
-	blocked := filepath.Join(dir, "blocked")
-	if err := os.WriteFile(blocked, []byte("not a directory\n"), 0o600); err != nil {
-		t.Fatalf("seed: %v", err)
-	}
+// A mint is never written, so a plain first launch leaves no id on disk and
+// prints no note about a write it never attempted. The chat becomes resumable
+// only when its first turn is answered (swarm-c8b4).
+func TestResolveKeepsAMintedIDOffDisk(t *testing.T) {
 	agent := &fakeAgent{minted: "fresh-4"}
+	store := storeAt(t, "")
 
-	out, err := Resolve(agent, Store{Path: filepath.Join(blocked, "last-session")})
+	out, err := Resolve(agent, store)
 	if err != nil {
 		t.Fatalf("Resolve: %v", err)
 	}
-	if out.SessionID != "fresh-4" {
-		t.Fatalf("session id = %q, want fresh-4", out.SessionID)
+	if out.SessionID != "fresh-4" || out.Recorded {
+		t.Fatalf("outcome = %+v, want the minted fresh-4 with Recorded=false", out)
 	}
-	note := strings.Join(out.Notes, " ")
-	if !strings.Contains(note, "could not be recorded") {
-		t.Fatalf("notes = %q, want the recording failure reported", note)
+	if len(out.Notes) != 0 {
+		t.Fatalf("notes = %v, want none: nothing was written", out.Notes)
+	}
+	if got, err := store.Read(); err != nil || got != "" {
+		t.Fatalf("stored id = %q (err %v), want nothing", got, err)
 	}
 }
 

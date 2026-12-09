@@ -91,7 +91,12 @@ func (m Model) restarting() bool { return m.restart != nil }
 // stop and the restart announcement the honest state is "gone, coming back",
 // and a clock that stopped there would draw a dead app.
 func (m Model) waiting() bool {
-	return m.busy() || m.surfacesLoading() || m.restarting() || (m.down && !m.gaveUp)
+	// An open wizard is a wait with a clock, even when the conversation is idle:
+	// S5's registration tick is what re-reads the link and lets the step advance
+	// or close. Without this, an auto-opened wizard never ticks, never re-reads
+	// and can never finish - the "registering this machine" screen Tom had to
+	// escape by hand (swarm-c8b4).
+	return m.busy() || m.surfacesLoading() || m.restarting() || m.wizard != nil || (m.down && !m.gaveUp)
 }
 
 // applySupervision folds one event into the model and says what it changes. The

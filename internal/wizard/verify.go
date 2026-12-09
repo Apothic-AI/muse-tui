@@ -27,6 +27,11 @@ type RegistrationFacts struct {
 	// Detail is the service's own explanation when it has one - the read that
 	// failed, or the durable state this account cannot read.
 	Detail string
+	// ReadErr is why the link could not be read, when the status call failed.
+	// It is NOT "not paired": a failed read says nothing about pairing, and a
+	// screen that turned it into "Missing: a pairing" sent people to re-pair a
+	// machine whose only problem was that nothing answered (swarm-c8b4).
+	ReadErr string
 	// Mock is true when the transport is the rehearsal, whatever Paired claims: a
 	// mock status that reports a pairing is a mock status, not a link.
 	Mock bool
@@ -108,6 +113,14 @@ func RegistrationOf(f RegistrationFacts) Registration {
 		r.Phase = RegBlocked
 		r.Missing = append(r.Missing, "a live link to Muse")
 		r.Blocked = "the link is not live, so Muse cannot see this machine"
+		return r
+	}
+	if strings.TrimSpace(f.ReadErr) != "" {
+		// No answer is not a negative answer. The reason is carried verbatim so
+		// the screen can say what failed instead of guessing at a pairing.
+		r.Phase = RegBlocked
+		r.Missing = append(r.Missing, "a reading of this machine's link")
+		r.Blocked = "the link status could not be read: " + strings.TrimSpace(f.ReadErr)
 		return r
 	}
 	if !f.Paired {

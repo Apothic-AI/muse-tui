@@ -55,8 +55,13 @@ type Model struct {
 	down    bool
 	gaveUp  bool
 	// save records the current session id so the next launch resumes this
-	// chat. /new and Ctrl+N call it; nil means nothing is recorded.
+	// chat. It is called when a turn in the chat is first answered, never at
+	// mint time; nil means nothing is recorded.
 	save func(string) error
+	// sessionRecorded is true once sessionID is on disk as the next launch's
+	// chat. A resumed chat starts true; a minted one becomes true after its
+	// first answered turn (swarm-c8b4).
+	sessionRecorded bool
 	// pendingWrite holds a /write that is waiting for the user to confirm
 	// replacing an existing file. While it is set, the next Enter answers it.
 	pendingWrite *writePlan
@@ -255,6 +260,12 @@ type Start struct {
 	Resumed bool
 	History []acp.Update
 
+	// Recorded is true when SessionID is already on disk as the next launch's
+	// chat. A minted id is not: session/new mints a chat a live Muse does not
+	// have until the first send, so the model records it only once a turn in
+	// this chat has been answered (swarm-c8b4).
+	Recorded bool
+
 	// Notes are honest statements about how the session was opened — a stored
 	// id that could not be read or resumed, an id that could not be recorded.
 	// They are shown once, up front, so a fallback never looks like a clean
@@ -262,8 +273,9 @@ type Start struct {
 	Notes []string
 
 	// Save records the current session id so the next launch resumes this
-	// chat. It runs when /new (or Ctrl+N) mints a new session; nil means the
-	// launch keeps no record.
+	// chat. It runs the first time a turn in this chat is answered - the first
+	// moment the id names a chat Muse actually has - and never at mint time.
+	// nil means the launch keeps no record.
 	Save func(string) error
 
 	// Chats is the app-owned chat index the shell lists. It contains only chats
@@ -314,9 +326,10 @@ func New(client *acp.Client, start Start) Model {
 	m := Model{
 		client: client, sessionID: start.SessionID, transport: start.Transport,
 		paired: start.Paired, museName: start.MuseName,
-		send: client.Extension,
-		save: start.Save,
-		core: &coreRef{c: client}, events: start.Events,
+		send:            client.Extension,
+		save:            start.Save,
+		sessionRecorded: start.Recorded,
+		core:            &coreRef{c: client}, events: start.Events,
 		sendFromClient: client != nil,
 		input:          ti, viewport: vp,
 		// The motion engine takes the tier this launch resolved, not a second
@@ -381,6 +394,29 @@ func startLines(start Start, t Tokens, g Glyphs) []string {
 	return lines
 }
 
+// recordSession writes the current chat id as the one the next launch resumes.
+//
+// It is called when a turn in this chat has been answered - the first moment the
+// id names a chat Muse actually has. Minting is not enough on a live Link: the
+// side chat is created by the first send, so a minted id persisted earlier is a
+// resume the next launch cannot honour (swarm-c8b4). ONE line either way: the
+// record working is not news, and the record failing must not be silent.
+func (m *Model) recordSession() {
+	if m.save == nil || m.sessionID == "" {
+		return
+	}
+	if err := m.save(m.sessionID); err != nil {
+		m.messages = append(m.messages, m.styles.warn.Render(fmt.Sprintf(
+			"%s session %s%s was answered but its id could not be recorded (%v) - the next launch will start fresh",
+			m.glyphsFor().Text(GlyphAttention), shortID(m.sessionID), m.ell(), err)))
+		m.render()
+		return
+	}
+	m.sessionRecorded = true
+	m.messages = append(m.messages, m.dim("this session is recorded - relaunching resumes this chat"))
+	m.render()
+}
+
 // restoredMarker is the single line that says this block is history from an
 // earlier run, which chat it belongs to, and why that is a mock-mode
 // capability: the mock Link keeps a chat's backlog on disk, while a live Muse
@@ -430,6 +466,19 @@ func (m Model) Init() tea.Cmd {
 		if capability := m.surfaces.Capability(); capability != nil {
 			cmds = append(cmds, capability)
 		}
+	}
+	if m.wizard != nil {
+		// The startup rule can open a step before the program runs. Every wizard
+		// wait has a clock, so the first tick has to be scheduled here or the
+		// open step never advances (swarm-c8b4).
+		m.motion = m.motion.With(SignalPulse, SignalClock)
+		cmds = append(cmds, m.tickCmd())
+	} else if !m.wizardAutoOpened && m.surfaces != nil && !m.pairingMock() {
+		// The startup rule decides on a link/status READ, so ask for one at
+		// launch: without this it would wait for a read only the Devices panel
+		// makes, and an unpaired machine would never be offered the wizard
+		// (swarm-c8b4).
+		cmds = append(cmds, devicesCmd(m.sender()))
 	}
 	return tea.Batch(cmds...)
 }
@@ -706,6 +755,12 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.working = false
 		m.step = ""
 		m.stepIndex, m.stepTotal = 0, 0
+		// The first answered turn is when a minted chat starts to exist on the
+		// Link side, so it is the first moment session/load can find it. A
+		// cancelled turn is not counted: nothing was created by it.
+		if !m.sessionRecorded && msg.stopReason != "cancelled" {
+			m.recordSession()
+		}
 		if msg.stopReason == "cancelled" {
 			m.messages = append(m.messages, m.dim(m.glyphsFor().Text(GlyphStop)+" stopped - stopReason: cancelled"))
 		}
@@ -752,15 +807,10 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.persistChats()
 		}
 		m.messages = append(m.messages, m.dim("New session "+shortID(msg.sessionID)+m.ell()+" - a fresh Muse side chat."))
-		if m.save != nil {
-			if err := m.save(msg.sessionID); err != nil {
-				m.messages = append(m.messages, m.styles.warn.Render(fmt.Sprintf(
-					"%s session %s%s was minted but its id could not be recorded (%v) - the next launch will start fresh",
-					m.glyphsFor().Text(GlyphAttention), shortID(msg.sessionID), m.ell(), err)))
-			} else {
-				m.messages = append(m.messages, m.dim("this session is recorded - relaunching resumes this chat"))
-			}
-		}
+		// Not recorded yet, deliberately: session/new mints an id a live Muse
+		// does not know until the first send, so storing it now would make the
+		// next launch ask to resume a chat that never existed (swarm-c8b4).
+		m.sessionRecorded = false
 		m.render()
 		return m, nil
 	case openWizardMsg:
@@ -807,6 +857,22 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.surfaces != nil {
 			m.surfaces.Apply(msg)
 		}
+		if m.wizard != nil {
+			// A read landing must redraw the open step: the block is a snapshot in
+			// the transcript, and without this the screen keeps saying "connecting"
+			// after the facts that decide it have arrived (swarm-c8b4). The close
+			// check comes first, so a machine that just answered registered does not
+			// get one more frame of a wizard it no longer needs.
+			m.maybeCloseRegisteredWizard()
+			if m.wizard != nil {
+				m.refreshWizard()
+			}
+			m.render()
+			return m, nil
+		}
+		// The startup rule waits for the first read, so it opens (or does not) on
+		// facts rather than on the launch's guess about registration.
+		m.maybeAutoOpenWizard()
 		return m, nil
 	case statusMsg:
 		m.messages = append(m.messages, m.dim(msg.text))

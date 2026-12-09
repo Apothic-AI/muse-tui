@@ -96,6 +96,21 @@ func (s Store) Read() (string, error) {
 	return strings.TrimSpace(string(raw)), nil
 }
 
+// Clear removes the stored id. A chat Muse no longer has will never load, and
+// leaving the id behind would make every later launch repeat a resume that
+// cannot succeed (swarm-c8b4). A missing file is not an error: there is nothing
+// to clear.
+func (s Store) Clear() error {
+	path, err := s.path()
+	if err != nil {
+		return err
+	}
+	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	return nil
+}
+
 // Write records id as the session to resume next launch, atomically, so a
 // killed process cannot leave a half-written id behind.
 func (s Store) Write(id string) error {
@@ -132,6 +147,13 @@ type Outcome struct {
 	// Resumed is true when SessionID came from an earlier run and
 	// session/load accepted it.
 	Resumed bool
+	// Recorded is true when SessionID is already on disk as the next launch's
+	// chat. A MINted id is deliberately not recorded: session/new mints a UUID
+	// that a live Muse does not know until the first send, so storing it at
+	// mint time makes the next launch ask to resume a chat that was never
+	// created - the resume error Tom saw on every relaunch (swarm-c8b4). The
+	// caller records it once a turn in this chat has been answered.
+	Recorded bool
 	// History is what session/load replayed for the resumed chat, in arrival
 	// order. It is restored history, not output produced in this run.
 	History []acp.Update
@@ -145,50 +167,64 @@ type Outcome struct {
 // Resolve decides how this launch opens its session: resume the chat an
 // earlier run minted when that chat can be loaded, otherwise mint a new one.
 //
-// A failed resume is never silent. An unreadable state file, a load the agent
-// refuses, or a fresh id that cannot be recorded all come back in Notes, so
-// the caller can say so in the transcript instead of presenting a clean start
-// over lost history.
+// A failed resume is never silent. An unreadable state file and a load the agent
+// refuses both come back in Notes, so the caller can say so in the transcript
+// instead of presenting a clean start over lost history.
+//
+// Resolve writes nothing. A minted id is recorded by the caller once the chat is
+// usable (the first answered prompt), and an id Muse no longer has is dropped
+// here so later launches stop retrying it (swarm-c8b4).
 //
 // Resolve returns an error only when no session could be opened at all, i.e.
 // session/new itself failed.
 func Resolve(agent Agent, store Store) (Outcome, error) {
 	stored, err := store.Read()
 	if err != nil {
-		return mint(agent, store, fmt.Sprintf(
-			"could not read the stored session id (%v) — starting a new chat", err))
+		out, merr := mint(agent)
+		out.Notes = append([]string{fmt.Sprintf(
+			"could not read the stored session id (%v) — starting a new chat", err)}, out.Notes...)
+		return out, merr
 	}
 	if stored == "" {
-		return mint(agent, store, "")
+		return mint(agent)
 	}
 
 	history, err := agent.LoadSession(stored, "")
 	if err != nil {
-		return mint(agent, store, fmt.Sprintf(
-			"session %s… could not be resumed (%v) — starting a new chat instead",
-			short(stored), err))
+		notes := []string{}
+		if acp.IsMissingSession(err) {
+			// The chat this id names is gone, and a gone chat never loads.
+			// Dropping the id is what stops every later launch repeating a
+			// resume that cannot succeed; a load that failed for any OTHER
+			// reason (the link is down, the core restarted) leaves the id
+			// alone, because that chat may still be there.
+			note := fmt.Sprintf(
+				"session %s… no longer exists in Muse — starting a new chat instead", short(stored))
+			if cerr := store.Clear(); cerr != nil {
+				note += fmt.Sprintf(" (the old id could not be cleared: %v)", cerr)
+			}
+			notes = append(notes, note)
+		} else {
+			notes = append(notes, fmt.Sprintf(
+				"session %s… could not be resumed (%v) — starting a new chat instead",
+				short(stored), err))
+		}
+		out, merr := mint(agent)
+		out.Notes = append(notes, out.Notes...)
+		return out, merr
 	}
-	return Outcome{SessionID: stored, Resumed: true, History: inOrder(history, stored)}, nil
+	return Outcome{SessionID: stored, Resumed: true, Recorded: true, History: inOrder(history, stored)}, nil
 }
 
-// mint opens a fresh chat and records its id, carrying reason into Notes when
-// the caller has something honest to report about the resume that did not
-// happen.
-func mint(agent Agent, store Store, reason string) (Outcome, error) {
+// mint opens a fresh chat. It does not record the id: the chat exists on a live
+// Muse only after the first send, so an id stored now would be a resume the next
+// launch cannot honour (swarm-c8b4).
+func mint(agent Agent) (Outcome, error) {
 	id, err := agent.NewSession("")
 	if err != nil {
 		return Outcome{}, err
 	}
-	out := Outcome{SessionID: id}
-	if reason != "" {
-		out.Notes = append(out.Notes, reason)
-	}
-	if err := store.Write(id); err != nil {
-		out.Notes = append(out.Notes, fmt.Sprintf(
-			"session %s… was minted but its id could not be recorded (%v) — the next launch will not resume it",
-			short(id), err))
-	}
-	return out, nil
+	return Outcome{SessionID: id}, nil
 }
 
 // inOrder keeps the replayed history in arrival order, dropping only updates
