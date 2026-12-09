@@ -1,0 +1,265 @@
+package ui
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/Apothic-AI/muse-tui/internal/relay"
+)
+
+// uiRelayFixture writes a tree in the SHIPPED manifest shape: per-file hashes
+// under files{}, surfaces.feed null, no dump block. A fixture built to the
+// contract's prose would exercise a document Muse does not write.
+func uiRelayFixture(t *testing.T, spaces map[string]map[string][]byte, generatedAt string, feedJSON []byte) (dir string, feedEntry *relay.FeedEntry) {
+	t.Helper()
+	dir = t.TempDir()
+	var entries []relay.SpaceEntry
+	for slug, files := range spaces {
+		spaceDir := filepath.Join(dir, relay.SpacesDir, slug)
+		if err := os.MkdirAll(spaceDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		entry := relay.SpaceEntry{Slug: slug, Title: strings.ToUpper(slug[:1]) + slug[1:], UpdatedAt: "2026-11-29T01:50:46Z", Files: map[string]relay.FileEntry{}}
+		for name, body := range files {
+			if err := os.WriteFile(filepath.Join(spaceDir, name), body, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			sum := sha256.Sum256(body)
+			entry.Files[name] = relay.FileEntry{Bytes: int64(len(body)), SHA256: hex.EncodeToString(sum[:])}
+			entry.Bytes += int64(len(body))
+		}
+		entries = append(entries, entry)
+	}
+	for i := 1; i < len(entries); i++ {
+		for j := i; j > 0 && entries[j].Slug < entries[j-1].Slug; j-- {
+			entries[j], entries[j-1] = entries[j-1], entries[j]
+		}
+	}
+	if feedJSON != nil {
+		if err := os.WriteFile(filepath.Join(dir, relay.FeedName), feedJSON, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		sum := sha256.Sum256(feedJSON)
+		feedEntry = &relay.FeedEntry{Count: 2, SHA256: hex.EncodeToString(sum[:])}
+	}
+	m := relay.Manifest{GeneratedAt: generatedAt, Surfaces: relay.Surfaces{Spaces: entries, Feed: feedEntry}}
+	raw, err := json.MarshalIndent(m, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, relay.ManifestName), raw, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return dir, feedEntry
+}
+
+func standardUISpace() map[string][]byte {
+	return map[string][]byte{
+		relay.IndexFile: []byte("<!doctype html><p>hello</p>"),
+		relay.SpaceFile: []byte("{}"),
+		relay.IconFile:  []byte("RIFF"),
+	}
+}
+
+func relayText(lines []panelLine) string {
+	var b strings.Builder
+	for _, ln := range lines {
+		b.WriteString(ln.text)
+		b.WriteString("\n")
+	}
+	return b.String()
+}
+
+// The Spaces panel: age line, verified count, rows, and the selector.
+func TestSpacesPanelFromSyncedTree(t *testing.T) {
+	dir, _ := uiRelayFixture(t, map[string]map[string][]byte{
+		"affiliate-marketing-gaps": standardUISpace(),
+		"agent-hub":                standardUISpace(),
+	}, "2026-12-09T08:19:43Z", nil)
+
+	state := t.TempDir()
+	host := NewRelayHost(state, dir)
+	now := time.Date(2026, 12, 9, 8, 31, 43, 0, time.UTC)
+	src := host.Refresh(now)
+	if src.Snapshot == nil {
+		t.Fatalf("no snapshot: %v", src.Err)
+	}
+
+	s := NewSurfaces(96, 30, SessionFacts{}, nil)
+	s.SetRelay(src)
+	body := relayText(s.relayLines(surfaceByID(SurfaceSpaces)))
+
+	for _, want := range []string{
+		"synced 12m ago · 2026-12-09 08:19Z",
+		"2 space(s) verified",
+		"Affiliate-marketing-gaps",
+		"Agent-hub",
+		"from " + dir,
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("spaces panel missing %q in:\n%s", want, body)
+		}
+	}
+	if !strings.Contains(body, "› ") {
+		t.Errorf("no row selector drawn:\n%s", body)
+	}
+	if !strings.Contains(body, "no dump record") {
+		t.Errorf("spaces panel does not state the missing dump block:\n%s", body)
+	}
+}
+
+// The Feed panel degrades honestly: no feed.json means "not synced yet", never
+// an empty list of items.
+func TestFeedPanelDegradesHonestly(t *testing.T) {
+	dir, _ := uiRelayFixture(t, map[string]map[string][]byte{"a": standardUISpace()}, "2026-12-09T08:19:43Z", nil)
+	host := NewRelayHost(t.TempDir(), dir)
+	src := host.Refresh(time.Date(2026, 12, 9, 9, 0, 0, 0, time.UTC))
+	s := NewSurfaces(96, 30, SessionFacts{}, nil)
+	s.SetRelay(src)
+
+	body := relayText(s.relayLines(surfaceByID(SurfaceFeed)))
+	for _, want := range []string{"⚠ not synced yet", "Muse's feed read leg is deferred", "an empty feed panel would look like a feed with no items"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("feed panel missing %q in:\n%s", want, body)
+		}
+	}
+	if s.State(SurfaceFeed) == PanelReady {
+		t.Error("feed panel reports ready with no feed source")
+	}
+}
+
+// The Feed panel renders once a verified feed.json lands.
+func TestFeedPanelFromSyncedJSON(t *testing.T) {
+	feed := []byte("{\"items\":[{\"title\":\"First idea\",\"body\":\"A thing worth doing\",\"created_at\":\"2026-12-09T08:00:00Z\"},{\"title\":\"Second\",\"summary\":\"Another\"}]}")
+	dir, _ := uiRelayFixture(t, map[string]map[string][]byte{"a": standardUISpace()}, "2026-12-09T08:19:43Z", feed)
+	host := NewRelayHost(t.TempDir(), dir)
+	src := host.Refresh(time.Date(2026, 12, 9, 9, 0, 0, 0, time.UTC))
+	s := NewSurfaces(96, 30, SessionFacts{}, nil)
+	s.SetRelay(src)
+
+	body := relayText(s.relayLines(surfaceByID(SurfaceFeed)))
+	for _, want := range []string{"2 item(s)", "First idea", "A thing worth doing", "Second", "Another"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("feed panel missing %q in:\n%s", want, body)
+		}
+	}
+	if strings.Contains(body, "not synced yet") {
+		t.Errorf("a verified feed still reads as not synced:\n%s", body)
+	}
+}
+
+// Never synced, and stale, are different sentences and both are honest.
+func TestSyncAgePanelStates(t *testing.T) {
+	state := t.TempDir()
+	dir := filepath.Join(state, "relay")
+	host := NewRelayHost(state, dir)
+
+	src := host.Refresh(time.Date(2026, 12, 9, 9, 0, 0, 0, time.UTC))
+	if src.Age.State != relay.AgeNever {
+		t.Fatalf("state = %q, want never", src.Age.State)
+	}
+	if !strings.Contains(src.Age.Line, "never synced — no relay tree at "+dir) {
+		t.Fatalf("never line = %q", src.Age.Line)
+	}
+	s := NewSurfaces(96, 30, SessionFacts{}, nil)
+	s.SetRelay(src)
+	if body := relayText(s.relayLines(surfaceByID(SurfaceSpaces))); !strings.Contains(body, "never synced") || !strings.Contains(body, "no manifest has landed") {
+		t.Fatalf("never panel = %q", body)
+	}
+
+	fixture, _ := uiRelayFixture(t, map[string]map[string][]byte{"a": standardUISpace()}, "2026-12-06T08:19:43Z", nil)
+	staleHost := NewRelayHost(t.TempDir(), fixture)
+	stale := staleHost.Refresh(time.Date(2026, 12, 9, 9, 0, 0, 0, time.UTC))
+	if stale.Age.State != relay.AgeStale {
+		t.Fatalf("state = %q, want stale", stale.Age.State)
+	}
+	for _, want := range []string{"last sync 3d ago", "stale", "2026-12-06 08:19Z"} {
+		if !strings.Contains(stale.Age.Line, want) {
+			t.Errorf("stale line missing %q: %q", want, stale.Age.Line)
+		}
+	}
+}
+
+// The refresh request: written, shown with its time, and never claimed as a
+// sync in progress.
+func TestRefreshRequestIsWrittenAndShown(t *testing.T) {
+	dir, _ := uiRelayFixture(t, map[string]map[string][]byte{"a": standardUISpace()}, "2026-12-09T08:19:43Z", nil)
+	state := t.TempDir()
+	host := NewRelayHost(state, dir)
+	now := time.Date(2026, 12, 9, 10, 30, 0, 0, time.UTC)
+	src, err := host.Request(now)
+	if err != nil {
+		t.Fatalf("Request: %v", err)
+	}
+	raw, err := os.ReadFile(filepath.Join(state, relay.RefreshRequestName))
+	if err != nil {
+		t.Fatalf("request file: %v", err)
+	}
+	if want := "requested 2026-12-09T10:30:00Z by muse-tui"; strings.TrimSpace(string(raw)) != want {
+		t.Fatalf("request content = %q, want %q", strings.TrimSpace(string(raw)), want)
+	}
+	s := NewSurfaces(96, 30, SessionFacts{}, nil)
+	s.SetRelay(src)
+	body := relayText(s.relayLines(surfaceByID(SurfaceSpaces)))
+	if !strings.Contains(body, "refresh requested 2026-12-09 10:30Z — Muse has not synced since") {
+		t.Errorf("request line wrong:\n%s", body)
+	}
+	for _, forbidden := range []string{"syncing", "in progress", "queued", "soon"} {
+		if strings.Contains(strings.ToLower(body), forbidden) {
+			t.Errorf("panel claims %q about a sync it does not control:\n%s", forbidden, body)
+		}
+	}
+}
+
+// A space whose file disagrees with the manifest is named as not rendered, and
+// the row is not drawn.
+func TestDroppedSpaceIsNamedNotDrawn(t *testing.T) {
+	dir, _ := uiRelayFixture(t, map[string]map[string][]byte{"bad": standardUISpace(), "good": standardUISpace()}, "2026-12-09T08:19:43Z", nil)
+	// Same length, different bytes: the drop must come from the HASH arm, not
+	// from a size arm that would pass for the wrong reason.
+	if err := os.WriteFile(filepath.Join(dir, relay.SpacesDir, "bad", relay.IndexFile), []byte("<!doctype html><p>HELLO</p>"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	host := NewRelayHost(t.TempDir(), dir)
+	src := host.Refresh(time.Date(2026, 12, 9, 9, 0, 0, 0, time.UTC))
+	if len(src.Snapshot.Spaces) != 1 {
+		t.Fatalf("verified spaces = %d, want 1", len(src.Snapshot.Spaces))
+	}
+	s := NewSurfaces(96, 40, SessionFacts{}, nil)
+	s.SetRelay(src)
+	body := relayText(s.relayLines(surfaceByID(SurfaceSpaces)))
+	if !strings.Contains(body, "1 file(s) in 1 space(s) disagree with the manifest and are not rendered") {
+		t.Errorf("drop not stated:\n%s", body)
+	}
+	if !strings.Contains(body, "bad/index.html") || !strings.Contains(body, "sha256") {
+		t.Errorf("drop reason not named:\n%s", body)
+	}
+	if slug, ok := s.RelaySelection(); !ok || slug != "good" {
+		t.Errorf("selection = %q,%v, want only the verified space", slug, ok)
+	}
+}
+
+// With no relay configured, the panels keep their pre-relay sentences exactly:
+// a build without a relay must not silently gain an empty source.
+func TestNoRelayKeepsTheGapSentences(t *testing.T) {
+	s := NewSurfaces(96, 30, SessionFacts{}, nil)
+	if got := s.State(SurfaceSpaces); got != PanelUnavailable {
+		t.Fatalf("spaces state without relay = %v, want unavailable", got)
+	}
+	if !strings.Contains(s.gapLineTextForTest(SurfaceSpaces), "Link has no spaces method") {
+		t.Fatalf("spaces gap sentence changed: %q", s.gapLineTextForTest(SurfaceSpaces))
+	}
+}
+
+// gapLineTextForTest renders a surface's gap lines through the same path the
+// panel uses, so the assertion is about the drawn sentence.
+func (s *Surfaces) gapLineTextForTest(id SurfaceID) string {
+	sf := surfaceByID(id)
+	return relayText(s.gapLines(sf))
+}

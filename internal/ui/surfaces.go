@@ -270,6 +270,14 @@ type Surfaces struct {
 	items    map[SurfaceID][]SurfaceItem
 	supplied map[SurfaceID]bool
 
+	// relay is the synced-tree view for Spaces and Feed (bead swarm-7zjr). nil
+	// means no relay host is configured, and the panels keep exactly the gap
+	// sentences they drew before: a test that builds Surfaces directly is not
+	// silently given a second source.
+	relay *RelaySource
+	// relaySel is the Spaces panel's row selector, moved by j/k and opened by o.
+	relaySel int
+
 	// themeNote is the honest line Settings shows about theme selection. The
 	// shell sets it when it owns themes; this package never claims a control it
 	// does not have.
@@ -685,6 +693,13 @@ func (s *Surfaces) bodyLines(sf surface) []panelLine {
 		return s.settingsLines(sf)
 	}
 
+	// A relay panel reads the synced tree, which is a source of its own. When a
+	// relay view is configured it outranks this build's gap sentence, because it
+	// is measured rather than assumed; with no view the sentence stands.
+	if relaySurface(sf.id) && s.relay != nil {
+		return s.relayLines(sf)
+	}
+
 	var lines []panelLine
 	// An advertised read that came back is stated before any state word: what the
 	// core answered outranks what this build guessed it could read.
@@ -871,6 +886,9 @@ func (s *Surfaces) footerLines(sf surface) []panelLine {
 				style: muted,
 			})
 		}
+	}
+	if hint := s.relayFooter(sf); hint != "" {
+		lines = append(lines, panelLine{text: hint, style: muted})
 	}
 	return append(lines, panelLine{
 		text:  "esc  back to the conversation  ·  alt+<key> opens another surface",

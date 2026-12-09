@@ -314,11 +314,28 @@ func (m *Model) handleSurfaceKey(msg tea.KeyMsg) (bool, tea.Cmd) {
 	if m.surfaces == nil {
 		return false, nil
 	}
+	// The relay panels own three bare keys (j/k/o, r) while they hold the pane.
+	// They are tried before the rail so a letter works without alt, which is
+	// safe here because a surface holding the pane means the composer is not
+	// receiving text.
+	if handled, cmd := m.handleRelayKey(msg); handled {
+		return true, cmd
+	}
 	handled, cmd := m.surfaces.HandleKey(msg)
 	if !handled {
 		return false, nil
 	}
 	m.panel = string(m.surfaces.Current())
+	// Opening a relay panel reads the synced tree at once: the panel states the
+	// age of what it is about to draw, so it must not draw a stale view that
+	// happened to be in memory from a previous visit.
+	if m.relayHost != nil && relaySurface(m.surfaces.Current()) {
+		now := m.now()
+		host := m.relayHost
+		return true, tea.Batch(cmd, func() tea.Msg {
+			return relayReadyMsg{src: host.Refresh(now)}
+		}, relayTick())
+	}
 	if m.surfaces.Loading(m.surfaces.Current()) {
 		// A panel that opened a read uses the app's one motion engine: the same
 		// tick, the same clock. Nothing else may own a timer.

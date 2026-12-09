@@ -441,6 +441,13 @@ func main() {
 	// opens it; mock never does).
 	model.SetAdapterProbe(wizard.ReadBluetooth)
 	model.SetStateDir(roots.State)
+	// The relay tree Muse's sync writes (bead swarm-7zjr). The panels read it
+	// through the manifest commit point; with no sync landed they say so. The
+	// host is closed on the way out so the local page server does not outlive
+	// the app that started it.
+	relayHost := ui.NewRelayHost(roots.State, "")
+	model.SetRelayHost(relayHost)
+	defer relayHost.Close()
 	// S4's mechanics (swarm-erj.60): lifecycle's window, with the escalation prefix
 	// and the state root it records into, and the presence facts PlanElevation
 	// decides from. The wizard supplies the facts; it never draws the decision.

@@ -109,6 +109,13 @@ type Model struct {
 	// by value on every update and a surface's read state must survive the copy.
 	surfaces *Surfaces
 
+	// relayHost is the synced-tree machinery (store, local server, pane opener)
+	// and relay is the view it produces for the Spaces and Feed panels. Both are
+	// nil in every launch that does not configure a relay, which is what keeps
+	// the panels' pre-relay gap sentences reachable.
+	relayHost *RelayHost
+	relay     *RelaySource
+
 	// unseenFeed is the Feed rail dot. The Feed surface belongs to another
 	// bead; until it publishes a seen/unseen count this stays false rather
 	// than claiming unseen posts the app has not received.
@@ -515,6 +522,42 @@ func (m Model) waitRequest() tea.Msg {
 func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	var cmds []tea.Cmd
 	switch msg := msg.(type) {
+	case relayReadyMsg:
+		if msg.src != nil {
+			// A periodic re-read must not erase the note from the last open: the
+			// URL or pane a reader just got is the one thing on this panel they
+			// may still be about to use, and a 5s tick is not a reason to lose it.
+			if msg.src.LastOpen == nil && m.relay != nil {
+				msg.src.LastOpen = m.relay.LastOpen
+			}
+			m.relay = msg.src
+			m.surfaces.SetRelay(m.relay)
+		}
+		// Keep the slow tick alive only while a relay panel is open: a read of
+		// the manifest is not an animation and must not tick behind the
+		// conversation.
+		if m.relayWanted() {
+			return m, relayTick()
+		}
+		return m, nil
+	case relayOpenedMsg:
+		if msg.src != nil {
+			if msg.err != nil {
+				msg.src.LastOpen = openFailureNote(msg.slug, msg.err)
+			}
+			m.relay = msg.src
+			m.surfaces.SetRelay(m.relay)
+		}
+		return m, nil
+	case relayTickMsg:
+		if !m.relayWanted() {
+			return m, nil
+		}
+		now := m.now()
+		host := m.relayHost
+		return m, tea.Batch(func() tea.Msg {
+			return relayReadyMsg{src: host.Refresh(now)}
+		}, relayTick())
 	case tea.WindowSizeMsg:
 		m.width, m.height = msg.Width, msg.Height
 		m.resize()

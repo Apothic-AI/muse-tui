@@ -1,0 +1,553 @@
+package relay
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+// The fixtures here mirror the REAL manifest Muse's first sync wrote: per-file
+// hashes under files{}, surfaces.feed null, no dump block. A fixture built to
+// the contract's prose instead would test a document nobody ships.
+
+type fixture struct {
+	t   *testing.T
+	dir string
+}
+
+func newFixture(t *testing.T) *fixture {
+	t.Helper()
+	return &fixture{t: t, dir: t.TempDir()}
+}
+
+func (f *fixture) writeSpace(slug string, files map[string][]byte) SpaceEntry {
+	f.t.Helper()
+	dir := filepath.Join(f.dir, SpacesDir, slug)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		f.t.Fatalf("mkdir %s: %v", dir, err)
+	}
+	entry := SpaceEntry{Slug: slug, Title: strings.ToUpper(slug), UpdatedAt: "2026-11-29T01:50:46Z", Files: map[string]FileEntry{}}
+	for name, body := range files {
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, body, 0o644); err != nil {
+			f.t.Fatalf("write %s: %v", path, err)
+		}
+		sum := sha256.Sum256(body)
+		entry.Files[name] = FileEntry{Bytes: int64(len(body)), SHA256: hex.EncodeToString(sum[:])}
+		entry.Bytes += int64(len(body))
+	}
+	return entry
+}
+
+func (f *fixture) writeManifest(generatedAt string, spaces []SpaceEntry, feed *FeedEntry) {
+	f.t.Helper()
+	m := Manifest{GeneratedAt: generatedAt, Surfaces: Surfaces{Spaces: spaces, Feed: feed}}
+	raw, err := json.MarshalIndent(m, "", "  ")
+	if err != nil {
+		f.t.Fatalf("marshal manifest: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(f.dir, ManifestName), raw, 0o644); err != nil {
+		f.t.Fatalf("write manifest: %v", err)
+	}
+}
+
+func standardSpace() map[string][]byte {
+	return map[string][]byte{
+		IndexFile: []byte("<!doctype html><title>Affiliate</title><p>hello</p>"),
+		SpaceFile: []byte("{\"slug\":\"affiliate\",\"runtime\":\"static\"}"),
+		IconFile:  []byte("RIFFxxxxWEBP"),
+	}
+}
+
+// ARM 1: no relay directory at all is a named state, not an empty feed.
+func TestNoRelayDirectoryIsNeverSynced(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "absent")
+	snap, err := Load(dir, time.Now())
+	if err != ErrNoManifest {
+		t.Fatalf("Load(absent) error = %v, want ErrNoManifest", err)
+	}
+	if snap != nil {
+		t.Fatalf("Load(absent) returned a snapshot: %+v", snap)
+	}
+	age := DescribeAge(dir, false, time.Time{}, time.Now())
+	if age.State != AgeNever {
+		t.Fatalf("state = %q, want never", age.State)
+	}
+	if !strings.Contains(age.Line, "never synced") || !strings.Contains(age.Line, dir) {
+		t.Fatalf("never-synced line = %q, want it to name the state and the path", age.Line)
+	}
+}
+
+// ARM 2: THE COMMIT POINT. Files changing without a manifest update change
+// nothing: Refresh reports no change, the snapshot's digests stay put, and the
+// server refuses the new bytes.
+func TestFilesWithoutManifestUpdateRenderNothingNew(t *testing.T) {
+	f := newFixture(t)
+	entry := f.writeSpace("affiliate", standardSpace())
+	f.writeManifest("2026-12-09T08:19:43Z", []SpaceEntry{entry}, nil)
+
+	store := NewStore(f.dir)
+	now := time.Date(2026, 12, 9, 9, 0, 0, 0, time.UTC)
+	first, changed, err := store.Refresh(now)
+	if err != nil || !changed {
+		t.Fatalf("first Refresh: changed=%v err=%v", changed, err)
+	}
+	if len(first.Spaces) != 1 {
+		t.Fatalf("verified spaces = %d, want 1", len(first.Spaces))
+	}
+	committed := first.Spaces[0].Files[IndexFile]
+
+	// A new index.html lands, the manifest does NOT.
+	newBody := []byte("<!doctype html><title>Affiliate</title><p>CHANGED WITHOUT A MANIFEST</p>")
+	if err := os.WriteFile(filepath.Join(f.dir, SpacesDir, "affiliate", IndexFile), newBody, 0o644); err != nil {
+		t.Fatalf("rewrite index.html: %v", err)
+	}
+
+	second, changed, err := store.Refresh(now.Add(time.Minute))
+	if err != nil {
+		t.Fatalf("second Refresh: %v", err)
+	}
+	if changed {
+		t.Fatal("Refresh reported a change on an unchanged manifest: the commit point is broken")
+	}
+	if second != first {
+		t.Fatal("Refresh rebuilt the snapshot on an unchanged manifest")
+	}
+	if got := second.Spaces[0].Files[IndexFile]; got.SHA256 != committed.SHA256 {
+		t.Fatalf("committed digest moved from %s to %s without a manifest update", committed.SHA256, got.SHA256)
+	}
+
+	// The render boundary refuses the uncommitted bytes too.
+	if _, _, err := second.Verify("affiliate", IndexFile); err == nil {
+		t.Fatal("the server would serve bytes the manifest never committed")
+	} else if !strings.Contains(err.Error(), "not rendered") {
+		t.Fatalf("refusal = %q, want it to say not rendered", err)
+	}
+
+	// Commit it properly: the manifest moves, and the new bytes become renderable.
+	entry2 := f.writeSpace("affiliate", map[string][]byte{IndexFile: newBody, SpaceFile: standardSpace()[SpaceFile]})
+	f.writeManifest("2026-12-09T09:05:00Z", []SpaceEntry{entry2}, nil)
+	third, changed, err := store.Refresh(now.Add(2 * time.Minute))
+	if err != nil || !changed {
+		t.Fatalf("third Refresh: changed=%v err=%v", changed, err)
+	}
+	if got := third.Spaces[0].Files[IndexFile].SHA256; got == committed.SHA256 {
+		t.Fatal("manifest update did not move the committed digest")
+	}
+	if _, _, err := third.Verify("affiliate", IndexFile); err != nil {
+		t.Fatalf("committed bytes were refused: %v", err)
+	}
+}
+
+// ARM 3: a manifest whose hash disagrees with the file renders NOTHING for that
+// space, and says which file and why.
+func TestManifestWithBadHashRendersNothing(t *testing.T) {
+	f := newFixture(t)
+	entry := f.writeSpace("affiliate", standardSpace())
+	entry.Files[IndexFile] = FileEntry{Bytes: entry.Files[IndexFile].Bytes, SHA256: strings.Repeat("ab", 32)}
+	f.writeManifest("2026-12-09T08:19:43Z", []SpaceEntry{entry}, nil)
+
+	snap, err := Load(f.dir, time.Now())
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if len(snap.Spaces) != 0 {
+		t.Fatalf("verified spaces = %d, want 0: a bad hash must render nothing", len(snap.Spaces))
+	}
+	if len(snap.Dropped) == 0 {
+		t.Fatal("the dropped space was not reported")
+	}
+	if !strings.Contains(snap.Dropped[0].Reason, "sha256") {
+		t.Fatalf("drop reason = %q, want it to name the hash", snap.Dropped[0].Reason)
+	}
+
+	// The manifest may still list a space the tree does not fully carry: a
+	// half-written space is unrenderable, and the reason says which file.
+	f2 := newFixture(t)
+	e2 := f2.writeSpace("half", standardSpace())
+	if err := os.Remove(filepath.Join(f2.dir, SpacesDir, "half", IndexFile)); err != nil {
+		t.Fatalf("remove index.html: %v", err)
+	}
+	f2.writeManifest("2026-12-09T08:19:43Z", []SpaceEntry{e2}, nil)
+	snap2, err := Load(f2.dir, time.Now())
+	if err != nil {
+		t.Fatalf("Load half-written: %v", err)
+	}
+	if len(snap2.Spaces) != 0 {
+		t.Fatalf("half-written space rendered: %+v", snap2.Spaces)
+	}
+	if !strings.Contains(snap2.Dropped[0].Reason, "missing on disk") {
+		t.Fatalf("half-written reason = %q", snap2.Dropped[0].Reason)
+	}
+}
+
+// ARM 4: a space directory the manifest does not name is invisible, and an icon
+// is optional while index.html/space.json are not.
+func TestManifestIsTheOnlyListOfSpaces(t *testing.T) {
+	f := newFixture(t)
+	named := f.writeSpace("named", standardSpace())
+	// A directory with perfectly good files that the manifest never names.
+	f.writeSpace("unlisted", standardSpace())
+	// A space that carries its page and metadata but no icon.
+	noIcon := f.writeSpace("no-icon", map[string][]byte{
+		IndexFile: []byte("<p>no icon here</p>"),
+		SpaceFile: []byte("{}"),
+	})
+	f.writeManifest("2026-12-09T08:19:43Z", []SpaceEntry{named, noIcon}, nil)
+
+	snap, err := Load(f.dir, time.Now())
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if len(snap.Spaces) != 2 {
+		t.Fatalf("spaces = %d, want 2", len(snap.Spaces))
+	}
+	for _, sp := range snap.Spaces {
+		if sp.Slug == "unlisted" {
+			t.Fatal("a directory the manifest does not name was rendered")
+		}
+	}
+	if _, ok := snap.Space("no-icon"); ok {
+		if sp, _ := snap.Space("no-icon"); sp.HasIcon() {
+			t.Fatal("space reported an icon it does not carry")
+		}
+	}
+}
+
+// ARM 5: the sync-age line, in each of its four states, said honestly.
+func TestSyncAgeStates(t *testing.T) {
+	dir := "/home/bitnom/.local/state/muse-for-linux/relay"
+	at := time.Date(2026, 12, 9, 8, 19, 43, 0, time.UTC)
+	cases := []struct {
+		name  string
+		now   time.Time
+		want  AgeState
+		parts []string
+	}{
+		{"fresh", at.Add(12 * time.Minute), AgeFresh, []string{"synced 12m ago", "2026-12-09 08:19Z"}},
+		{"fresh-under-a-minute", at.Add(30 * time.Second), AgeFresh, []string{"synced just now ago", "08:19Z"}},
+		{"aging", at.Add(9 * time.Hour), AgeAging, []string{"synced 9h ago", "last sync 2026-12-09 08:19Z"}},
+		{"stale", at.Add(3*24*time.Hour + 2*time.Hour), AgeStale, []string{"last sync 3d ago", "stale", "2026-12-09 08:19Z"}},
+	}
+	for _, tc := range cases {
+		got := DescribeAge(dir, true, at, tc.now)
+		if got.State != tc.want {
+			t.Errorf("%s: state = %q, want %q (line %q)", tc.name, got.State, tc.want, got.Line)
+		}
+		for _, part := range tc.parts {
+			if !strings.Contains(got.Line, part) {
+				t.Errorf("%s: line = %q, want it to contain %q", tc.name, got.Line, part)
+			}
+		}
+	}
+	// A clock behind the writer is not staleness, and it never prints a negative age.
+	behind := DescribeAge(dir, true, at, at.Add(-5*time.Minute))
+	// A date contains hyphens, so the check is for a NEGATIVE AGE, not for the
+	// character: "synced -5m ago" is the shape that must never be printed.
+	if behind.State != AgeFresh || strings.Contains(behind.Line, "-5m") || !strings.Contains(behind.Line, "ahead of this machine's clock") {
+		t.Errorf("clock-behind case = %q (%s), want fresh and no negative age", behind.Line, behind.State)
+	}
+}
+
+// ARM 6: the refresh request file: path, exact content, read back, and the
+// "has Muse synced since" answer.
+func TestRefreshRequestFile(t *testing.T) {
+	state := t.TempDir()
+	now := time.Date(2026, 12, 9, 10, 30, 0, 0, time.UTC)
+	req, err := WriteRefreshRequest(state, now)
+	if err != nil {
+		t.Fatalf("WriteRefreshRequest: %v", err)
+	}
+	if want := filepath.Join(state, RefreshRequestName); req.Path != want {
+		t.Fatalf("path = %q, want %q", req.Path, want)
+	}
+	raw, err := os.ReadFile(req.Path)
+	if err != nil {
+		t.Fatalf("read request: %v", err)
+	}
+	if want := "requested 2026-12-09T10:30:00Z by muse-tui\n"; string(raw) != want {
+		t.Fatalf("content = %q, want %q", string(raw), want)
+	}
+	back, ok, err := ReadRefreshRequest(state)
+	if err != nil || !ok {
+		t.Fatalf("ReadRefreshRequest: ok=%v err=%v", ok, err)
+	}
+	if !back.RequestedAt.Equal(now) {
+		t.Fatalf("requested at = %s, want %s", back.RequestedAt, now)
+	}
+	// No manifest yet: not answered.
+	if Answered(nil, back) {
+		t.Fatal("an absent snapshot answered a request")
+	}
+	f := newFixture(t)
+	entry := f.writeSpace("a", standardSpace())
+	f.writeManifest("2026-12-09T10:00:00Z", []SpaceEntry{entry}, nil)
+	before, _ := Load(f.dir, now)
+	if Answered(before, back) {
+		t.Fatal("a manifest older than the request read as answered")
+	}
+	f.writeManifest("2026-12-09T10:31:00Z", []SpaceEntry{entry}, nil)
+	after, _ := Load(f.dir, now)
+	if !Answered(after, back) {
+		t.Fatal("a manifest newer than the request did not read as answered")
+	}
+}
+
+// ARM 7: the feed degrades honestly when no feed.json is carried, and renders
+// when one is - verified against the manifest.
+func TestFeedAbsentAndPresent(t *testing.T) {
+	f := newFixture(t)
+	entry := f.writeSpace("a", standardSpace())
+	f.writeManifest("2026-12-09T08:19:43Z", []SpaceEntry{entry}, nil)
+	snap, err := Load(f.dir, time.Now())
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if snap.Feed != nil {
+		t.Fatal("a feed was reported with no feed.json on disk")
+	}
+	if !strings.Contains(snap.FeedProblem, "not synced yet") {
+		t.Fatalf("feed problem = %q, want it to say not synced yet", snap.FeedProblem)
+	}
+	if !strings.Contains(snap.NoDump, "no dump record") {
+		t.Fatalf("no-dump line = %q", snap.NoDump)
+	}
+
+	// Now a verified feed lands.
+	f2 := newFixture(t)
+	e2 := f2.writeSpace("a", standardSpace())
+	feedBody := []byte("{\"items\":[{\"title\":\"First idea\",\"body\":\"A thing worth doing\",\"created_at\":\"2026-12-09T08:00:00Z\"},{\"title\":\"Second\",\"summary\":\"Another\"}]}")
+	if err := os.WriteFile(filepath.Join(f2.dir, FeedName), feedBody, 0o644); err != nil {
+		t.Fatalf("write feed: %v", err)
+	}
+	sum := sha256.Sum256(feedBody)
+	f2.writeManifest("2026-12-09T08:19:43Z", []SpaceEntry{e2}, &FeedEntry{Count: 2, SHA256: hex.EncodeToString(sum[:])})
+	snap2, err := Load(f2.dir, time.Now())
+	if err != nil {
+		t.Fatalf("Load feed: %v", err)
+	}
+	if snap2.FeedProblem != "" || snap2.Feed == nil {
+		t.Fatalf("verified feed not read: problem=%q", snap2.FeedProblem)
+	}
+	if len(snap2.Feed.Items) != 2 || snap2.Feed.Items[0].Title != "First idea" || snap2.Feed.Items[1].Body != "Another" {
+		t.Fatalf("feed items = %+v", snap2.Feed.Items)
+	}
+
+	// A feed whose hash disagrees with the manifest renders nothing new.
+	f3 := newFixture(t)
+	e3 := f3.writeSpace("a", standardSpace())
+	if err := os.WriteFile(filepath.Join(f3.dir, FeedName), []byte("[]"), 0o644); err != nil {
+		t.Fatalf("write feed: %v", err)
+	}
+	f3.writeManifest("2026-12-09T08:19:43Z", []SpaceEntry{e3}, &FeedEntry{Count: 0, SHA256: strings.Repeat("cd", 32)})
+	snap3, err := Load(f3.dir, time.Now())
+	if err != nil {
+		t.Fatalf("Load bad feed: %v", err)
+	}
+	if snap3.Feed != nil {
+		t.Fatal("a feed with a bad hash was loaded")
+	}
+	if !strings.Contains(snap3.FeedProblem, "does not match the manifest") {
+		t.Fatalf("bad-feed problem = %q", snap3.FeedProblem)
+	}
+}
+
+// ARM 8: the local server serves only verified pages, on loopback, and refuses
+// a page that changed under the running snapshot.
+func TestServerServesOnlyWhatTheManifestCommitted(t *testing.T) {
+	f := newFixture(t)
+	entry := f.writeSpace("affiliate", standardSpace())
+	f.writeManifest("2026-12-09T08:19:43Z", []SpaceEntry{entry}, nil)
+	snap, err := Load(f.dir, time.Now())
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	srv, err := NewServer(snap)
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	defer srv.Close()
+	if !strings.HasPrefix(srv.URL("affiliate"), "http://127.0.0.1:") {
+		t.Fatalf("URL = %q, want loopback", srv.URL("affiliate"))
+	}
+
+	resp, err := http.Get(srv.URL("affiliate"))
+	if err != nil {
+		t.Fatalf("GET page: %v", err)
+	}
+	body := make([]byte, 4096)
+	n, _ := resp.Body.Read(body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("page status = %d, want 200", resp.StatusCode)
+	}
+	if !strings.Contains(string(body[:n]), "hello") {
+		t.Fatalf("served body = %q", string(body[:n]))
+	}
+	if got := resp.Header.Get("X-Relay-Sha256"); got != entry.Files[IndexFile].SHA256 {
+		t.Fatalf("X-Relay-Sha256 = %q, want the manifest's digest", got)
+	}
+
+	// A path outside the space's declared files is never served.
+	for _, path := range []string{"/", "/s/affiliate/../../manifest.json", "/s/affiliate/secret.txt"} {
+		r, err := http.Get(srv.Base() + path)
+		if err != nil {
+			t.Fatalf("GET %s: %v", path, err)
+		}
+		r.Body.Close()
+		if r.StatusCode == http.StatusOK {
+			t.Fatalf("GET %s served %d, want a refusal", path, r.StatusCode)
+		}
+	}
+
+	// The page changes under the snapshot: refused, not rendered.
+	if err := os.WriteFile(filepath.Join(f.dir, SpacesDir, "affiliate", IndexFile), []byte("<p>uncommitted</p>"), 0o644); err != nil {
+		t.Fatalf("rewrite page: %v", err)
+	}
+	r, err := http.Get(srv.URL("affiliate"))
+	if err != nil {
+		t.Fatalf("GET changed page: %v", err)
+	}
+	r.Body.Close()
+	if r.StatusCode != http.StatusConflict {
+		t.Fatalf("changed page status = %d, want 409", r.StatusCode)
+	}
+}
+
+// ARM 9: pixel resolution follows unblock's order and absent is the default.
+func TestPixelResolution(t *testing.T) {
+	none := func(string) (string, error) { return "", fmt.Errorf("not found") }
+	env := func(vals map[string]string) func(string) string {
+		return func(k string) string { return vals[k] }
+	}
+	// An explicit empty root list, not nil: nil means "search the real roots",
+	// which on a machine with an unblock checkout legitimately finds pixel.
+	if _, err := ResolvePixel(env(nil), none, []string{}); err != ErrNoPixel {
+		t.Fatalf("absent pixel error = %v, want ErrNoPixel", err)
+	}
+	// An explicit but broken MUSE_PIXEL is reported, never silently skipped.
+	if _, err := ResolvePixel(env(map[string]string{"MUSE_PIXEL": "/nonexistent/pixel"}), none, nil); err == nil || !strings.Contains(err.Error(), "MUSE_PIXEL") {
+		t.Fatalf("broken MUSE_PIXEL error = %v, want it to name MUSE_PIXEL", err)
+	}
+	// A plugin-root install is found without any environment.
+	root := t.TempDir()
+	binDir := filepath.Join(root, "node_modules", ".bin")
+	if err := os.MkdirAll(binDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	bin := filepath.Join(binDir, "pixel")
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	got, err := ResolvePixel(env(nil), none, []string{root})
+	if err != nil {
+		t.Fatalf("plugin-root pixel: %v", err)
+	}
+	if got.Path != bin || !strings.Contains(got.How, root) {
+		t.Fatalf("resolved %+v, want %s via its root", got, bin)
+	}
+}
+
+// ARM 10: opening a space never claims a pane it did not open, and a pane it
+// opened is torn down by pane id.
+func TestOpenSpacePaneAndFallbacks(t *testing.T) {
+	f := newFixture(t)
+	entry := f.writeSpace("affiliate", standardSpace())
+	f.writeManifest("2026-12-09T08:19:43Z", []SpaceEntry{entry}, nil)
+	snap, err := Load(f.dir, time.Now())
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	srv, err := NewServer(snap)
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	defer srv.Close()
+
+	// No renderer: URL fallback with an honest note.
+	// Roots is an explicit empty list: nil would search this machine's real
+	// plugin roots, and a hermetic arm must not measure the host.
+	noPixel := &Opener{Server: srv, Getenv: func(string) string { return "" }, LookPath: func(string) (string, error) { return "", fmt.Errorf("no") }, Roots: []string{}}
+	res, err := noPixel.Open("affiliate")
+	if err != nil {
+		t.Fatalf("Open without pixel: %v", err)
+	}
+	if res.How != "url" || !strings.Contains(res.Note, "pixel is not installed") || !strings.Contains(res.Note, srv.URL("affiliate")) {
+		t.Fatalf("no-pixel result = %+v", res)
+	}
+
+	// Renderer present, no pane: still the URL, and the note says why.
+	pixelDir := t.TempDir()
+	pixel := filepath.Join(pixelDir, "pixel")
+	if err := os.WriteFile(pixel, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	noPane := &Opener{
+		Server: srv,
+		Getenv: func(k string) string {
+			if k == "MUSE_PIXEL" {
+				return pixel
+			}
+			return ""
+		},
+		LookPath: func(string) (string, error) { return "", fmt.Errorf("no") },
+		Roots:    []string{},
+	}
+	res, err = noPane.Open("affiliate")
+	if err != nil {
+		t.Fatalf("Open without pane: %v", err)
+	}
+	if res.How != "url" || !strings.Contains(res.Note, "no herdr pane") {
+		t.Fatalf("no-pane result = %+v", res)
+	}
+
+	// Both present: split, run, and a pane id to close.
+	var calls []string
+	opener := &Opener{
+		Server: srv,
+		Roots:  []string{},
+		Getenv: func(k string) string {
+			switch k {
+			case "MUSE_PIXEL":
+				return pixel
+			case "HERDR_PANE_ID":
+				return "w29:p1"
+			case "HERDR_BIN_PATH":
+				return "/usr/bin/herdr"
+			}
+			return ""
+		},
+		LookPath: func(string) (string, error) { return "", fmt.Errorf("no") },
+		Run: func(name string, args ...string) (string, error) {
+			calls = append(calls, name+" "+strings.Join(args, " "))
+			switch args[1] {
+			case "split":
+				return "{\"result\":{\"pane\":\"w29:p9\"}}", nil
+			}
+			return "", nil
+		},
+	}
+	res, err = opener.Open("affiliate")
+	if err != nil {
+		t.Fatalf("Open in pane: %v", err)
+	}
+	if res.How != "pane" || res.PaneID != "w29:p9" {
+		t.Fatalf("pane result = %+v", res)
+	}
+	if len(calls) != 2 || !strings.Contains(calls[0], "split") || !strings.Contains(calls[1], "run w29:p9") {
+		t.Fatalf("herdr calls = %v", calls)
+	}
+	if err := opener.Close(res.PaneID); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if !strings.Contains(calls[len(calls)-1], "close w29:p9") {
+		t.Fatalf("close call = %q", calls[len(calls)-1])
+	}
+}
