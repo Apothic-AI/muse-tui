@@ -154,6 +154,11 @@ type Outcome struct {
 	// created - the resume error Tom saw on every relaunch (swarm-c8b4). The
 	// caller records it once a turn in this chat has been answered.
 	Recorded bool
+	// Pending is true when SessionID is a stored chat that has NOT been loaded
+	// yet. The caller draws its first frame and asks ResumeStored to do the
+	// read, so a slow history read is an animated wait rather than a blank
+	// startup (swarm-okq9).
+	Pending bool
 	// History is what session/load replayed for the resumed chat, in arrival
 	// order. It is restored history, not output produced in this run.
 	History []acp.Update
@@ -178,6 +183,19 @@ type Outcome struct {
 // Resolve returns an error only when no session could be opened at all, i.e.
 // session/new itself failed.
 func Resolve(agent Agent, store Store) (Outcome, error) {
+	out, err := Prepare(agent, store)
+	if err != nil || !out.Pending {
+		return out, err
+	}
+	return ResumeStored(agent, store, out.SessionID)
+}
+
+// Prepare decides what a launch should open WITHOUT loading a stored chat.
+//
+// A fresh id is minted immediately (fast: no history exists yet). A stored id
+// is returned Pending, so the caller can draw its first frame and animate the
+// read. ResumeStored finishes the job and keeps Resolve's failure rules.
+func Prepare(agent Agent, store Store) (Outcome, error) {
 	stored, err := store.Read()
 	if err != nil {
 		out, merr := mint(agent)
@@ -188,7 +206,15 @@ func Resolve(agent Agent, store Store) (Outcome, error) {
 	if stored == "" {
 		return mint(agent)
 	}
+	return Outcome{SessionID: stored, Resumed: true, Recorded: true,
+		Pending: true}, nil
+}
 
+// ResumeStored loads a stored chat and re-applies Resolve's failure rules: a
+// chat Muse no longer has is forgotten; a load that failed for any other
+// reason leaves the id alone; either way a fresh chat is minted with the note
+// that says what happened.
+func ResumeStored(agent Agent, store Store, stored string) (Outcome, error) {
 	history, err := agent.LoadSession(stored, "")
 	if err != nil {
 		notes := []string{}
@@ -213,7 +239,8 @@ func Resolve(agent Agent, store Store) (Outcome, error) {
 		out.Notes = append(notes, out.Notes...)
 		return out, merr
 	}
-	return Outcome{SessionID: stored, Resumed: true, Recorded: true, History: inOrder(history, stored)}, nil
+	return Outcome{SessionID: stored, Resumed: true, Recorded: true,
+		History: inOrder(history, stored)}, nil
 }
 
 // mint opens a fresh chat. It does not record the id: the chat exists on a live

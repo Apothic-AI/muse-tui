@@ -5,8 +5,10 @@ package ui
 // replayed events land in arrival order, and a fallback launch states why it
 // fell back instead of looking like a clean start.
 //
-// This is the mock-Link half of the contract: the mock transport keeps a chat's
-// backlog on disk, a live Muse side chat has none.
+// The source of a replay is the core's measured report, not this build's
+// memory: a live Muse side chat IS readable now (the daemon /chat/history
+// route, keyed by the ACP session id), a live-buffer fallback says so, and an
+// unreported source never becomes an empty-chat claim (swarm-okq9).
 
 import (
 	"strings"
@@ -26,6 +28,8 @@ func TestStartRendersRestoredHistoryUnderOneMarker(t *testing.T) {
 	m := New(nil, Start{
 		SessionID: "chat-1234-abcd", Transport: "mock",
 		Resumed: true, History: history,
+		HistoryState: HistoryState{Known: true, Source: "chat-history",
+			Authoritative: true, Pages: 1, Messages: 3},
 	})
 	text := join(m)
 
@@ -40,9 +44,9 @@ func TestStartRendersRestoredHistoryUnderOneMarker(t *testing.T) {
 	if !strings.Contains(text, "not received now") {
 		t.Fatalf("marker does not say the history was replayed rather than received:\n%s", text)
 	}
-	// A live Muse chat has no backlog, so the capability is scoped to mock.
-	if !strings.Contains(text, "mock Link only") {
-		t.Fatalf("marker does not scope resume to mock Link:\n%s", text)
+	// The source is named from the core's report, not from this build's guess.
+	if !strings.Contains(text, "read from Muse's stored chat history") {
+		t.Fatalf("marker does not name the measured history source:\n%s", text)
 	}
 
 	// Arrival order survives rendering, and nothing was streamed into pending.
@@ -60,7 +64,8 @@ func TestStartRendersRestoredHistoryUnderOneMarker(t *testing.T) {
 // A resumed chat that never had a prompt still says it resumed, and says why it
 // is empty — rather than claiming events it does not have.
 func TestStartResumedWithNoHistorySaysSo(t *testing.T) {
-	m := New(nil, Start{SessionID: "chat-empty-1", Transport: "mock", Resumed: true})
+	m := New(nil, Start{SessionID: "chat-empty-1", Transport: "mock", Resumed: true,
+		HistoryState: HistoryState{Known: true, Source: "mock", Authoritative: true}})
 	text := join(m)
 	if !strings.Contains(text, "resumed session chat-emp") {
 		t.Fatalf("empty resume does not name the session:\n%s", text)
@@ -68,8 +73,213 @@ func TestStartResumedWithNoHistorySaysSo(t *testing.T) {
 	if !strings.Contains(text, "no earlier events were replayed") {
 		t.Fatalf("empty resume does not say the chat had nothing to replay:\n%s", text)
 	}
+	if !strings.Contains(text, "nothing was said in it yet") {
+		t.Fatalf("an authoritative empty mock chat must say it was empty:\n%s", text)
+	}
 	if strings.Contains(text, "restored history") {
 		t.Fatalf("an empty resume must not claim restored history:\n%s", text)
+	}
+}
+
+// A chat with replayed history must NEVER render the empty claim. This is the
+// red proof for the wording defect: break the condition in restoredMarker and
+// this arm fails on the string "nothing was said".
+func TestResumedChatWithHistoryNeverClaimsEmpty(t *testing.T) {
+	m := New(nil, Start{
+		SessionID: "chat-with-history", Transport: "service", Resumed: true,
+		History: []acp.Update{
+			{SessionID: "chat-with-history", Kind: "user_message_chunk", Text: "hello Muse"},
+			{SessionID: "chat-with-history", Kind: "agent_message_chunk", Text: "hello back"},
+		},
+		HistoryState: HistoryState{Known: true, Source: "chat-history",
+			Authoritative: true, Pages: 1, Messages: 2},
+	})
+	text := join(m)
+	if strings.Contains(text, "nothing was said") {
+		t.Fatalf("a chat with history rendered the empty claim:\n%s", text)
+	}
+	if !strings.Contains(text, "restored history") {
+		t.Fatalf("a replayed chat does not say it restored history:\n%s", text)
+	}
+	if !strings.Contains(text, "read from Muse's stored chat history") {
+		t.Fatalf("a replayed chat does not name its measured source:\n%s", text)
+	}
+}
+
+// A read that failed must degrade to the truth, not to an empty transcript.
+func TestResumedChatWithUnreadableHistoryNeverClaimsEmpty(t *testing.T) {
+	m := New(nil, Start{
+		SessionID: "chat-unreadable", Transport: "service", Resumed: true,
+		HistoryState: HistoryState{Known: true, Source: "buffer",
+			Authoritative: false,
+			Note:          "the pairing file in /var/lib/musegadget is not readable by this process"},
+	})
+	text := join(m)
+	if strings.Contains(text, "nothing was said") {
+		t.Fatalf("an unavailable history read rendered the empty claim:\n%s", text)
+	}
+	if !strings.Contains(text, "earlier messages could not be read") {
+		t.Fatalf("an unavailable history read does not say so:\n%s", text)
+	}
+	if !strings.Contains(text, "pairing file") {
+		t.Fatalf("an unavailable history read does not carry its reason:\n%s", text)
+	}
+}
+
+// No report at all is unknown, not empty.
+func TestResumedChatWithUnreportedHistoryStateNeverClaimsEmpty(t *testing.T) {
+	m := New(nil, Start{SessionID: "chat-unknown", Transport: "service", Resumed: true})
+	text := join(m)
+	if strings.Contains(text, "nothing was said") {
+		t.Fatalf("an unreported history state rendered the empty claim:\n%s", text)
+	}
+	if !strings.Contains(text, "did not report") {
+		t.Fatalf("an unreported history state does not say it is unknown:\n%s", text)
+	}
+}
+
+// The core measured earlier messages but the client received none: that is a
+// filtered replay, not an empty chat. This is the arm the red proof breaks.
+func TestResumedChatWithMeasuredHistoryButNoReplayedEventsNeverClaimsEmpty(t *testing.T) {
+	m := New(nil, Start{
+		SessionID: "chat-measured", Transport: "service", Resumed: true,
+		HistoryState: HistoryState{Known: true, Source: "chat-history",
+			Authoritative: true, Pages: 2, Messages: 5},
+	})
+	text := join(m)
+	if strings.Contains(text, "nothing was said") {
+		t.Fatalf("a chat whose history the core measured rendered the empty claim:\n%s", text)
+	}
+	if strings.Contains(text, "Muse has no earlier messages") {
+		t.Fatalf("a chat with five measured messages was called empty:\n%s", text)
+	}
+	if !strings.Contains(text, "none reached this client") {
+		t.Fatalf("a filtered replay does not say the messages did not reach the client:\n%s", text)
+	}
+}
+
+// The deferred load is a real wait: the first frame names the actor and the
+// chat, and claims nothing about the chat being empty (swarm-okq9).
+func TestPendingResumeDrawsAReadingWaitAndNoEmptyClaim(t *testing.T) {
+	m := New(nil, Start{
+		SessionID: "chat-pending", Transport: "service",
+		PendingResume: &ResumePlan{SessionID: "chat-pending",
+			Resume: func() (ResumeOutcome, error) { return ResumeOutcome{}, nil }},
+	})
+	text := join(m)
+	if strings.Contains(text, "nothing was said") {
+		t.Fatalf("a pending read rendered the empty claim:\n%s", text)
+	}
+	if strings.Contains(text, "restored history") {
+		t.Fatalf("a pending read claimed restored history before reading:\n%s", text)
+	}
+	if !strings.Contains(text, "reading this chat's earlier messages") {
+		t.Fatalf("the first frame does not say what is happening:\n%s", text)
+	}
+	if !strings.Contains(text, "up to 200 stored messages") {
+		t.Fatalf("the first frame does not state the read's bound:\n%s", text)
+	}
+	if !m.waiting() {
+		t.Fatal("a pending read must animate: waiting() is false")
+	}
+	status := m.statusText()
+	if !strings.Contains(status, "muse-core is reading earlier messages") {
+		t.Fatalf("the status line does not name the actor and the read:\n%s", status)
+	}
+	if !strings.Contains(status, "finishes on its own") {
+		t.Fatalf("the status line does not say what the person can do meanwhile:\n%s", status)
+	}
+}
+
+// When the read finishes, the wait block is REPLACED by the restored banner;
+// output after the opening block is kept.
+func TestResumeDoneReplacesTheWaitWithTheRestoredBanner(t *testing.T) {
+	m := New(nil, Start{
+		SessionID: "chat-pending", Transport: "service",
+		PendingResume: &ResumePlan{SessionID: "chat-pending",
+			Resume: func() (ResumeOutcome, error) { return ResumeOutcome{}, nil }},
+	})
+	m.messages = append(m.messages, "later line")
+	history := []acp.Update{
+		{SessionID: "chat-pending", Kind: "user_message_chunk", Text: "hello Muse"},
+		{SessionID: "chat-pending", Kind: "agent_message_chunk", Text: "hello back"},
+	}
+	next, _ := m.Update(resumeDoneMsg{outcome: ResumeOutcome{
+		SessionID: "chat-pending", Resumed: true, History: history,
+		State: HistoryState{Known: true, Source: "chat-history",
+			Authoritative: true, Pages: 1, Messages: 2},
+	}})
+	updated := next.(Model)
+	text := join(updated)
+	if updated.resuming {
+		t.Fatal("a finished read is still reported as resuming")
+	}
+	if strings.Contains(text, "reading this chat's earlier messages") {
+		t.Fatalf("the finished read still shows its wait line:\n%s", text)
+	}
+	if strings.Contains(text, "nothing was said") {
+		t.Fatalf("a chat with history rendered the empty claim:\n%s", text)
+	}
+	if !strings.Contains(text, "restored history") {
+		t.Fatalf("the finished read does not render the restored banner:\n%s", text)
+	}
+	if !strings.Contains(text, "read from Muse's stored chat history") {
+		t.Fatalf("the finished read does not name its measured source:\n%s", text)
+	}
+	if !strings.Contains(text, "later line") {
+		t.Fatalf("rebuilding the opening block dropped later output:\n%s", text)
+	}
+}
+
+// A refused resume mints a fresh chat through the same path and keeps the note.
+func TestResumeDoneFallbackKeepsTheNoteAndRecordsTheNewChat(t *testing.T) {
+	m := New(nil, Start{
+		SessionID: "chat-gone", Transport: "service",
+		PendingResume: &ResumePlan{SessionID: "chat-gone",
+			Resume: func() (ResumeOutcome, error) { return ResumeOutcome{}, nil }},
+	})
+	question := "Session chat-gone... no longer exists in Muse - starting a new chat instead"
+	next, _ := m.Update(resumeDoneMsg{outcome: ResumeOutcome{
+		SessionID: "fresh-9", Resumed: false,
+		Notes: []string{question},
+		State: HistoryState{Known: true, Source: "chat-history",
+			Authoritative: true, Messages: 0},
+	}})
+	updated := next.(Model)
+	text := join(updated)
+	if updated.sessionID != "fresh-9" {
+		t.Fatalf("session id = %q, want the minted fresh-9", updated.sessionID)
+	}
+	if !strings.Contains(text, question) {
+		t.Fatalf("the fallback note is missing from the transcript:\n%s", text)
+	}
+	if !strings.Contains(text, "a fresh Muse side chat") {
+		t.Fatalf("the fallback does not say it is a fresh chat:\n%s", text)
+	}
+	if !updated.sessionRecorded {
+		// A minted chat must NOT be recorded as the next resume target until a
+		// turn in it is answered (swarm-c8b4).
+	} else {
+		t.Fatal("a fallback mint was recorded as the resume target before it was answered")
+	}
+	found := false
+	for _, entry := range updated.chats.Visible() {
+		if entry.ID == "fresh-9" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("the minted fallback chat is not in the chat list: %+v", updated.chats.Visible())
+	}
+}
+
+// An authoritative read that really found zero events may say the chat is empty.
+func TestResumedChatWithAnAuthoritativeEmptyReadSaysSo(t *testing.T) {
+	m := New(nil, Start{SessionID: "chat-empty-real", Transport: "service", Resumed: true,
+		HistoryState: HistoryState{Known: true, Source: "chat-history", Authoritative: true}})
+	text := join(m)
+	if !strings.Contains(text, "Muse has no earlier messages in this chat") {
+		t.Fatalf("an authoritative empty read does not say the chat has no earlier messages:\n%s", text)
 	}
 }
 

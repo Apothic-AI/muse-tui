@@ -1,0 +1,41 @@
+# golden tier=mono width=120
+* muse - quality: mono - session chat-123... - link: service - paired: no - theme: dark                                 
+>Chats   |Search chats...               |Muse  New chat                                                                 
+ Search  |  menu: archived (1)          |o . . muse-core is reading earlier messages from chat chat-123...              
+ Feed    |------------------------------|                                                                               
+ Ideas   | MAIN CHAT                    |Connected to muse-core over ACP. Session chat-123... - reading this chat's     
+ Goals   |    Fix the build             |earlier messages.                                                              
+ Library |------------------------------|  muse-core is reading up to 200 stored messages; the transcript appears when  
+ Devices | SIDE CHATS              + new|the read finishes.                                                             
+         |    Read the plan             |Type a message, or /help for Muse commands.                                    
+         |                              |                                                                               
+         | (this chat is not recorded...|                                                                               
+         |                              |                                                                               
+         |                              |                                                                               
+         |                              |                                                                               
+         |                              |                                                                               
+         |                              |                                                                               
+         |                              |                                                                               
+         |                              |                                                                               
+         |                              |                                                                               
+         |                              |                                                                               
+         |                              |                                                                               
+         |                              |                                                                               
+         |                              |                                                                               
+         |                              |                                                                               
+         |                              |                                                                               
+         |                              |                                                                               
+         |                              |                                                                               
+         |                              |                                                                               
+         |                              |                                                                               
+         |                              |                                                                               
+         |                              |                                                                               
+         |                              |                                                                               
+         |                              |                                                                               
+         |                              |                                                                               
+         |                              |                                                                               
+         |                              |                                                                               
+         |                              |+-----------------------------------------------------------------------------+
+         |                              || > Message Muse  ( /help for commands )                                      |
+         |                              |+-----------------------------------------------------------------------------+
+> Menu   |                              |enter send - esc cancel - ctrl+n new - ctrl+t tool chip - ctrl+b column  o send

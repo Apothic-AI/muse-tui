@@ -62,6 +62,15 @@ type Model struct {
 	// chat. A resumed chat starts true; a minted one becomes true after its
 	// first answered turn (swarm-c8b4).
 	sessionRecorded bool
+
+	// start is the launch's opening facts, kept so the restored block can be
+	// rebuilt in place when a deferred load finishes; startLen is how many
+	// opening lines may be replaced without touching later output.
+	start       Start
+	startLen    int
+	resumePlan  *ResumePlan
+	resuming    bool
+	resumeStart time.Time
 	// pendingWrite holds a /write that is waiting for the user to confirm
 	// replacing an existing file. While it is set, the next Enter answers it.
 	pendingWrite *writePlan
@@ -227,6 +236,10 @@ type statusMsg struct{ text string }
 type updateMsg struct{ u acp.Update }
 type promptDoneMsg struct{ stopReason string }
 type newSessionMsg struct{ sessionID string }
+type resumeDoneMsg struct {
+	outcome ResumeOutcome
+	err     error
+}
 type writeConfirmMsg struct{ plan writePlan }
 
 // permissionMsg is an agent request that needs the user's decision.
@@ -253,6 +266,39 @@ type extResultMsg struct {
 	warn   bool // a deliberate non-error outcome, e.g. a cancelled write
 }
 
+// HistoryState is what the core reported about the history it replayed.
+// It is separate from History because "the core did not answer" is a different
+// fact from "the chat is empty", and only one of them may be rendered as empty.
+type HistoryState struct {
+	Known         bool
+	Source        string
+	Note          string
+	Pages         int
+	Messages      int
+	Truncated     bool
+	Authoritative bool
+}
+
+// ResumePlan is a deferred session/load: the launch draws its first frame,
+// then asks this to read the stored chat's history. The read is a direct Link
+// round trip (measured 1.9 s on vici), so it is an animated wait rather than a
+// blank startup (swarm-okq9).
+type ResumePlan struct {
+	SessionID string
+	Resume    func() (ResumeOutcome, error)
+}
+
+// ResumeOutcome is what the deferred load found: the chat it opened (the
+// stored one, or a fresh mint after a refused resume), the replay and its
+// provenance, and any honest note about a fallback.
+type ResumeOutcome struct {
+	SessionID string
+	Resumed   bool
+	History   []acp.Update
+	State     HistoryState
+	Notes     []string
+}
+
 // Start is everything a launch knows about its session before the first
 // keystroke: who it is talking to, and how the session was opened.
 type Start struct {
@@ -266,6 +312,17 @@ type Start struct {
 	// history, rendered once under its own marker rather than as fresh output.
 	Resumed bool
 	History []acp.Update
+
+	// HistoryState is the provenance of History: the core's own report of
+	// where the replay came from, why a fallback happened, and how many
+	// pages/messages it read. The zero value means the core did not report,
+	// which is NOT the same as an empty chat and is never rendered as one
+	// (swarm-okq9).
+	HistoryState HistoryState
+
+	// PendingResume defers the stored chat's session/load until the first
+	// frame is drawn. Nil means the launch already opened its session.
+	PendingResume *ResumePlan
 
 	// Recorded is true when SessionID is already on disk as the next launch's
 	// chat. A minted id is not: session/new mints a chat a live Muse does not
@@ -354,6 +411,13 @@ func New(client *acp.Client, start Start) Model {
 		m.cancelTurn = func() error { return client.Cancel(start.SessionID) }
 	}
 	m.messages = startLines(start, m.tokens(), m.glyphsFor())
+	m.start = start
+	m.startLen = len(m.messages)
+	if plan := start.PendingResume; plan != nil {
+		m.resumePlan = plan
+		m.resuming = true
+		m.resumeStart = time.Now()
+	}
 	m.surfaces = NewSurfaces(lay.Conversation, 20, m.surfaceFacts(), m.sender())
 	if client != nil {
 		// The core's diagnostics live in the ACP client's bounded ring; the
@@ -385,10 +449,18 @@ func startLines(start Start, t Tokens, g Glyphs) []string {
 		dash = "-"
 	}
 	var lines []string
-	if start.Resumed {
+	if start.PendingResume != nil {
+		lines = append(lines, t.Render(RoleInkDim,
+			"Connected to muse-core over ACP. Session "+shortID(start.SessionID)+ell+" "+dash+" reading this chat's earlier messages."))
+		lines = append(lines, t.Render(RoleInkDim,
+			"  muse-core is reading up to 200 stored messages; the transcript appears when the read finishes."))
+		for _, note := range start.Notes {
+			lines = append(lines, t.EmphasisStyle(RoleWarn).Render(g.Text(GlyphAttention)+" "+note))
+		}
+	} else if start.Resumed {
 		lines = append(lines, t.Render(RoleInkDim,
 			"Connected to muse-core over ACP. Session "+shortID(start.SessionID)+ell+" "+dash+" resumed from an earlier run."))
-		lines = append(lines, restoredMarker(start.SessionID, len(start.History), t, g))
+		lines = append(lines, restoredMarker(start.SessionID, len(start.History), start.HistoryState, t, g))
 		lines = append(lines, restoredLines(start.History, t, g)...)
 	} else {
 		lines = append(lines, t.Render(RoleInkDim,
@@ -424,21 +496,74 @@ func (m *Model) recordSession() {
 	m.render()
 }
 
-// restoredMarker is the single line that says this block is history from an
-// earlier run, which chat it belongs to, and why that is a mock-mode
-// capability: the mock Link keeps a chat's backlog on disk, while a live Muse
-// side chat has none for a relaunched client to read. It is two short lines
-// rather than one long one so nothing that matters is clipped on a normal
-// terminal.
-func restoredMarker(sessionID string, restored int, t Tokens, g Glyphs) string {
+// restoredMarker is the single block that says this is history from an earlier
+// run, which chat it belongs to, and where the replay actually came from. The
+// source is the core's measured report, never this build's memory: a live Muse
+// side chat IS readable now (the daemon /chat/history route, keyed by the ACP
+// session id), a buffer fallback says so, and an unreported source says that
+// instead of claiming the chat was empty.
+func restoredMarker(sessionID string, restored int, state HistoryState, t Tokens, g Glyphs) string {
 	sep, ell := g.Text(GlyphSep), g.Text(GlyphEllipsis)
 	if restored == 0 {
 		return t.Render(RoleInkDim, g.Text(GlyphRestored)+" resumed session "+shortID(sessionID)+ell+sep+" no earlier events were replayed") + "\n" +
-			t.Render(RoleInkDim, "  nothing was said in it yet"+sep+" mock Link only - a live Muse has no backlog")
+			t.Render(RoleInkDim, "  "+emptyResumeReason(state, sep))
 	}
-	return t.Render(RoleInkDim, fmt.Sprintf("%s restored history%s session %s%s%s %d event(s) from an earlier run",
-		g.Text(GlyphRestored), sep, shortID(sessionID), ell, sep, restored)) + "\n" +
-		t.Render(RoleInkDim, "  replayed, not received now"+sep+" mock Link only - a live Muse has no backlog")
+	line := fmt.Sprintf("%s restored history%s session %s%s%s %d event(s) from an earlier run",
+		g.Text(GlyphRestored), sep, shortID(sessionID), ell, sep, restored)
+	out := t.Render(RoleInkDim, line) + "\n" +
+		t.Render(RoleInkDim, "  replayed, not received now"+sep+historySourceClause(state))
+	if state.Note != "" {
+		out += "\n" + t.Render(RoleInkDim, "  "+state.Note)
+	}
+	return out
+}
+
+// emptyResumeReason names the true reason a resumed chat shows no history.
+// "nothing was said in it yet" is reserved for an authoritative read that
+// returned zero events: an unreadable or unreported source is never an empty
+// chat, and saying so was the false claim this bead removes (swarm-okq9).
+func emptyResumeReason(state HistoryState, sep string) string {
+	if !state.Known {
+		return "the core did not report whether this chat has earlier messages"
+	}
+	if state.Messages > 0 {
+		// The core measured earlier messages but none reached this client: a
+		// filtered replay is not an empty chat, and must not be rendered as one.
+		return fmt.Sprintf("the core read %d earlier %s but none reached this client",
+			state.Messages, plural(state.Messages, "message"))
+	}
+	if !state.Authoritative {
+		reason := "earlier messages could not be read"
+		if state.Note != "" {
+			reason += sep + state.Note
+		}
+		return reason
+	}
+	if state.Source == "mock" {
+		return "nothing was said in it yet" + sep + "mock Link store"
+	}
+	return "Muse has no earlier messages in this chat"
+}
+
+// historySourceClause says where the replayed history actually came from, so a
+// live-buffer fallback is never presented as the chat's stored history.
+func historySourceClause(state HistoryState) string {
+	if !state.Known {
+		return "source not reported by the core"
+	}
+	switch state.Source {
+	case "chat-history":
+		return "read from Muse's stored chat history (direct Link)"
+	case "mock":
+		return "replayed from the mock Link store"
+	case "buffer":
+		return "from this run's live stream only"
+	default:
+		if state.Source == "" {
+			return "source not reported by the core"
+		}
+		return "source " + state.Source
+	}
 }
 
 // restoredLines renders replayed history in arrival order. These updates are
@@ -466,7 +591,17 @@ func restoredLines(history []acp.Update, t Tokens, g Glyphs) []string {
 // animation timer: an idle app has nothing to animate, and the engine schedules
 // its first tick when a wait actually begins.
 func (m Model) Init() tea.Cmd {
-	cmds := []tea.Cmd{m.waitUpdate, m.waitRequest, m.waitSupervision}
+	// The update pump reads the SAME channel LoadSession drains. Starting it
+	// beside a deferred session/load lets it steal replayed chunks, which is
+	// how a live resume showed 2 of the core's 3 events (swarm-okq9). So the
+	// pump starts after the load has drained, or immediately when there is no
+	// load to do.
+	cmds := []tea.Cmd{m.waitRequest, m.waitSupervision}
+	if m.resumePlan != nil {
+		cmds = append(cmds, m.resumeCmd(), m.tickCmd())
+	} else {
+		cmds = append(cmds, m.waitUpdate)
+	}
 	if m.surfaces != nil {
 		// Ask the core which of its surfaces this channel can read, so the
 		// panels state the core's answer instead of this build's memory of it.
@@ -662,6 +797,14 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.render()
 				return m, nil
 			}
+			// A prompt before session/load finishes would be sent to a session the
+			// core has not opened yet. Keep the text and say why (swarm-okq9).
+			if m.resuming && !strings.HasPrefix(text, "/") {
+				m.messages = append(m.messages, m.dim(
+					"still reading earlier messages - your message is still in the box, nothing was sent"))
+				m.render()
+				return m, nil
+			}
 			m.input.SetValue("")
 			// A message typed while the agent works is queued, not dropped and
 			// not sent as a second turn: one ACP prompt is in flight at a time.
@@ -831,24 +974,57 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.render()
 		return m, nil
+	case resumeDoneMsg:
+		m.resuming = false
+		m.resumePlan = nil
+		start := m.start
+		start.PendingResume = nil
+		if msg.err != nil {
+			// No session could be opened at all. Say that, and do not pretend a
+			// chat is ready: the composer stays useful for /new and /help.
+			m.err = "could not open a session: " + msg.err.Error()
+			start.Notes = append(append([]string{}, start.Notes...),
+				"the earlier chat could not be opened ("+msg.err.Error()+") - no session is ready")
+		} else {
+			out := msg.outcome
+			start.SessionID = out.SessionID
+			start.Resumed = out.Resumed
+			start.History = out.History
+			start.HistoryState = out.State
+			start.Notes = append(append([]string{}, start.Notes...), out.Notes...)
+			m.sessionID = out.SessionID
+			m.err = ""
+			if out.Resumed {
+				m.sessionRecorded = true
+			} else {
+				// The resume was refused and a fresh chat was minted. Record it
+				// like any other mint; keep it OFF disk as the resume target until
+				// a turn in it has been answered (swarm-c8b4).
+				m.sessionRecorded = false
+				m.recordMinted(out.SessionID)
+			}
+			if m.surfaces != nil {
+				m.surfaces.SetFacts(m.surfaceFacts())
+			}
+		}
+		m.start = start
+		lines := startLines(start, m.tokens(), m.glyphsFor())
+		var rest []string
+		if m.startLen > 0 && m.startLen <= len(m.messages) {
+			rest = m.messages[m.startLen:]
+		}
+		m.messages = append(lines, rest...)
+		m.startLen = len(lines)
+		m.render()
+		// The load has drained the update channel; the live pump can start now
+		// without racing it for the replayed chunks (swarm-okq9).
+		return m, m.waitUpdate
 	case newSessionMsg:
 		m.sessionID = msg.sessionID
 		if m.surfaces != nil {
 			m.surfaces.SetFacts(m.surfaceFacts())
 		}
-		// Record the mint immediately: a chat the index does not know cannot
-		// be listed later, and a fresh chat is the first one most runs ever
-		// record. The blank title reads "New chat" until it is renamed.
-		now := time.Now()
-		entry := chats.Entry{ID: msg.sessionID, Source: chats.SourceMinted, Created: now, Updated: now}
-		if len(m.chats.Visible()) == 0 {
-			entry.Main = true
-		}
-		if err := m.chats.Record(entry); err != nil {
-			m.messages = append(m.messages, m.styles.warn.Render(m.glyphsFor().Text(GlyphAttention)+" the new chat could not be added to the chat list: "+err.Error()))
-		} else {
-			m.persistChats()
-		}
+		m.recordMinted(msg.sessionID)
 		m.messages = append(m.messages, m.dim("New session "+shortID(msg.sessionID)+m.ell()+" - a fresh Muse side chat."))
 		// Not recorded yet, deliberately: session/new mints an id a live Muse
 		// does not know until the first send, so storing it now would make the
@@ -1001,6 +1177,32 @@ func (m *Model) render() {
 	m.viewport.SetContent(m.transcript(m.viewport.Width))
 	if atBottom {
 		m.viewport.GotoBottom()
+	}
+}
+
+// recordMinted puts a freshly minted chat in the app's index. It is listed
+// immediately, but it is NOT saved as the resume target: a live Muse does not
+// know the id until a message creates the chat (swarm-c8b4).
+func (m *Model) recordMinted(id string) {
+	now := time.Now()
+	entry := chats.Entry{ID: id, Source: chats.SourceMinted, Created: now, Updated: now}
+	if len(m.chats.Visible()) == 0 {
+		entry.Main = true
+	}
+	if err := m.chats.Record(entry); err != nil {
+		m.messages = append(m.messages, m.styles.warn.Render(m.glyphsFor().Text(GlyphAttention)+" the new chat could not be added to the chat list: "+err.Error()))
+		return
+	}
+	m.persistChats()
+}
+
+// resumeCmd runs the deferred session/load off the UI goroutine, so the
+// reading wait is drawn and animated instead of a blank startup.
+func (m Model) resumeCmd() tea.Cmd {
+	plan := m.resumePlan
+	return func() tea.Msg {
+		out, err := plan.Resume()
+		return resumeDoneMsg{outcome: out, err: err}
 	}
 }
 

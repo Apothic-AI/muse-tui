@@ -106,6 +106,61 @@ func TestResolveLoadsTheStoredSession(t *testing.T) {
 	}
 }
 
+// Prepare must not load a stored chat: the launch draws its first frame before
+// the read, so a slow history read is an animated wait (swarm-okq9). ResumeStored
+// finishes the same decision Resolve used to make in one step.
+func TestPrepareLeavesAStoredChatPendingWithoutLoading(t *testing.T) {
+	history := []acp.Update{{SessionID: "chat-1", Kind: "user_message_chunk", Text: "hi"}}
+	agent := &fakeAgent{history: history}
+	store := storeAt(t, "chat-1")
+
+	out, err := Prepare(agent, store)
+	if err != nil {
+		t.Fatalf("Prepare: %v", err)
+	}
+	if !out.Pending {
+		t.Fatal("a stored chat must be Pending, so the caller can draw before the read")
+	}
+	if !out.Resumed || out.SessionID != "chat-1" {
+		t.Fatalf("Prepare = %+v, want the stored chat-1 reported as resumed", out)
+	}
+	if len(agent.loadCalls) != 0 {
+		t.Fatalf("Prepare loaded %v; the deferred read must be ResumeStored's job", agent.loadCalls)
+	}
+	if agent.newCalls != 0 {
+		t.Fatalf("Prepare minted %d chat(s); a stored id must not be replaced", agent.newCalls)
+	}
+
+	resumed, err := ResumeStored(agent, store, out.SessionID)
+	if err != nil {
+		t.Fatalf("ResumeStored: %v", err)
+	}
+	if resumed.Pending || !resumed.Resumed || resumed.SessionID != "chat-1" {
+		t.Fatalf("ResumeStored = %+v, want the loaded chat-1", resumed)
+	}
+	if len(resumed.History) != 1 || resumed.History[0].Text != "hi" {
+		t.Fatalf("ResumeStored history = %+v, want the stored chat's update", resumed.History)
+	}
+	if len(agent.loadCalls) != 1 || agent.loadCalls[0] != "chat-1" {
+		t.Fatalf("load calls = %v, want exactly [chat-1]", agent.loadCalls)
+	}
+}
+
+// With no stored id there is nothing to defer: mint immediately.
+func TestPrepareMintsImmediatelyWhenNoIDIsStored(t *testing.T) {
+	agent := &fakeAgent{minted: "fresh-1"}
+	out, err := Prepare(agent, storeAt(t, ""))
+	if err != nil {
+		t.Fatalf("Prepare: %v", err)
+	}
+	if out.Pending {
+		t.Fatal("a fresh mint must not be Pending")
+	}
+	if out.SessionID != "fresh-1" || agent.newCalls != 1 {
+		t.Fatalf("Prepare = %+v with %d new call(s), want fresh-1 and one mint", out, agent.newCalls)
+	}
+}
+
 // No stored id is the ordinary first launch: mint, and record NOTHING. A minted
 // id does not exist on a live Muse until the first send, so writing it here is
 // what made every relaunch ask to resume a chat that was never created

@@ -109,6 +109,16 @@ func (m Model) waitNow() Wait {
 		// running yet. Saying "ready" here would be a dead app drawing itself
 		// as idle.
 		w.Kind = WaitReconnecting
+	case m.resuming:
+		// session/load is reading the stored history over a private direct Link
+		// (measured 1.9 s on vici). Name the actor and the chat; the elapsed
+		// clock and pulse come from the one motion engine. The read is bounded,
+		// so there is no fake percentage and no invented total.
+		w.Kind = WaitRestoring
+		w.HeadOverride = "muse-core is reading earlier messages from chat " + shortID(m.sessionID) + m.ell()
+		w.ActionOverride = "nothing to do: it finishes on its own"
+		w.SlowOverride = "large chat: reading at most 200 messages"
+		w.Elapsed = now.Sub(m.resumeStart)
 	case m.working && m.pending != "":
 		w.Kind = WaitStreaming
 		w.Count = len(m.pending)

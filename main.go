@@ -316,12 +316,43 @@ func main() {
 	}
 
 	// Interactive: resume the chat an earlier run minted when it can be loaded,
-	// otherwise mint a new one. Resolve reports every fallback in Notes so the
-	// transcript says what happened instead of presenting a clean start.
+	// otherwise mint a new one. Prepare leaves a stored chat Pending, so this
+	// launch can draw its first frame before the history read (measured 1.9 s
+	// on vici) and animate that wait. Resume reports every fallback in Notes so
+	// the transcript says what happened instead of presenting a clean start.
 	store := session.Store{Path: roots.StateFile(session.LastSessionFile)}
-	opened, err := session.Resolve(client, store)
+	opened, err := session.Prepare(client, store)
 	if err != nil {
 		fatal(fmt.Errorf("session/new failed: %w", err))
+	}
+	// What the core actually replayed, not what this build believes it can
+	// replay: the banner must never claim an empty chat over a read that was
+	// unavailable or unreported (swarm-okq9).
+	var historyState ui.HistoryState
+	var pendingResume *ui.ResumePlan
+	if opened.Pending {
+		pendingResume = &ui.ResumePlan{
+			SessionID: opened.SessionID,
+			Resume: func() (ui.ResumeOutcome, error) {
+				resumed, rerr := session.ResumeStored(client, store, opened.SessionID)
+				if rerr != nil {
+					return ui.ResumeOutcome{}, rerr
+				}
+				var state ui.HistoryState
+				if resumed.Resumed {
+					state = readHistoryState(client, resumed.SessionID)
+				}
+				return ui.ResumeOutcome{
+					SessionID: resumed.SessionID,
+					Resumed:   resumed.Resumed,
+					History:   resumed.History,
+					State:     state,
+					Notes:     resumed.Notes,
+				}, nil
+			},
+		}
+	} else if opened.Resumed {
+		historyState = readHistoryState(client, opened.SessionID)
 	}
 
 	// The chat list is the app's own record: the Link/ACP channel cannot list
@@ -415,26 +446,28 @@ func main() {
 	sup.Attach(client, opened.SessionID, resolved.VersionLine)
 
 	model := ui.New(client, ui.Start{
-		SessionID: opened.SessionID,
-		Transport: transport,
-		Paired:    paired,
-		MuseName:  museName,
-		Resumed:   opened.Resumed,
+		SessionID:     opened.SessionID,
+		Transport:     transport,
+		Paired:        paired,
+		MuseName:      museName,
+		Resumed:       opened.Resumed && !opened.Pending,
+		PendingResume: pendingResume,
 		// Recorded says whether this id is already on disk. A minted id is not:
 		// session/new mints a chat a live Muse does not have until the first
 		// send, and persisting it early is what made every relaunch print a
 		// resume error (swarm-c8b4). The model records it once a turn in it
 		// has been answered.
-		Recorded:  opened.Recorded,
-		History:   opened.History,
-		Notes:     opened.Notes,
-		Save:      store.Write,
-		Chats:     index,
-		SaveChats: chatStore.Save,
-		Theme:     os.Getenv("MUSE_TUI_THEME"),
-		Tier:      *tier,
-		DiagWhere: diagWhere,
-		Events:    sup.Events(),
+		Recorded:     opened.Recorded,
+		History:      opened.History,
+		HistoryState: historyState,
+		Notes:        opened.Notes,
+		Save:         store.Write,
+		Chats:        index,
+		SaveChats:    chatStore.Save,
+		Theme:        os.Getenv("MUSE_TUI_THEME"),
+		Tier:         *tier,
+		DiagWhere:    diagWhere,
+		Events:       sup.Events(),
 	})
 	// The wizard's launch-time facts: the Bluetooth read it uses when S1 opens,
 	// the state directory S0 reports, and the startup rule (real mode below L3
@@ -572,6 +605,32 @@ func parseTransport(init map[string]any) string {
 		return t
 	}
 	return "unknown"
+}
+
+// readHistoryState asks the core what its session/load replay actually was.
+// A failure or a known:false answer is UNKNOWN, never "there was no history":
+// the banner must not claim an empty chat it could not verify (swarm-okq9).
+func readHistoryState(client *acp.Client, sessionID string) ui.HistoryState {
+	out, err := client.Extension("_ai.apothic/muse/link/history_state",
+		map[string]any{"session_id": sessionID})
+	if err != nil {
+		return ui.HistoryState{}
+	}
+	if known, _ := out["known"].(bool); !known {
+		return ui.HistoryState{}
+	}
+	state := ui.HistoryState{Known: true}
+	state.Source, _ = out["source"].(string)
+	state.Note, _ = out["note"].(string)
+	state.Truncated, _ = out["truncated"].(bool)
+	state.Authoritative, _ = out["authoritative"].(bool)
+	if n, ok := out["pages"].(float64); ok {
+		state.Pages = int(n)
+	}
+	if n, ok := out["messages"].(float64); ok {
+		state.Messages = int(n)
+	}
+	return state
 }
 
 // linkStatus asks muse-core for its live Link state (best effort).

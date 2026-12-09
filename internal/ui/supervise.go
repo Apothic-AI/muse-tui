@@ -96,7 +96,7 @@ func (m Model) waiting() bool {
 	// or close. Without this, an auto-opened wizard never ticks, never re-reads
 	// and can never finish - the "registering this machine" screen Tom had to
 	// escape by hand (swarm-c8b4).
-	return m.busy() || m.surfacesLoading() || m.restarting() || m.wizard != nil || (m.down && !m.gaveUp)
+	return m.busy() || m.surfacesLoading() || m.restarting() || m.resuming || m.wizard != nil || (m.down && !m.gaveUp)
 }
 
 // applySupervision folds one event into the model and says what it changes. The

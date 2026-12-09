@@ -76,6 +76,7 @@ var ladderFields = []ladderField{
 	{"provStopped", fromScreen, "applyProvision"},
 	{"provisionRun", fromProbe, "SetProvisionRun"},
 	{"restart", fromScreen, "applySupervision"},
+	{"resuming", fromStart, "New,Update"},
 	{"stateDir", fromRoot, "SetStateDir"},
 	{"surfaces", fromStart, "New"},
 	{"tokenFailed", fromScreen, "saveWizardDocument"},
