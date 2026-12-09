@@ -518,7 +518,12 @@ func main() {
 	})
 	model.SetTokenSink(model.TokenSinkCheck)
 	model.MaybeAutoOpenWizard()
-	p := tea.NewProgram(model, tea.WithAltScreen())
+	// WithMouseCellMotion turns on click and wheel reporting shell-wide
+	// (swarm-7x2p). Cell motion, not all motion: nothing in the frame draws a
+	// hover or pressed state, so per-cell pointer movement would be reported and
+	// thrown away. WithMouseAllMotion belongs here only with a hover golden per
+	// tier in the same commit (see internal/ui/mouse.go and pointer_test.go).
+	p := tea.NewProgram(model, tea.WithAltScreen(), tea.WithMouseCellMotion())
 	if _, err := p.Run(); err != nil {
 		fatal(err)
 	}

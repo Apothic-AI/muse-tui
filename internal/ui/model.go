@@ -36,6 +36,10 @@ type Model struct {
 	paired    bool
 	museName  string
 
+	// loadSession is the resume seam: opening a recorded chat goes through it, so
+	// the pointer and /open share one path and a test can open a chat without a
+	// core process (swarm-7x2p). Nil means no core is connected.
+	loadSession func(string) ([]acp.Update, error)
 	// send is the Muse-extension seam. New points it at the ACP client; tests
 	// replace it to exercise command dispatch without a live core.
 	send sendFunc
@@ -108,6 +112,14 @@ type Model struct {
 	layout    Layout
 	collapsed bool
 	panel     string
+	// chatsOffset is how many side chats the column has scrolled past. The main
+	// chat stays pinned; this offsets the side list only (swarm-7x2p).
+	chatsOffset int
+	// scrollDetached is true once the reader has scrolled the conversation away
+	// from the bottom. While it is false the frame keeps the newest output in
+	// view, which is the behaviour every keyboard flow had; a wheel or pgup sets
+	// it, and returning to the bottom clears it (swarm-7x2p).
+	scrollDetached bool
 
 	// diagWhere is the diagnostics-location sentence for this launch.
 	diagWhere string
@@ -238,6 +250,14 @@ type promptDoneMsg struct{ stopReason string }
 type newSessionMsg struct{ sessionID string }
 type resumeDoneMsg struct {
 	outcome ResumeOutcome
+	err     error
+}
+
+// chatLoadedMsg is a recorded chat opened by id: the history the agent replayed
+// for it, or why it could not be opened.
+type chatLoadedMsg struct {
+	id      string
+	history []acp.Update
 	err     error
 }
 type writeConfirmMsg struct{ plan writePlan }
@@ -409,6 +429,7 @@ func New(client *acp.Client, start Start) Model {
 	if client != nil {
 		m.answerRequest = client.RespondPermission
 		m.cancelTurn = func() error { return client.Cancel(start.SessionID) }
+		m.loadSession = func(id string) ([]acp.Update, error) { return client.LoadSession(id, "") }
 	}
 	m.messages = startLines(start, m.tokens(), m.glyphsFor())
 	m.start = start
@@ -696,6 +717,11 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.WindowSizeMsg:
 		m.width, m.height = msg.Width, msg.Height
 		m.resize()
+	case tea.MouseMsg:
+		// The pointer is shell-wide (swarm-7x2p): one handler, and it dispatches
+		// by building the message a key would have sent. Keys below are untouched
+		// and keep working exactly as they did.
+		return m.handleMouse(msg)
 	case tea.KeyMsg:
 		// Ctrl+C quits from every state, before anything else can claim the key.
 		// An approval card, a menu and a surface all hold the keyboard while they
@@ -1019,6 +1045,35 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// The load has drained the update channel; the live pump can start now
 		// without racing it for the replayed chunks (swarm-okq9).
 		return m, m.waitUpdate
+	case chatLoadedMsg:
+		if msg.err != nil {
+			m.say("could not open " + m.chatTitle(msg.id) + ": " + msg.err.Error())
+			return m, nil
+		}
+		// Opening a recorded chat replaces the transcript with the history the
+		// agent replayed, marked as restored so it never reads as fresh output.
+		m.sessionID = msg.id
+		m.working = false
+		m.pending = ""
+		m.toolCalls = nil
+		m.expanded = map[string]bool{}
+		m.artifactSeen = map[string]bool{}
+		m.panel = string(SurfaceChats)
+		m.messages = []string{m.dim("Opened chat " + shortID(msg.id) + m.ell() + " - replayed, not received now.")}
+		m.messages = append(m.messages, restoredLines(msg.history, m.tokens(), m.glyphsFor())...)
+		if m.surfaces != nil {
+			m.surfaces.SetFacts(m.surfaceFacts())
+		}
+		// The chat is already in the index (that is how it was listed), so the
+		// next launch should resume it; opening it is the explicit choice.
+		m.sessionRecorded = true
+		if m.save != nil {
+			if err := m.save(msg.id); err != nil {
+				m.messages = append(m.messages, m.dim("this chat could not be recorded for the next launch: "+err.Error()))
+			}
+		}
+		m.render()
+		return m, nil
 	case newSessionMsg:
 		m.sessionID = msg.sessionID
 		if m.surfaces != nil {
@@ -1144,6 +1199,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	cmds = append(cmds, cmd)
 	m.viewport, cmd = m.viewport.Update(msg)
 	cmds = append(cmds, cmd)
+	// Scrolling (pgup/pgdown and the wheel share this viewport) decides whether
+	// the frame follows the newest output or stays where the reader put it.
+	m.scrollDetached = !m.viewport.AtBottom()
 	return m, tea.Batch(cmds...)
 }
 
@@ -1171,11 +1229,10 @@ func (m Model) foldForTier(view string) string {
 }
 
 func (m *Model) render() {
-	// A repaint must not yank a reader who scrolled up back to the bottom; when
-	// they are at the bottom, stay pinned there across the reflow.
-	atBottom := m.viewport.AtBottom()
+	// A repaint must not yank a reader who scrolled up back to the bottom; a
+	// frame that is following the conversation stays pinned across the reflow.
 	m.viewport.SetContent(m.transcript(m.viewport.Width))
-	if atBottom {
+	if !m.scrollDetached {
 		m.viewport.GotoBottom()
 	}
 }
@@ -1217,11 +1274,28 @@ func (m Model) sendPromptCmd(text string) tea.Cmd {
 }
 
 func (m Model) newSessionCmd() tea.Msg {
+	if m.client == nil {
+		return errMsg{fmt.Errorf("no muse-core is connected")}
+	}
 	sid, err := m.client.NewSession("")
 	if err != nil {
 		return errMsg{err}
 	}
 	return newSessionMsg{sessionID: sid}
+}
+
+// openChatCmd resumes a recorded chat by id. It is the one path behind both a
+// click on a chat row and /open, so the pointer cannot open a chat a typed
+// command could not (swarm-7x2p).
+func (m Model) openChatCmd(id string) tea.Cmd {
+	load := m.loadSession
+	return func() tea.Msg {
+		if load == nil {
+			return chatLoadedMsg{id: id, err: fmt.Errorf("no muse-core is connected")}
+		}
+		history, err := load(id)
+		return chatLoadedMsg{id: id, history: history, err: err}
+	}
 }
 
 // runSlash dispatches a "/" command typed in the input box.
@@ -1234,6 +1308,7 @@ func (m Model) runSlash(text string) tea.Cmd {
 		return func() tea.Msg {
 			return extResultMsg{title: "commands", body: `
 /new              new session (fresh Muse side chat)
+/open <chat id>   open a recorded chat - click one in the chats column, or type this
 /health           device.health — uptime, load, memory, disk
 /status           Link transport / pairing / registration
 /info             device.info — musegadget identity and pairing state
@@ -1254,6 +1329,18 @@ func (m Model) runSlash(text string) tea.Cmd {
 		return tea.Quit
 	case "new":
 		return m.newSessionCmd
+	case "open":
+		if len(args) != 1 {
+			return func() tea.Msg {
+				return errMsg{fmt.Errorf("usage: /open <chat id> - the id a chat row shows in the list")}
+			}
+		}
+		if m.working || m.permission != nil {
+			return func() tea.Msg {
+				return errMsg{fmt.Errorf("Muse is working in this chat - finish or cancel the turn before opening another")}
+			}
+		}
+		return m.openChatCmd(args[0])
 	case "health":
 		// swarm-erj.54's decoder: one reply layer for every device command, so
 		// /health and the Devices panel read the same payload through the same

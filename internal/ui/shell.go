@@ -18,6 +18,7 @@ package ui
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/charmbracelet/lipgloss"
@@ -237,37 +238,99 @@ func (m *Model) resize() {
 // transcript renders the conversation at width w. Every line is hard-wrapped to
 // the pane, so a long message wraps instead of being clipped by the viewport.
 func (m Model) transcript(w int) string {
+	return strings.Join(m.transcriptLines(w), "\n")
+}
+
+// transcriptLines is the transcript as the rows it is drawn as: every message
+// wrapped at the pane width, plus the trailing blank row. transcript() is its
+// join, so a card's row on screen and its message index come from one wrapping
+// (swarm-7x2p).
+func (m Model) transcriptLines(w int) []string {
 	lines := append(append([]string{}, m.messages...), "")
 	if m.pending != "" {
 		// m.styles, not the process default: the author line must be painted at the
 		// tier this launch resolved, or a mono run inherits truecolor chrome.
 		lines = append(lines, m.styles.assistant.Render("Muse")+"  "+m.pending)
 	}
-	content := strings.Join(lines, "\n")
-	// The width contract (width.go): word wrap, hard-break tokens that cannot
-	// break, author line breaks and blank lines preserved. A long reply re-wraps
-	// on resize rather than being clipped by the viewport.
-	return WrapBody(content, ContentWidth(w))
+	out := make([]string, 0, len(lines))
+	for _, line := range lines {
+		// The width contract (width.go): word wrap, hard-break tokens that cannot
+		// break, author line breaks and blank lines preserved. A long reply re-wraps
+		// on resize rather than being clipped by the viewport.
+		out = append(out, strings.Split(WrapBody(line, ContentWidth(w)), "\n")...)
+	}
+	return out
 }
 
 // shellView composes the frame: top bar, then rail | column | conversation.
 func (m Model) shellView() string {
+	frame, _ := m.composeFrame()
+	return frame
+}
+
+// composeFrame is the shell's one layout pass: it composes the frame and the
+// hit regions for that same frame, so a click can never point at a row the
+// frame is not drawing and a resize moves both together (swarm-7x2p).
+func (m Model) composeFrame() (string, []Region) {
 	w, h := m.terminalSize()
 	lay := layoutFor(w, m.collapsed)
 	paneH := max(h-1, 1)
+	const topBarRows = 1
 
 	var blocks []string
+	var regs []Region
+	x := 0
+
+	// addRows turns a block's own rows into screen cells. x is the block's left
+	// column at the moment its rows are added, so the arithmetic can never drift
+	// from the order the blocks are joined in.
+	addRows := func(rows []rowHit, blockW int) {
+		for _, r := range rows {
+			if r.row < 0 || r.row >= paneH {
+				continue
+			}
+			rw := r.w
+			if rw <= 0 {
+				rw = blockW
+			}
+			regs = append(regs, Region{
+				Kind: r.kind, ID: r.id,
+				X: x + r.x, Y: topBarRows + r.row, W: rw, H: 1,
+			})
+		}
+	}
+
 	if lay.Rail > 0 {
-		blocks = append(blocks, m.railBlock(lay.Rail, paneH))
+		text, rows := m.railPane(lay.Rail, paneH)
+		addRows(rows, lay.Rail)
+		blocks = append(blocks, text)
+		x += lay.Rail
 	}
 	if lay.Chats > 0 {
 		if lay.Rail > 0 {
 			blocks = append(blocks, m.dividerBlock(paneH))
+			x++
 		}
-		blocks = append(blocks, m.chatsBlock(lay.Chats, paneH))
+		// The chats column's wheel target covers the pane; it is matched after
+		// every click target, so a click on a row still lands on that row.
+		chatX := x
+		text, rows := "", []rowHit(nil)
+		if m.searchActive() {
+			// The search view replaces the chat list while it is open. It has no row
+			// hits of its own yet (the rail row and ctrl+F are the way in and out),
+			// so the column's wheel target is the only region over it.
+			text = m.searchBlock(lay.Chats, paneH)
+		} else {
+			text, rows = m.chatsPane(lay.Chats, paneH)
+		}
+		addRows(rows, lay.Chats)
+		regs = append(regs, Region{Kind: RegionChats, X: chatX, Y: topBarRows, W: lay.Chats, H: paneH})
+		blocks = append(blocks, text)
+		x += lay.Chats
 	}
 	if len(blocks) > 0 {
 		blocks = append(blocks, m.dividerBlock(paneH))
+		x++
 	}
 	// An open search takes the column's place. When the column is collapsed
 	// (a narrow terminal) it takes the conversation pane's place instead: a
@@ -284,9 +347,121 @@ func (m Model) shellView() string {
 	default:
 		blocks = append(blocks, m.conversationBlock(lay.Conversation, paneH))
 	}
+	regs = append(regs, m.paneRegions(x, topBarRows, lay.Conversation, paneH)...)
 
 	body := lipgloss.JoinHorizontal(lipgloss.Top, blocks...)
-	return clipToHeight(m.topBar(w)+"\n"+body, h)
+	return clipToHeight(m.topBar(w)+"\n"+body, h), onScreen(regs, w, h)
+}
+
+// onScreen drops regions the frame clipped away. A control that is not drawn is
+// not clickable, so the hit map is clipped in the same pass as the frame.
+func onScreen(regs []Region, w, h int) []Region {
+	kept := regs[:0]
+	for _, r := range regs {
+		if r.W <= 0 || r.H <= 0 {
+			continue
+		}
+		if r.X < 0 || r.Y < 0 || r.X+r.W > w || r.Y+r.H > h {
+			continue
+		}
+		kept = append(kept, r)
+	}
+	return kept
+}
+
+// paneRegions is the conversation pane's hit map. Its row arithmetic mirrors
+// conversationBlock's, and the two functions are kept together here for that
+// reason: the composer and the control line sit at fixed offsets from the pane's
+// foot, not at coordinates any terminal size hardcodes.
+func (m Model) paneRegions(x, y, w, h int) []Region {
+	regs := []Region{{Kind: RegionConversation, X: x, Y: y, W: w, H: h}}
+	vh := max(h-7, 1)
+	composerRow := 3 + vh
+	controlRow := composerRow + 1
+	if composerRow < h {
+		regs = append(regs, Region{Kind: RegionComposer, X: x, Y: y + composerRow, W: w, H: 1})
+	}
+	if controlRow < h {
+		// The send/stop control is the right end of the control line, so the
+		// target is measured from the pane's right edge at every width.
+		sendW := min(10, w)
+		regs = append(regs, Region{Kind: RegionSend, X: x + w - sendW, Y: y + controlRow, W: sendW, H: 1})
+	}
+	if m.surfacesOpen() {
+		// A surface holds this pane: its rows are the panel's, not the
+		// transcript's, so the transcript's clickable rows are not on screen.
+		return regs
+	}
+	return append(regs, m.transcriptRegions(x, y+3, w, vh)...)
+}
+
+// transcriptRegions finds the transcript's clickable rows - approval-card
+// options and the wizard's footer key words - on the rows the viewport is
+// actually showing. The offset is the viewport's own, so a scrolled transcript
+// keeps its targets on the rows the text moved to.
+func (m Model) transcriptRegions(x, y, w, h int) []Region {
+	offset := m.drawnScroll(w, h)
+	rows := m.messageRows(w)
+	at := func(msg int) (int, bool) {
+		if msg < 0 || msg >= len(m.messages) {
+			return 0, false
+		}
+		row := rows[msg] - offset
+		if row < 0 || row >= h {
+			return 0, false
+		}
+		return y + row, true
+	}
+	var regs []Region
+	if m.permission != nil {
+		card := m.permission
+		for i, line := range m.permissionCardLines() {
+			option, ok := approvalOptionIndex(line)
+			if !ok {
+				continue
+			}
+			row, visible := at(card.at + i)
+			if !visible {
+				continue
+			}
+			regs = append(regs, Region{Kind: RegionPermissionOption, ID: strconv.Itoa(option), X: x, Y: row, W: w, H: 1})
+		}
+	}
+	if m.wizard != nil {
+		regs = append(regs, m.wizardFooterRegions(x, y, w, h, offset)...)
+	}
+	return regs
+}
+
+// drawnScroll is the first transcript row the conversation pane is showing. It
+// is the viewport's offset after the same bottom-pinning conversationBlock
+// applies, so the pointer map and the drawn text agree.
+func (m Model) drawnScroll(w, h int) int {
+	vp := m.viewport
+	vp.Width, vp.Height = w, h
+	vp.SetContent(m.transcript(w))
+	if !m.scrollDetached {
+		vp.GotoBottom()
+	}
+	return vp.YOffset
+}
+
+// messageRows is the first drawn row of each transcript line, so a card that
+// knows its message index can be found on screen.
+func (m Model) messageRows(w int) []int {
+	at := make([]int, len(m.messages)+1)
+	for i, line := range m.messages {
+		at[i+1] = at[i] + wrappedRows(line, w)
+	}
+	return at
+}
+
+// wrappedRows is how many screen rows one transcript line occupies at width w.
+func wrappedRows(line string, w int) int {
+	if w <= 0 || line == "" {
+		return 1
+	}
+	return len(strings.Split(WrapBody(line, w), "\n"))
 }
 
 // surfaceFacts is what this launch knows about its connection, in the form the
@@ -416,7 +591,10 @@ func (m Model) dividerBlock(h int) string {
 // is its text form, printed as a legend at the foot of the rail so the marker
 // never carries meaning on its own.
 type railItem struct {
-	label   string
+	label string
+	// id is the surface this entry opens, so a click and the alt+<key> the entry
+	// answers to name the same panel (swarm-7x2p).
+	id      string
 	active  bool
 	dot     bool
 	dotWord string
@@ -430,13 +608,13 @@ const railSearchIndex = 1
 
 func (m Model) railItems() []railItem {
 	return []railItem{
-		{label: "Chats", active: m.panel == "chats", dot: m.working, dotWord: "running"},
-		{label: "Search", active: m.searchActive()},
-		{label: "Feed", active: m.panel == "feed", dot: m.unseenFeed, dotWord: "new"},
-		{label: "Ideas", active: m.panel == "ideas"},
-		{label: "Goals", active: m.panel == "goals"},
-		{label: "Library", active: m.panel == "library"},
-		{label: "Devices", active: m.panel == "devices"},
+		{label: "Chats", id: string(SurfaceChats), active: m.panel == "chats", dot: m.working, dotWord: "running"},
+		{label: "Search", id: "search", active: m.searchActive()},
+		{label: "Feed", id: string(SurfaceFeed), active: m.panel == "feed", dot: m.unseenFeed, dotWord: "new"},
+		{label: "Ideas", id: string(SurfaceIdeas), active: m.panel == "ideas"},
+		{label: "Goals", id: string(SurfaceGoals), active: m.panel == "goals"},
+		{label: "Library", id: string(SurfaceLibrary), active: m.panel == "library"},
+		{label: "Devices", id: string(SurfaceDevices), active: m.panel == "devices"},
 	}
 }
 
@@ -479,8 +657,16 @@ func (m Model) dividerStyle() lipgloss.Style {
 // railBlock draws the icon rail: one marker column, the label, and a status
 // column, then the text legend for any dot, then the hamburger at the foot.
 func (m Model) railBlock(w, h int) string {
+	text, _ := m.railPane(w, h)
+	return text
+}
+
+// railPane draws the rail and reports where each entry landed, so the frame and
+// the pointer map are one pass (swarm-7x2p).
+func (m Model) railPane(w, h int) (string, []rowHit) {
 	items := m.railItems()
 	var ls []line
+	var hits []rowHit
 	const labelW = 7
 	for _, it := range items {
 		marker := " "
@@ -496,6 +682,7 @@ func (m Model) railBlock(w, h int) string {
 		}
 		text := marker + padRight(fitWidth(it.label, labelW, m.ell()), labelW, m.ell()) + dot
 		ls = append(ls, line{text: text, style: st})
+		hits = append(hits, rowHit{row: len(ls) - 1, kind: RegionRail, id: it.id})
 	}
 
 	var legend []string
@@ -521,7 +708,10 @@ func (m Model) railBlock(w, h int) string {
 		menuLine = line{text: menu, style: &active}
 	}
 	if h <= 1 {
-		return renderBlock([]line{menuLine}, w, h, m.railStyle())
+		// A one-row rail can only show the menu, so nothing above it is on screen
+		// and nothing above it is clickable.
+		return renderBlock([]line{menuLine}, w, h, m.railStyle()),
+			[]rowHit{{row: 0, kind: RegionRail, id: string(SurfaceSettings)}}
 	}
 	for len(ls) < h-1 {
 		ls = append(ls, line{})
@@ -530,7 +720,8 @@ func (m Model) railBlock(w, h int) string {
 		ls = ls[:h-1]
 	}
 	ls = append(ls, menuLine)
-	return renderBlock(ls, w, h, m.railStyle())
+	hits = append(hits, rowHit{row: len(ls) - 1, kind: RegionRail, id: string(SurfaceSettings)})
+	return renderBlock(ls, w, h, m.railStyle()), hits
 }
 
 // chatState is what a chat row says about the chat. Only the active chat can be
@@ -569,10 +760,32 @@ func (m Model) chatsBlock(w, h int) string {
 	if m.searchActive() {
 		return m.searchBlock(w, h)
 	}
+	text, _ := m.chatsPane(w, h)
+	return text
+}
+
+// chatsPane draws the column and reports where each row a person can click
+// landed, so the frame and the pointer map are one pass (swarm-7x2p). The side
+// chats are the part that scrolls; the main chat stays pinned because the column
+// pins it by design, not because it happens to sort first.
+func (m Model) chatsPane(w, h int) (string, []rowHit) {
 	var ls []line
+	var hits []rowHit
+	add := func(l line, kind RegionKind, id string) {
+		ls = append(ls, l)
+		if kind == RegionNone {
+			return
+		}
+		hits = append(hits, rowHit{row: len(ls) - 1, kind: kind, id: id})
+	}
 
 	if m.menu.kind == menuChat {
+		// The menu's rows are chatMenuItems in order, after its one title row.
+		base := len(ls)
 		ls = append(ls, m.chatMenuLines(w)...)
+		for i := range chatMenuItems {
+			hits = append(hits, rowHit{row: base + 1 + i, kind: RegionChatMenuItem, id: strconv.Itoa(i)})
+		}
 	}
 
 	visible := m.filteredChats()
@@ -585,39 +798,62 @@ func (m Model) chatsBlock(w, h int) string {
 			sideChats = append(sideChats, e)
 		}
 	}
+	// The side list scrolls by whole chats. The offset is clamped against the
+	// list's own length here, so a resize that shortens the column can never
+	// leave it scrolled past the end.
+	offset := clamp(m.chatsOffset, 0, max(len(sideChats)-1, 0))
+	if offset > 0 {
+		sideChats = sideChats[offset:]
+	}
 
 	colTitle := m.columnTitleStyle()
 	colMuted := m.columnMutedStyle()
-	ls = append(ls, line{text: " MAIN CHAT", style: &colTitle})
+	add(line{text: " MAIN CHAT", style: &colTitle}, RegionNone, "")
 	switch {
 	case len(mainChats) == 0:
-		ls = append(ls, line{text: "  (no main chat yet)", style: &colMuted})
+		add(line{text: "  (no main chat yet)", style: &colMuted}, RegionNone, "")
 	default:
 		for _, e := range mainChats {
-			ls = append(ls, m.chatRow(e, w))
+			add(m.chatRow(e, w), RegionChat, e.ID)
 		}
 	}
 
-	ls = append(ls, m.rule(w))
-	ls = append(ls, line{text: twoCols(" SIDE CHATS", "+ new", w, m.ell()), style: &colTitle})
+	add(m.rule(w), RegionNone, "")
+	sideHead := " SIDE CHATS"
+	if offset > 0 {
+		// Say that the list is scrolled rather than silently showing a middle
+		// slice: the shell never clips without saying so.
+		sideHead = fmt.Sprintf(" SIDE CHATS %d+", offset+1)
+	}
+	newLabel := "+ new"
+	header := twoCols(sideHead, newLabel, w, m.ell())
+	ls = append(ls, line{text: header, style: &colTitle})
+	// "+ new" is the right end of the header, and only when the row had room for
+	// both halves; when twoCols had to truncate, the label is not on screen.
+	if w > ansi.StringWidth(sideHead)+ansi.StringWidth(newLabel) {
+		hits = append(hits, rowHit{
+			row: len(ls) - 1, kind: RegionNewChat, id: "",
+			x: w - ansi.StringWidth(newLabel), w: ansi.StringWidth(newLabel),
+		})
+	}
 	switch {
 	case len(sideChats) == 0 && m.searchTerm() != "":
-		ls = append(ls, line{text: fmt.Sprintf("  (no chats match %q)", m.searchTerm()), style: &colMuted})
+		add(line{text: fmt.Sprintf("  (no chats match %q)", m.searchTerm()), style: &colMuted}, RegionNone, "")
 	case len(sideChats) == 0:
-		ls = append(ls, line{text: "  (no side chats)", style: &colMuted})
+		add(line{text: "  (no side chats)", style: &colMuted}, RegionNone, "")
 	default:
 		for _, e := range sideChats {
-			ls = append(ls, m.chatRow(e, w))
+			add(m.chatRow(e, w), RegionChat, e.ID)
 		}
 	}
 
 	if m.sessionID != "" && !m.chats.Has(m.sessionID) {
 		// The open session is not in the index. Say that instead of drawing a
 		// row for a chat the app has not recorded.
-		ls = append(ls, line{})
-		ls = append(ls, line{text: " (this chat is not recorded yet)", style: &colMuted})
+		add(line{}, RegionNone, "")
+		add(line{text: " (this chat is not recorded yet)", style: &colMuted}, RegionNone, "")
 	}
-	return renderBlock(ls, w, h, m.columnStyle())
+	return renderBlock(ls, w, h, m.columnStyle()), hits
 }
 
 // searchActive reports whether the search column is open. It is open exactly
@@ -831,7 +1067,12 @@ func (m Model) conversationBlock(w, h int) string {
 	vp := m.viewport
 	vp.Width, vp.Height = w, vh
 	vp.SetContent(m.transcript(w))
-	vp.GotoBottom()
+	// Follow the newest output unless the reader scrolled away from it: that is
+	// what makes pgup/pgdown and the wheel mean anything, and it is why a resize
+	// still keeps the newest message visible (swarm-7x2p).
+	if !m.scrollDetached {
+		vp.GotoBottom()
+	}
 
 	ls := m.agentHeaderLines(w) // two lines: agent + chat, then live status
 	ls = append(ls, "")
@@ -985,6 +1226,14 @@ func (m *Model) handleShellKey(k teaKey) (bool, tea.Cmd) {
 	case keyCtrlT:
 		m.toggleLastChip()
 		return true, nil
+	case keyCtrlD:
+		// The chats column's own scroll, so the wheel is never the only way to
+		// move a list that scrolls (design-system 13: every clickable has a key).
+		m.scrollChats(3)
+		return true, nil
+	case keyCtrlU:
+		m.scrollChats(-3)
+		return true, nil
 	}
 	return false, nil
 }
@@ -1007,6 +1256,10 @@ const (
 	keyCtrlF
 	keyCtrlG
 	keyCtrlT
+	// keyCtrlD and keyCtrlU scroll the chats column, the keyboard path the
+	// column's wheel mirrors (swarm-7x2p).
+	keyCtrlD
+	keyCtrlU
 )
 
 // shellKeyOf classifies a Bubble Tea key message.
@@ -1032,6 +1285,10 @@ func shellKeyOf(msg tea.KeyMsg) teaKey {
 		return teaKey{keyCtrlG}
 	case tea.KeyCtrlT:
 		return teaKey{keyCtrlT}
+	case tea.KeyCtrlD:
+		return teaKey{keyCtrlD}
+	case tea.KeyCtrlU:
+		return teaKey{keyCtrlU}
 	}
 	return teaKey{keyOther}
 }
