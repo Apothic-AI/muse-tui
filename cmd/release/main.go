@@ -46,6 +46,11 @@ func main() {
 	} else {
 		printlnf("verified:     the tree answered --version under the runtime environment")
 	}
+	if t.History != "" {
+		printlnf("history:      %s", t.History)
+	} else {
+		printlnf("history:      SKIPPED - a foreign build cannot run this gate here")
+	}
 	printlnf("total:        %s", mebibytes(t.TotalBytes))
 }
 

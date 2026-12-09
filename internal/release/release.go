@@ -141,7 +141,11 @@ type Tree struct {
 	// VerificationSkipped is non-empty only for a deliberate foreign build, and says
 	// why the gate could not run. An empty value means the tree verified.
 	VerificationSkipped string
-	LibBytes            int64
+	// History is the --history-check answer the tree gave under the runtime
+	// environment: the module path it imported, the reader it constructed and
+	// one dry read's counts (swarm-q9vd). Empty only when the gate was skipped.
+	History  string
+	LibBytes int64
 	TotalBytes          int64
 }
 
@@ -280,6 +284,7 @@ func Build(ctx context.Context, o Options) (Tree, error) {
 	// left looking runnable. A foreign build cannot verify here by definition, so it
 	// says so on the Tree instead of pretending.
 	verificationSkipped := ""
+	historyLine := ""
 	if o.AllowForeignPython {
 		verificationSkipped = fmt.Sprintf("built for python %s while this machine runs python %s: -allow-foreign-python skips verification because it cannot pass here", buildPython, runtimeMinor)
 	} else {
@@ -288,6 +293,14 @@ func Build(ctx context.Context, o Options) (Tree, error) {
 			return Tree{}, fmt.Errorf("release: cannot make a throwaway home for the verification probe: %v", herr)
 		}
 		info, verr := verifyTree(versionDir, home)
+		var historyErr error
+		if verr == nil {
+			// THE HISTORY GATE (swarm-q9vd). --version proves the tree starts;
+			// this proves it can read history. A core that cannot is one where
+			// every resume falls back to the live buffer - which a user reports
+			// as "no earlier messages", not as a build failure.
+			historyLine, historyErr = historyCheck(versionDir, home)
+		}
 		_ = os.RemoveAll(home)
 		if verr != nil {
 			return Tree{}, fmt.Errorf(
@@ -295,6 +308,10 @@ func Build(ctx context.Context, o Options) (Tree, error) {
 		}
 		if info.Version != facts.Version {
 			return Tree{}, fmt.Errorf("release: the tree verified as version %q but its manifest says %q", info.Version, facts.Version)
+		}
+		if historyErr != nil {
+			return Tree{}, fmt.Errorf(
+				"release: the tree starts but cannot read chat history, so every resume would fall back to the live buffer and show no earlier messages: %w", historyErr)
 		}
 	}
 
@@ -315,6 +332,7 @@ func Build(ctx context.Context, o Options) (Tree, error) {
 		RequiresPython: facts.RequiresPython, Dependencies: facts.Dependencies, BuildPython: buildPython,
 		SourceCommit: facts.SourceCommit, ManifestSHA256: manifestSum(manifestBytes),
 		RuntimePython: runtimePython, VerificationSkipped: verificationSkipped,
+		History: historyLine,
 	}
 
 	if t.LibBytes, err = dirBytes(lib); err != nil {
@@ -402,6 +420,11 @@ func buildArtifact(ctx context.Context, root, python, core, dist string) (builde
 // verifyTree asks coreinstall to run the tree's own entry point under the runtime
 // environment. It is a variable so a test can prove the gate fails closed.
 var verifyTree = coreinstall.VerifyDirAt
+
+// historyCheck asks the same entry point whether it can read chat history. A
+// variable for the same reason as verifyTree: the gate must be provably able to
+// fail, not merely to have been written down.
+var historyCheck = coreinstall.HistoryCheck
 
 // manifestSum identifies the exact manifest bytes the tree carries, so a test can
 // prove the file was copied rather than composed.

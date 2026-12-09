@@ -59,6 +59,42 @@ func VerifyDirAt(dir, home string) (VersionInfo, error) {
 	return VerifyDirIn(dir, VerifyEnv(home))
 }
 
+// HistoryCheck asks the tree's own entry point, under the runtime environment,
+// whether it can open the deterministic chat-history read (swarm-q9vd).
+//
+// This is a second question from VerifyDirAt, not a stronger form of it. A tree
+// whose ``--version`` answers can still be one where every resume degrades to
+// the live buffer and shows no earlier messages - that was the shipped defect:
+// the release artifact could not import musegadget.link_client at all, so the
+// installed core answered "UNAVAILABLE: needs the full musegadget SDK".
+//
+// It returns the entry point's answer with its "history: " prefix removed, so
+// the build prints one aligned line of EVIDENCE (module path, reader built, dry
+// read counts) rather than a verdict the reader has to trust. The probe reads
+// no pairing file and dials no socket, so it answers the same on a build host.
+func HistoryCheck(dir, home string) (string, error) {
+	exe := filepath.Join(dir, "bin", "muse-core")
+	ctx, cancel := context.WithTimeout(context.Background(), VerifyTimeout)
+	defer cancel()
+	command := exec.CommandContext(ctx, exe, "--history-check")
+	command.Env = VerifyEnv(home)
+	output, err := command.CombinedOutput()
+	line := strings.TrimSpace(string(output))
+	if err != nil {
+		if refusal := lifecycle.RefusalFromOutput(output, err); refusal != nil {
+			return "", fmt.Errorf("%s could not start: %w", exe, refusal)
+		}
+		return "", fmt.Errorf("%s --history-check failed: %w (output: %s)",
+			exe, err, line)
+	}
+	if !strings.HasPrefix(line, "history: readable") {
+		return "", fmt.Errorf(
+			"%s --history-check answered %q, want one line beginning %q",
+			exe, line, "history: readable")
+	}
+	return strings.TrimPrefix(line, "history: "), nil
+}
+
 // VerifyDirIn is VerifyDir with an explicit environment, for a caller that has
 // already resolved the home the core will be given.
 func VerifyDirIn(dir string, env []string) (VersionInfo, error) {
