@@ -1169,6 +1169,13 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.render()
 		}
 		return m, nil
+	case deliveredPromptMsg:
+		// A prompt that arrived from pi-rooms — a watcher firing, or a new DM
+		// or post. It takes the same door a message typed while working takes,
+		// so a delivered prompt is queued and never dropped, and it cannot run
+		// ahead of a turn already in flight.
+		m.deliverFromPiRooms(msg.From, msg.Text)
+		return m, nil
 	case errMsg:
 		// A supervised launch reports an exit through the supervision sentence,
 		// which carries the exit status and the core's last words. Painting the
