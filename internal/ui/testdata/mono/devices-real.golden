@@ -9,6 +9,7 @@ Link
   paired       yes
   registered   yes
   muse         vici-muse
+  drop-in tools not read: no such file or directory
   node id      node-abc123
   detail       registered over the paired Link
 registered - these values are served through the Link SDK for the paired

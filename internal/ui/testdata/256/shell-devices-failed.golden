@@ -10,6 +10,7 @@
          │                              │  paired       no
          │                              │  registered   no
          │                              │  muse         — none: no Muse is paired
+         │                              │  drop-in tools not read: no such file or directory
          │                              │  node id      — none: mock Link has no pairing identity
          │                              │mock Link — no gadget and no live Muse are involved: the
          │                              │health below is this host's, answered by muse-core's mock
@@ -25,5 +26,4 @@
          │                              │Device health · device.health
          │                              │╭───────────────────────────────────────────────────────╮
          │                              ││ device.health did not answer: muse-core closed the    │
-         │                              ││ connection. No health numbers are shown, because none │
-› Menu   │                              ││ were read. Press alt+d to read again.                 │
+› Menu   │                              ││ connection. No health numbers are shown, because none │

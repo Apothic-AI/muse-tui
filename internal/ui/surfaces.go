@@ -264,6 +264,10 @@ type Surfaces struct {
 	facts         SessionFacts
 	devices       DeviceStatus
 	send          sendFunc
+	// dropinDir overrides the commands directory the Devices panel lists
+	// (swarm-e4cl). Empty means provision.CommandsDir(). It exists so a test can
+	// point the row at a directory it owns.
+	dropinDir string
 
 	// items and supplied record what a surface's own source answered. Neither is
 	// populated for a surface Link cannot supply: there is no source to answer.
@@ -935,6 +939,7 @@ func (s *Surfaces) devicesLines(sf surface) []panelLine {
 		muse = "— none: no Muse is paired"
 	}
 	lines = append(lines, fieldLine("muse", muse))
+	lines = append(lines, dropinField(s.dropinDir))
 
 	switch {
 	case !s.devices.read:
