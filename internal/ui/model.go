@@ -176,9 +176,14 @@ type Model struct {
 	// live. Nil means NO stream: the session does not invent one, and the absence is
 	// not reported as a failure.
 	piRoomsStart func() (streamSource, func(), error)
-	permission   *permissionCard
-	question     *questionCard
-	commands     []acp.Command
+
+	// piRoomsWhy records which route answered, or what was missing. It is kept even
+	// on success, because "no stream" and "a stream nobody looked for" would otherwise
+	// read the same from outside.
+	piRoomsWhy string
+	permission *permissionCard
+	question   *questionCard
+	commands   []acp.Command
 
 	// permissionTimeout is how long an approval card waits for an answer before
 	// it cancels the request itself. now is the clock, injectable so a test can
@@ -435,6 +440,17 @@ func New(client *acp.Client, start Start) Model {
 		permissionTimeout: defaultPermissionTimeout, now: time.Now,
 	}
 	m.styles = stylesForTokens(m.tokens())
+
+	// The session owns its pi-rooms stream (open decision 3, recorded in
+	// docs/design/pi-rooms-bridge.md), so it is the session that opens it. A failed
+	// lookup is recorded HERE, at construction, rather than left to surface later by
+	// someone trying to start one.
+	if factory, why := piRoomsStreamFactory(); factory != nil {
+		m.piRoomsStart = factory
+		m.piRoomsWhy = why
+	} else {
+		m.piRoomsWhy = why
+	}
 	if client != nil {
 		m.answerRequest = client.RespondPermission
 		m.cancelTurn = func() error { return client.Cancel(start.SessionID) }
