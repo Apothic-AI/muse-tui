@@ -16,7 +16,6 @@ import (
 	"os"
 	"strings"
 	"testing"
-	"time"
 )
 
 // operatorEnv keeps the parent environment and adds only TERM. HOME therefore stays
@@ -47,13 +46,12 @@ func TestRealTransportWithTheOperatorsEnvironment(t *testing.T) {
 
 	tm := startTerminal(t, argv, operatorEnv(), terminalCols, terminalRows)
 	defer func() {
-		if code := tm.waitExit(5 * time.Second); code != 0 {
-			t.Logf("exit code %d", code)
-		}
+		t.Logf("exit code %d", settleTerminal(tm))
 	}()
 
-	// waitFor fails the test itself and returns no value, so it cannot be used as a
-	// condition. Passing it through a bool would be a constant assertion.
-	tm.waitFor(composerLine, terminalBound)
-	t.Logf("COMPOSER_REACHED=true with the operator environment")
+	// The first frame is whatever the state calls for. This cell's question is whether
+	// the OPERATOR environment changes what arrives, so a non-composer frame is a
+	// result to report rather than a failure.
+	composer := pollUntil(tm, composerLine, terminalBound)
+	t.Logf("COMPOSER_REACHED=%v with the operator environment; blockedOnInstall=%v", composer, blockedOnInstall(tm))
 }

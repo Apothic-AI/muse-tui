@@ -38,9 +38,7 @@ func TestRealTransportRegistrationAdvance(t *testing.T) {
 
 	tm := startTerminal(t, argv, terminalEnv(provisionedRoot), terminalCols, terminalRows)
 	defer func() {
-		if code := tm.waitExit(5 * time.Second); code != 0 {
-			t.Logf("exit code %d", code)
-		}
+		t.Logf("exit code %d", settleTerminal(tm))
 	}()
 
 	// The wizard is what the program actually drew, so the wait is for the wizard and
