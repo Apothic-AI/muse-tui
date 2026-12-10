@@ -185,12 +185,20 @@ func TestDevicesReadsLiveTruthWhenOpened(t *testing.T) {
 	}
 	m = deliver(t, m, cmd)
 
-	flat := trimmed(m.View())
+	// The two pi-rooms rows (swarm-lf4g) took the panel past a 20-line frame, so the
+	// content check reads the panel and the frame keeps its own check: not blank.
+	// This is the shape TestDevicesKeepsLastGoodValuesWhenRefreshFails already uses,
+	// so the two tests read the same thing rather than one of them reading the frame
+	// and calling its clipping a missing row.
+	flat := trimmed(m.surfaces.View())
 	for _, want := range []string{"Devices", "transport", "mock", "registered", "hostname", "vici",
-		"mock Link", "not read from a device"} {
+		"mock Link", "not read from a device", "rooms identity", "rooms store"} {
 		if !strings.Contains(flat, want) {
 			t.Fatalf("the Devices panel is missing %q:\n%s", want, flat)
 		}
+	}
+	if strings.TrimSpace(trimmed(m.View())) == "" {
+		t.Fatal("the shell frame went blank once the rooms rows were added")
 	}
 }
 
@@ -239,12 +247,17 @@ func TestDevicesFirstReadFailureShowsReasonAndNoRows(t *testing.T) {
 	m, cmd := press(t, m, altKey('d'))
 	m = deliver(t, m, cmd)
 
-	flat := trimmed(m.View())
+	// The panel is read rather than the frame, for the reason above: it is longer
+	// than a 20-line frame, and the frame is checked separately for not being blank.
+	flat := trimmed(m.surfaces.View())
 	if !strings.Contains(flat, "did not answer") || !strings.Contains(flat, "not connected") {
 		t.Fatalf("the failed read is not stated:\n%s", flat)
 	}
 	if strings.Contains(flat, "hostname") {
 		t.Fatalf("a failed first read must not draw health rows:\n%s", flat)
+	}
+	if strings.TrimSpace(trimmed(m.View())) == "" {
+		t.Fatal("a failed first read blanked the shell frame")
 	}
 }
 

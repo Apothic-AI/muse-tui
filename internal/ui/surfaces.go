@@ -940,6 +940,7 @@ func (s *Surfaces) devicesLines(sf surface) []panelLine {
 	}
 	lines = append(lines, fieldLine("muse", muse))
 	lines = append(lines, dropinField(s.dropinDir))
+	lines = append(lines, identityField(), storeField())
 
 	switch {
 	case !s.devices.read:
