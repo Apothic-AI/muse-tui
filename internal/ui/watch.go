@@ -70,6 +70,39 @@ func streamFromCommand(argv []string) (streamSource, func(), error) {
 	}, cancel, nil
 }
 
+// startPiRooms wires a stream into the session and returns the cancel that ends it.
+//
+// A FACTORY is taken rather than a command line, so the resolver stays in ONE place:
+// the Python bridge already resolves the pi-rooms CLI (MUSE_PI_ROOMS_CLI,
+// PI_ROOMS_CLI, then the yellowstone checkout). A second resolver in Go would be a
+// second answer to the same question, and the two would drift.
+//
+// This is also the answer to open decision 3 in docs/design/pi-rooms-bridge.md: the
+// SESSION owns the stream. The cost is named rather than hidden — a stream owned by
+// the session ends with the session, so it is a wake path, not a liveness claim about
+// the lane. A supervisor outside the session is the later option, not a free one.
+func (m *Model) startPiRooms(start func() (streamSource, func(), error)) error {
+	source, cancel, err := start()
+	if err != nil {
+		m.messages = append(m.messages, muted.Render("pi-rooms: no stream - "+err.Error()))
+		return err
+	}
+	m.piRoomsCancel = cancel
+	go m.pumpPiRooms(source)
+	return nil
+}
+
+// stopPiRooms ends the session's stream. Calling it twice is not an error: a session
+// that stops and a session torn down should both end the stream once.
+func (m *Model) stopPiRooms() {
+	if m.piRoomsCancel == nil {
+		return
+	}
+	cancel := m.piRoomsCancel
+	m.piRoomsCancel = nil
+	cancel()
+}
+
 // pumpPiRooms drains a watch stream, delivering each prompt through the existing
 // queue as it arrives. It stops when the source closes, so a stream that ends is
 // not read as a stream that stalled.

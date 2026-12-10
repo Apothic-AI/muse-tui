@@ -17,7 +17,9 @@ import (
 	"testing"
 )
 
-const sharedFixture = "testdata/pi-rooms-stream.jsonl"
+// A recorded payload lives at testdata/fixtures/<subject>/: TestNoGoldenOutsideATierDirectory
+// refuses it in a directory that looks like a frame family, and it was right to.
+const sharedFixture = "testdata/fixtures/pi-rooms/pi-rooms-stream.jsonl"
 
 func readSharedFixture(t *testing.T) []string {
 	file, err := os.Open(sharedFixture)

@@ -167,9 +167,13 @@ type Model struct {
 	// repeated tool_call_update does not draw the same card twice.
 	artifactSeen map[string]bool
 	queued       []string
-	permission   *permissionCard
-	question     *questionCard
-	commands     []acp.Command
+
+	// piRoomsCancel stops the pi-rooms stream the session owns (swarm-lf4g).
+	// Held so a session can END the stream rather than outlive it.
+	piRoomsCancel func()
+	permission    *permissionCard
+	question      *questionCard
+	commands      []acp.Command
 
 	// permissionTimeout is how long an approval card waits for an answer before
 	// it cancels the request itself. now is the clock, injectable so a test can
