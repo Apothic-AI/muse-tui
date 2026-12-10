@@ -1,0 +1,4 @@
+{"kind":"dm","room":"ops","seq":1,"id":"m1","from":"tom","body":"run the eval","at":"2026-12-10T12:00:00Z"}
+{"kind":"post","room":"ops","seq":2,"id":"m2","from":"tom","body":"   ","at":"2026-12-10T12:00:01Z"}
+{not json
+123
