@@ -171,9 +171,14 @@ type Model struct {
 	// piRoomsCancel stops the pi-rooms stream the session owns (swarm-lf4g).
 	// Held so a session can END the stream rather than outlive it.
 	piRoomsCancel func()
-	permission    *permissionCard
-	question      *questionCard
-	commands      []acp.Command
+
+	// piRoomsStart, when set, opens the session's pi-rooms stream once a session is
+	// live. Nil means NO stream: the session does not invent one, and the absence is
+	// not reported as a failure.
+	piRoomsStart func() (streamSource, func(), error)
+	permission   *permissionCard
+	question     *questionCard
+	commands     []acp.Command
 
 	// permissionTimeout is how long an approval card waits for an answer before
 	// it cancels the request itself. now is the clock, injectable so a test can
@@ -1024,6 +1029,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			start.Notes = append(append([]string{}, start.Notes...), out.Notes...)
 			m.sessionID = out.SessionID
 			m.err = ""
+			// A session that is now live owns its stream. startPiRooms states its own
+			// failure, so this discards the error rather than reporting it twice.
+			m.maybeStartPiRooms()
 			if out.Resumed {
 				m.sessionRecorded = true
 			} else {

@@ -92,6 +92,22 @@ func (m *Model) startPiRooms(start func() (streamSource, func(), error)) error {
 	return nil
 }
 
+// maybeStartPiRooms starts the session's stream when one was configured.
+//
+// Nothing is invented when piRoomsStart is nil. That is a real state and not a
+// failure: a session with no rooms wiring simply has no wake path, and reporting
+// it would say the stream was tried when it never was.
+func (m *Model) maybeStartPiRooms() {
+	if m.piRoomsStart == nil {
+		return
+	}
+	if m.piRoomsCancel != nil {
+		// Already open. Starting again would deliver the same message twice.
+		return
+	}
+	_ = m.startPiRooms(m.piRoomsStart)
+}
+
 // stopPiRooms ends the session's stream. Calling it twice is not an error: a session
 // that stops and a session torn down should both end the stream once.
 func (m *Model) stopPiRooms() {
