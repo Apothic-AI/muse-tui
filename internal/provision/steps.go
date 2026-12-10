@@ -44,6 +44,8 @@ func StepName(step Step) string {
 		return "Pairing with your Muse"
 	case PairingAccess:
 		return "Making the pairing readable"
+	case DropinTools:
+		return "Installing the drop-in agent tools"
 	case Verify:
 		return "Talking to Muse once"
 	case Finalize:

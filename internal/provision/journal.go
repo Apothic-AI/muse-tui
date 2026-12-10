@@ -126,13 +126,17 @@ const (
 	// machine already recorded as done would make that record unreadable, and
 	// reordering must never do that (see the header).
 	PairingAccess Step = "P5b pairing access"
-	Verify        Step = "P6 verify"
-	Finalize      Step = "P7 finalize"
+	// DropinTools is P6b: place the agent's drop-in file tools (swarm-e4cl).
+	// Like P5b it is appended rather than renumbered, because a step name is
+	// what a machine's journal already holds.
+	DropinTools Step = "P6b drop-in tools"
+	Verify      Step = "P6 verify"
+	Finalize    Step = "P7 finalize"
 )
 
 // Steps is the order the provisioner runs them in, and the total a progress
 // counter counts to.
-var Steps = []Step{Preflight, CoreArtifact, SDKService, SDKToken, Pairing, PairingAccess, Verify, Finalize}
+var Steps = []Step{Preflight, CoreArtifact, SDKService, SDKToken, Pairing, PairingAccess, DropinTools, Verify, Finalize}
 
 // Status is how one step stands. Running and Failed are both unfinished: a
 // crash leaves a record running, and either state resumes at that step.

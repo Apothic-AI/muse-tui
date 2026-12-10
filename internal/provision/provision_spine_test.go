@@ -118,7 +118,7 @@ func TestKillingBetweenP2AndP3ResumesAtP3WithoutRedoingP2(t *testing.T) {
 			t.Fatalf("resumed run re-ran %q, which the journal already had as done", step)
 		}
 	}
-	want := []Step{SDKService, SDKToken, Pairing, PairingAccess, Verify, Finalize}
+	want := []Step{SDKService, SDKToken, Pairing, PairingAccess, DropinTools, Verify, Finalize}
 	if len(ran) != len(want) {
 		t.Fatalf("ran %v, want %v", ran, want)
 	}

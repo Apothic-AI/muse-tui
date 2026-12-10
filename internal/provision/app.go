@@ -81,7 +81,13 @@ type Environment struct {
 	Account string
 	// ServiceProbe reports (active, enabled) for the SDK service, from the
 	// system's own state. Nil means "no evidence", so the step runs.
-	ServiceProbe func() (active, enabled bool)
+	// DropinProbe answers what the installed drop-in agent tools need here
+	// without writing (swarm-e4cl). Nil means the real one, which asks the
+	// core's own entry point through the escalation prefix.
+	DropinProbe func() (DropinReport, error)
+	// DropinInstall places them. Nil means the real one.
+	DropinInstall func(ctx context.Context) (DropinReport, error)
+	ServiceProbe  func() (active, enabled bool)
 	// Now stamps the journal. Nil means the real clock; a test that wants to
 	// prove "this step ran later than that record" supplies one.
 	Now func() time.Time
@@ -470,9 +476,10 @@ func (e Environment) steps(resolve func() error, note *string, access *AccessOut
 			}
 			return resolve()
 		},
-		SDKService: func(ctx context.Context, report Report) error { return e.installService(ctx, report) },
-		SDKToken:   func(ctx context.Context, report Report) error { return e.skipUnlessLive() },
-		Pairing:    func(ctx context.Context, report Report) error { return e.skipUnlessLive() },
+		SDKService:  func(ctx context.Context, report Report) error { return e.installService(ctx, report) },
+		DropinTools: func(ctx context.Context, report Report) error { return e.installDropins(ctx, report) },
+		SDKToken:    func(ctx context.Context, report Report) error { return e.skipUnlessLive() },
+		Pairing:     func(ctx context.Context, report Report) error { return e.skipUnlessLive() },
 		PairingAccess: func(ctx context.Context, report Report) error {
 			return e.ensurePairing(ctx, report, access)
 		},
