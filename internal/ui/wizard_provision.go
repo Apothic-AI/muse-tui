@@ -29,6 +29,25 @@ import (
 	"github.com/Apothic-AI/muse-tui/internal/wizard"
 )
 
+// provisionElapsed is how long the screen has been up.
+//
+// A start that was never recorded is NOT a duration. Go's zero time is year 1, so
+// now.Sub(time.Time{}) is about 292 years - measured, and it prints exactly
+// 2562047h47m0s, which is the figure the real transport showed on the "ready" row
+// while the install was in fact seconds old. A 292-year elapsed time reads as an
+// impossibly slow download; the honest reading is "nothing has timed this".
+//
+// Zero is the same shape Wait already uses: HasRemaining is false and Remaining is
+// zero when the system does not know, and status.go shows elapsed only once it is
+// long enough to be worth showing. Leaving it zero says nothing rather than saying
+// something false.
+func provisionElapsed(start, now time.Time) time.Duration {
+	if start.IsZero() {
+		return 0
+	}
+	return now.Sub(start)
+}
+
 // ProvisionScreen is S2's state: the journal, how long this screen has been up,
 // and whether the run was stopped by the person.
 type ProvisionScreen struct {
@@ -380,7 +399,7 @@ func (m Model) provisionFrame() []string {
 	width := m.contentWidthOr(0)
 	screen := ProvisionScreen{
 		Journal:      m.provJournal,
-		Elapsed:      m.nowFunc().Sub(m.provStarted),
+		Elapsed:      provisionElapsed(m.provStarted, m.nowFunc()),
 		Stopped:      m.provStopped,
 		Mock:         m.pairingMock(),
 		Viewer:       !m.provRunnerAvailable(),
