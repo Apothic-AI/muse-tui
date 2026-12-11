@@ -523,7 +523,23 @@ func main() {
 	// hover or pressed state, so per-cell pointer movement would be reported and
 	// thrown away. WithMouseAllMotion belongs here only with a hover golden per
 	// tier in the same commit (see internal/ui/mouse.go and pointer_test.go).
+	// The pi-rooms pump delivers from a goroutine over a captured copy of the
+	// model, so delivery enters the event loop through the program
+	// (swarm-lf4g.1). Before this the probe queued in the store and the pane
+	// never showed an arrival.
+	//
+	// The seam is bound BEFORE NewProgram, through a late-bound variable, and the
+	// ordering is the whole point: NewProgram takes a Model VALUE, so the program
+	// owns its own copy. Writing the seam on `model` after NewProgram - which is
+	// what this line used to do - binds the CALLER's copy and leaves the program's
+	// nil, so the pump falls back to mutating a model nobody renders. Two live runs
+	// on 2026-12-11 showed exactly that: the probe reached the store and the pane
+	// never moved. `program` is assigned before p.Run and the pump only starts
+	// inside the event loop, so no send can precede it.
+	var program *tea.Program
+	model.SetPiRoomsSend(func(msg tea.Msg) { program.Send(msg) })
 	p := tea.NewProgram(model, tea.WithAltScreen(), tea.WithMouseCellMotion())
+	program = p
 	if _, err := p.Run(); err != nil {
 		fatal(err)
 	}

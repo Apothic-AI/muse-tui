@@ -176,6 +176,18 @@ type Model struct {
 	// Held so a session can END the stream rather than outlive it.
 	piRoomsCancel func()
 
+	// piRoomsSend delivers a stream message through the RUNNING program
+	// (swarm-lf4g.1). The pump runs on a goroutine over the model captured at
+	// session start, and Update has a value receiver, so mutating that copy
+	// queues into a model nobody renders. main.go binds this to
+	// tea.Program.Send after NewProgram; nil is the test-only direct path.
+	//
+	// No error is returned, because there is no error to return: bubbletea
+	// v1.3.10's Program.Send is a no-op once the program has exited
+	// (tea.go:774), so a send after the session ended is dropped silently
+	// rather than reported. The seam must not pretend otherwise.
+	piRoomsSend func(tea.Msg)
+
 	// piRoomsStart, when set, opens the session's pi-rooms stream once a session is
 	// live. Nil means NO stream: the session does not invent one, and the absence is
 	// not reported as a failure.
@@ -764,6 +776,10 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// test asserts exactly that for every wait a person can be in.
 		if msg.Type == tea.KeyCtrlC {
 			m.quitting = true
+			// The session owns its stream, so quitting ends it too
+			// (swarm-lf4g.1): a stream that outlives the session keeps
+			// delivering into a session nobody is watching.
+			m.stopPiRooms()
 			return m, tea.Quit
 		}
 		// The surfaces own the rail keys and Esc while one is open. They are
@@ -1207,6 +1223,13 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.render()
 		}
 		return m, nil
+	case piRoomsProblemMsg:
+		// A stream line that could not become a prompt — a blank line, a line
+		// that is not JSON. It arrives as a MESSAGE because the pump's goroutine
+		// must not mutate the rendered model directly (swarm-lf4g.1); Update
+		// names it, so a dropped line and a line that never arrived stay distinct.
+		m.messages = append(m.messages, muted.Render("pi-rooms: "+msg.Text))
+		return m, nil
 	case deliveredPromptMsg:
 		// A prompt that arrived from pi-rooms — a watcher firing, or a new DM
 		// or post. It takes the same door a message typed while working takes,
@@ -1371,6 +1394,10 @@ func (m Model) runSlash(text string) tea.Cmd {
 		}
 	case "quit":
 		m.quitting = true
+		// /quit is an exit route like Ctrl+C: the session's stream ends with it
+		// (swarm-lf4g.1). The cancel closure is shared state, so stopping from
+		// this copy ends the stream even though the field write does not.
+		m.stopPiRooms()
 		return tea.Quit
 	case "new":
 		return m.newSessionCmd

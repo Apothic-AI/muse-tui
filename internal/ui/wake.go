@@ -17,6 +17,13 @@ type deliveredPromptMsg struct {
 	Text string
 }
 
+// piRoomsProblemMsg is a stream line that could not become a prompt — a blank
+// line, a line that is not JSON. It is a MESSAGE so the pump's goroutine never
+// mutates the rendered model directly (swarm-lf4g.1): Update names it.
+type piRoomsProblemMsg struct {
+	Text string
+}
+
 // deliveredPrompts maps a rooms.watch result onto prompts.
 //
 // The event shape is the store's own, not a restatement of it: kind, room, seq,

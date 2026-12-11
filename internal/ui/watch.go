@@ -8,6 +8,8 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+
+	tea "github.com/charmbracelet/bubbletea"
 )
 
 // streamSource answers with one stdout line and whether any remain. It takes a
@@ -108,6 +110,13 @@ func (m *Model) maybeStartPiRooms() {
 	_ = m.startPiRooms(m.piRoomsStart)
 }
 
+// SetPiRoomsSend binds the delivery seam to the running program (swarm-lf4g.1).
+// main.go calls it after tea.NewProgram, so delivered prompts and problem lines
+// enter the event loop instead of a copy of the model nobody renders.
+func (m *Model) SetPiRoomsSend(send func(tea.Msg)) {
+	m.piRoomsSend = send
+}
+
 // stopPiRooms ends the session's stream. Calling it twice is not an error: a session
 // that stops and a session torn down should both end the stream once.
 func (m *Model) stopPiRooms() {
@@ -122,6 +131,12 @@ func (m *Model) stopPiRooms() {
 // pumpPiRooms drains a watch stream, delivering each prompt through the existing
 // queue as it arrives. It stops when the source closes, so a stream that ends is
 // not read as a stream that stalled.
+//
+// Delivery goes through the PROGRAM, not the model (swarm-lf4g.1): this runs on a
+// goroutine over the model captured at session start, and Update has a value
+// receiver, so mutating the captured copy queues into a model nobody renders —
+// the live observation on 2026-12-11 proved exactly that (probe queued in the
+// store, pane never showed an arrival).
 func (m *Model) pumpPiRooms(source streamSource) {
 	for {
 		line, ok := source()
@@ -130,10 +145,33 @@ func (m *Model) pumpPiRooms(source streamSource) {
 		}
 		prompts, problems := streamPrompts(line)
 		for _, problem := range problems {
-			m.messages = append(m.messages, muted.Render("pi-rooms: "+problem))
+			m.sendPiRoomsMsg(piRoomsProblemMsg{Text: problem})
 		}
 		for _, prompt := range prompts {
-			m.deliverFromPiRooms(prompt.From, prompt.Text)
+			m.sendPiRoomsMsg(deliveredPromptMsg{From: prompt.From, Text: prompt.Text})
 		}
+	}
+}
+
+// sendPiRoomsMsg hands one stream message to the running program's event loop.
+//
+// The production path is bound to tea.Program.Send in main.go. The direct
+// fallback exists for test harnesses that drive a bare Model with no program:
+// there the model the harness holds IS the rendered model, so mutating it is
+// observable. It must queue exactly once — never into the copy AND the program.
+func (m *Model) sendPiRoomsMsg(msg tea.Msg) {
+	if m.piRoomsSend != nil {
+		// Send returns nothing, and that is the library's own contract rather
+		// than a missing error channel: after the program has exited Send is a
+		// documented no-op, so a send into a session that is already gone is
+		// dropped silently. There is no rendered model left to report it to.
+		m.piRoomsSend(msg)
+		return
+	}
+	switch typed := msg.(type) {
+	case deliveredPromptMsg:
+		m.deliverFromPiRooms(typed.From, typed.Text)
+	case piRoomsProblemMsg:
+		m.messages = append(m.messages, muted.Render("pi-rooms: "+typed.Text))
 	}
 }

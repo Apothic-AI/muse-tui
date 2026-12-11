@@ -34,6 +34,8 @@ import (
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/muesli/termenv"
+
+	"github.com/Apothic-AI/muse-tui/internal/provision"
 )
 
 // goldenMode is what a run was asked to do with the recordings.
@@ -340,6 +342,28 @@ func goldenCallerGuardApplies(update string, args []string) bool {
 // TestMain is where the orphan check runs: it must see the whole suite, not one
 // test.
 func TestMain(m *testing.M) {
+	// The Devices panel's drop-in row reads provision.CommandsDir(), which is
+	// /etc/musegadget/commands.d unless MUSEGADGET_COMMANDS_DIR overrides it. That
+	// directory is a fact about the machine, not about the code: this host gained
+	// 11 drop-ins at 23:16 on 2026-12-10 and four frame tests went red with no code
+	// change - measured by stashing the working tree and re-running the same four
+	// at HEAD, which fails identically. Pinning it to a path that does not exist
+	// gives the row the value every frame was recorded with ("not read: no such
+	// file or directory"), so the recordings stay byte-identical and a frame stops
+	// asserting a fact about whoever runs it. The readable branches are not lost:
+	// test_dropins_panel_test.go holds the installed, empty and non-tool cases and
+	// passes each directory explicitly.
+	os.Setenv(provision.CommandsDirEnv, filepath.Join(os.TempDir(), "muse-golden-absent-commands.d"))
+	// The same pinning, second instance, measured the same day. The Devices panel
+	// also draws the ROOMS identity, and identityField() reads PI_ROOMS_NAME from the
+	// environment. This lane's shell carries PI_ROOMS_NAME=qwen4-clearing, so four
+	// frames went red on "rooms identity qwen4-clearing" against a recorded "rooms
+	// identity - unset: derived from cwd+pid" - with no code change, and green again
+	// in a shell that does not set it. A frame must not assert who happens to be
+	// running it, so the value is pinned here too; empty takes the same branch unset
+	// does (identityField trims and tests for ""), and rooms_panel_test.go still
+	// drives both branches explicitly.
+	os.Setenv(roomsNameEnv, "")
 	code := m.Run()
 	if code == 0 && goldenCallerGuardApplies(os.Getenv("UPDATE_GOLDEN"), os.Args) {
 		problems, err := goldenOrphanProblems("testdata", func(p string) bool {
