@@ -59,6 +59,10 @@ const (
 	// It needs a fallback like every other glyph, because a mono status line
 	// must be pure ASCII too.
 	GlyphSep
+	// GlyphEdge is the spine of a chat bubble: the one column that says which
+	// speaker the block belongs to. It is part of a shape, so it has a fallback
+	// like every other symbol - a mono bubble is drawn with an ASCII pipe.
+	GlyphEdge
 )
 
 // Glyph is one symbol and its fallback.
@@ -91,6 +95,7 @@ var glyphTable = []Glyph{
 	{GlyphDown, "down", "↓", "v"},
 	{GlyphEllipsis, "ellipsis", "…", "..."},
 	{GlyphSep, "separator", "·", "-"},
+	{GlyphEdge, "edge", "┃", "|"},
 }
 
 // Glyphs resolves the table for one tier: unicode where the terminal can draw

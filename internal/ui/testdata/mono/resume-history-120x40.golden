@@ -7,13 +7,13 @@
  Goals   |    Read the plan             |run.                                                                           
  Library |                              |^ restored history- session chat-123...- 3 event(s) from an earlier run        
  Devices | (this chat is not recorded...|  replayed, not received now-read from Muse's stored chat history (direct Link)
-         |                              |you  hello Muse                                                                
-         |                              |Muse  hello back                                                               
-         |                              |you  and again                                                                 
+         |                              || you                                                                          
+         |                              || hello Muse                                                                   
+         |                              || Muse                                                                         
+         |                              || hello back                                                                   
+         |                              || you                                                                          
+         |                              || and again                                                                    
          |                              |Type a message, or /help for Muse commands.                                    
-         |                              |                                                                               
-         |                              |                                                                               
-         |                              |                                                                               
          |                              |                                                                               
          |                              |                                                                               
          |                              |                                                                               

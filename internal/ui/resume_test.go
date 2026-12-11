@@ -325,8 +325,11 @@ func TestFirstAnsweredTurnRecordsTheID(t *testing.T) {
 	if len(saved) != 1 || saved[0] != "new-2" {
 		t.Fatalf("recorded ids = %v, want exactly [new-2] after the first answer", saved)
 	}
-	if !strings.Contains(join(updated), "relaunching resumes this chat") {
-		t.Fatalf("a recorded session does not say it will be resumed:\n%s", join(updated))
+	// swarm-wwad: resuming is assumed behaviour, so the record says nothing. The
+	// proof that it happened is the id in saved above, not a line in the
+	// transcript - and the transcript must stay conversation only.
+	if strings.Contains(join(updated), "relaunching resumes this chat") {
+		t.Fatalf("a recorded session announced itself:\n%s", join(updated))
 	}
 }
 

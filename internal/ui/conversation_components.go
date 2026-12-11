@@ -28,10 +28,6 @@ import (
 )
 
 const (
-	// BubbleGutter is the role column: "Muse  ", "you   ". The gutter widens
-	// for a failure, whose word is longer than the column, because the state
-	// word is the fact and the alignment is decoration.
-	BubbleGutter = 6
 	// ChipCardRows is how many rows an expanded tool card may draw before it
 	// says how many it did not draw (design-system 8.2).
 	ChipCardRows = 200
@@ -60,64 +56,67 @@ type Bubble struct {
 	// Streaming keeps a caret at the end of the body while chunks still arrive.
 	// The caller clears it when stopReason arrives, so "done" is visible.
 	Streaming bool
-	// Failed draws the failure word in the gutter and the body in the error
-	// role: a failed turn is never styled like a reply.
+	// Failed draws the bubble in the error role and the body in the error role,
+	// so a failed turn is never styled like a reply.
 	Failed bool
 }
 
-// gutter is the plain role word and the column width it needs.
-func (b Bubble) gutter(g Glyphs) (string, int) {
-	word := b.Who
-	role := RoleAccent
-	if strings.EqualFold(b.Who, "you") {
-		role = RoleInkDim
+// bubbleRole is the colour this bubble carries on its spine and its label:
+// Muse's own accent, the person a dimmed ink, a failure an error colour. Two
+// speakers are two colours, which is what makes two bubbles distinct.
+func (b Bubble) bubbleRole() Role {
+	switch {
+	case b.Failed:
+		return RoleError
+	case strings.EqualFold(b.Who, "you"):
+		return RoleInkDim
+	default:
+		return RoleAccent
 	}
-	if b.Failed {
-		word, role = g.Text(GlyphFailed)+" failed", RoleError
-	}
-	_ = role
-	if word == "" {
-		return "", BubbleGutter
-	}
-	return word, max(BubbleGutter, len([]rune(word))+1)
 }
 
-// Lines renders the bubble at width: role gutter, wrapped body, optional meta.
+// Lines renders the bubble at width: a coloured spine, the speaker's name on its
+// own row, and the body wrapped INSIDE the spine so every row of one message
+// belongs to that message. An unattributed note (Who empty) draws the spine
+// alone.
 func (b Bubble) Lines(t Tokens, g Glyphs, mo Motion, width int) []string {
-	word, gutter := b.gutter(g)
+	role := b.bubbleRole()
+	// A failed turn is labelled by its state, not by its speaker: the colour
+	// carries the failure on a colour tier and is DROPPED on mono, so the word
+	// has to be beside the glyph there as well (design-system 6).
+	word := b.Who
+	if b.Failed {
+		word = g.Text(GlyphFailed) + " failed"
+	}
 	bodyRole := RoleInk
 	if b.Failed {
 		bodyRole = RoleError
 	}
+	spine := t.Style(role).Render(g.Text(GlyphEdge))
 	// The body wraps first and is styled per row afterwards, so a wrap can never
-	// land inside an escape sequence.
-	body := WrapBody(b.Body, max(width-gutter, 1))
+	// land inside an escape sequence. It wraps into width-2: one column of spine
+	// and the space beside it, so no row is wider than the tier allows.
+	body := WrapBody(b.Body, max(width-2, 1))
 	rows := strings.Split(body, "\n")
-	out := make([]string, 0, len(rows)+1)
-	for i, row := range rows {
-		lead := strings.Repeat(" ", gutter)
-		if i == 0 && word != "" {
-			lead = t.Style(RoleAccent).Render(word) + strings.Repeat(" ", gutter-len([]rune(word)))
-			if b.Failed || strings.EqualFold(b.Who, "you") {
-				role := RoleInkDim
-				if b.Failed {
-					role = RoleError
-				}
-				lead = t.Style(role).Render(word) + strings.Repeat(" ", gutter-len([]rune(word)))
-			}
-		}
+	out := make([]string, 0, len(rows)+2)
+	if word != "" {
+		out = append(out, spine+" "+t.Style(role).Render(word))
+	}
+	for _, row := range rows {
 		if strings.TrimSpace(row) == "" {
-			out = append(out, "")
+			out = append(out, spine)
 			continue
 		}
-		out = append(out, lead+t.Style(bodyRole).Render(row))
+		out = append(out, spine+" "+t.Style(bodyRole).Render(row))
+	}
+	if len(out) == 0 {
+		out = append(out, spine)
 	}
 	if b.Streaming {
 		out[len(out)-1] += mo.Caret(g)
 	}
 	if b.Meta != "" {
-		out = append(out, strings.Repeat(" ", gutter)+
-			t.Style(RoleInkDim).Render(g.Text(GlyphSep)+" "+b.Meta))
+		out = append(out, spine+" "+t.Style(RoleInkDim).Render(g.Text(GlyphSep)+" "+b.Meta))
 	}
 	return out
 }

@@ -344,8 +344,13 @@ func TestEnterWhileTheCoreIsDownKeepsTheTextInTheBox(t *testing.T) {
 	if m.working {
 		t.Fatal("the model claims a turn started with no core")
 	}
-	if !strings.Contains(transcript(m), "still in the box, nothing was sent") {
-		t.Fatalf("the refusal was not explained:\n%s", transcript(m))
+	// swarm-wwad: the refusal is explained outside the transcript, on the notice
+	// row. The transcript must stay conversation only.
+	if !strings.Contains(m.notice, "still in the box, nothing was sent") {
+		t.Fatalf("the refusal was not explained:\n%s", m.notice)
+	}
+	if strings.Contains(transcript(m), "still in the box, nothing was sent") {
+		t.Fatalf("the refusal became a transcript line:\n%s", transcript(m))
 	}
 }
 

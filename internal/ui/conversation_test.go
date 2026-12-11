@@ -430,8 +430,14 @@ func TestStopReportsCancelledStopReason(t *testing.T) {
 	if updated.working {
 		t.Fatal("the turn is still marked running after the stop")
 	}
-	if !strings.Contains(join(updated), "stopReason: cancelled") {
-		t.Fatalf("the cancelled stopReason is not reported:\n%s", join(updated))
+	// swarm-wwad: the transcript is conversation only, so the stop reason is
+	// reported OUTSIDE it, on the notice row. Both halves are asserted: it is
+	// said, and it is not said in the messages.
+	if !strings.Contains(updated.notice, "stopReason: cancelled") {
+		t.Fatalf("the cancelled stopReason is not reported:\n%s", updated.notice)
+	}
+	if strings.Contains(join(updated), "stopReason: cancelled") {
+		t.Fatalf("the stop reason is a transcript line:\n%s", join(updated))
 	}
 	if !strings.Contains(updated.statusText(), "reply cancelled") || !strings.Contains(updated.statusText(), "stopReason: cancelled") {
 		t.Fatalf("status after stop = %q", updated.statusText())
@@ -440,8 +446,14 @@ func TestStopReportsCancelledStopReason(t *testing.T) {
 	held := convModel(t, true)
 	held.queued = []string{"later"}
 	nextHeld, _ := held.Update(promptDoneMsg{stopReason: "cancelled"})
-	if !strings.Contains(join(nextHeld.(Model)), "held after stop") {
-		t.Fatalf("the queue was not held after a stop:\n%s", join(nextHeld.(Model)))
+	// swarm-wwad: the held-queue line is a status, so it is reported on the
+	// notice row rather than appended to the transcript.
+	heldModel := nextHeld.(Model)
+	if !strings.Contains(heldModel.notice, "held after stop") {
+		t.Fatalf("the queue was not held after a stop:\n%s", heldModel.notice)
+	}
+	if strings.Contains(join(heldModel), "held after stop") {
+		t.Fatalf("the held queue became a transcript line:\n%s", join(heldModel))
 	}
 }
 

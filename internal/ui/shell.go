@@ -1062,6 +1062,18 @@ func (m Model) rule(w int) line {
 // conversationBlock draws the conversation pane: the pinned agent header, the
 // live status, the transcript, the composer and its control line. Exactly h
 // lines, so the frame never overflows its row budget.
+// noticeRow is the single row between the header and the transcript. It carries
+// a status outside the conversation, and is blank when there is nothing to say,
+// so the row budget the frame already reserves never changes (swarm-wwad).
+func (m Model) noticeRow(w int) string {
+	if m.notice == "" {
+		return ""
+	}
+	// Clipped before it is styled, so a wrap can never land inside an escape
+	// sequence and mono gets an ASCII ellipsis like everything else.
+	return m.styles.muted.Render(fitWidth(m.notice, max(w-2, 1), m.ell()))
+}
+
 func (m Model) conversationBlock(w, h int) string {
 	vh := max(h-7, 1)
 	vp := m.viewport
@@ -1075,7 +1087,7 @@ func (m Model) conversationBlock(w, h int) string {
 	}
 
 	ls := m.agentHeaderLines(w) // two lines: agent + chat, then live status
-	ls = append(ls, "")
+	ls = append(ls, m.noticeRow(w))
 	ls = append(ls, strings.Split(vp.View(), "\n")...)
 	// The box is painted at this model's tier, not the process default, and the
 	// placeholder is fitted here: textinput clips an overlong placeholder with

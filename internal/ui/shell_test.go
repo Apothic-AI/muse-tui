@@ -325,7 +325,7 @@ func TestMenuOwnsItsKeys(t *testing.T) {
 	if m.menu.kind != menuNone {
 		t.Fatal("esc did not close the menu")
 	}
-	if len(m.messages) != len(startLines(Start{SessionID: "chat-1", Transport: "mock"}, m.tokens(), m.glyphsFor())) {
+	if len(m.messages) != len(startLines(Start{SessionID: "chat-1", Transport: "mock"}, m.tokens(), m.glyphsFor(), m.contentWidthOr(0))) {
 		t.Fatalf("a menu key leaked into the transcript: %v", m.messages)
 	}
 }

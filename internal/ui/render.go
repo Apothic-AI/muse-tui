@@ -16,6 +16,11 @@ func (m Model) ell() string { return m.glyphsFor().Text(GlyphEllipsis) }
 // dim is the quiet paint used for secondary text.
 func (m Model) dim(s string) string { return m.styles.muted.Render(s) }
 
+// setNotice puts one line outside the transcript: the notice row the shell
+// draws above the conversation. The transcript is conversation only
+// (swarm-wwad), so a status the reader needs is not appended to the messages.
+func (m *Model) setNotice(text string) { m.notice = text }
+
 // userSay is a turn the person typed, drawn as a bubble: role gutter, wrapped
 // body, and no meta row (a typed message has no duration to report).
 func (m Model) userSay(text string) string {
