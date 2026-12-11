@@ -237,6 +237,7 @@ func TestEmptyAndUnavailableAreDifferent(t *testing.T) {
 // "empty" shape is what a surface looks like once a source exists and returns
 // nothing; the "unavailable" shape is what every unsupplied surface shows today.
 func TestSurfaceGoldens(t *testing.T) {
+	pinRoomsEnv(t)
 	// Every tier: a frame that does not vary by tier is recorded at all four, so no
 	// tier is one nobody has looked at (swarm-jrbn's ratchet, swarm-erj.55).
 	for _, tier := range allTiers {

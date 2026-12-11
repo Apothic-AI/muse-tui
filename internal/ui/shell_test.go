@@ -28,6 +28,7 @@ func at(hour int) time.Time {
 // fixture builds a model with a recorded chat list, sized for a render.
 func fixture(t *testing.T, sessionID string, entries []chats.Entry) Model {
 	t.Helper()
+	pinRoomsEnv(t)
 	m := New(nil, Start{
 		SessionID: sessionID, Transport: "mock",
 		Chats: chats.Index{Entries: entries},
@@ -40,10 +41,20 @@ func fixture(t *testing.T, sessionID string, entries []chats.Entry) Model {
 // test: under go test stdout is a pipe, and the process default is mono.
 func fixtureTier(t *testing.T, tier Tier, sessionID string, entries []chats.Entry) Model {
 	t.Helper()
+	pinRoomsEnv(t)
 	return New(nil, Start{
 		SessionID: sessionID, Transport: "mock", Tier: tier.String(),
 		Chats: chats.Index{Entries: entries},
 	})
+}
+
+// pinRoomsEnv makes the fixture's process env deterministic: the goldens were
+// recorded with no rooms identity and the default store, and a test lane's own
+// PI_ROOMS_NAME (set at spawn) must not leak into a recorded frame.
+func pinRoomsEnv(t *testing.T) {
+	t.Helper()
+	t.Setenv("PI_ROOMS_NAME", "")
+	t.Setenv("PI_ROOMS_DIR", "")
 }
 
 func sized(t *testing.T, m Model, w, h int) Model {
