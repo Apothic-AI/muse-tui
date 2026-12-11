@@ -12,8 +12,14 @@ package ui
 // the S6 frame's mock tag is therefore NOT asserted here, because a mock-tagged frame
 // is the rehearsal and the rehearsal never sends, so the two cannot both hold.
 //
-// It pays the real 60 seconds on purpose. A test that shrinks the bound proves the
-// shrunken bound.
+// Timing (swarm-01i2, 2026-12-11): the BOUND stays the product's 60 seconds — a
+// test that shrinks the bound proves the shrunken bound — but the mock core's
+// REAL reply delay is now slowReplyDelay (5s) instead of the double's 62s
+// default, and the injected clock advance (slowReplyGrace) stays larger than it.
+// The ordering the clause exists to prove — bound expired while the reply was
+// genuinely still in flight — is ASSERTED below (empty completion channel at
+// observation, arrival after it), so the shorter wall time cannot let the clause
+// pass vacuously.
 
 import (
 	"fmt"
@@ -31,6 +37,11 @@ import (
 // the real reply land.
 const slowReplyGrace = 61 * time.Second
 
+// slowReplyDelay is the mock core's REAL reply delay for this clause, requested
+// through MUSE_FAKE_SLOW_DELAY. It stays far below slowReplyGrace so the injected
+// clock advance remains larger than the real delay (swarm-01i2).
+const slowReplyDelay = 5 * time.Second
+
 // flatFrame joins a frame's lines and collapses whitespace, so a sentence the
 // renderer wraps still matches as the sentence the person reads.
 func flatFrame(lines []string) string {
@@ -41,12 +52,16 @@ func flatFrame(lines []string) string {
 // a core that answers after the bound.
 func TestSlowReplyDoesNotBecomeAVerdict(t *testing.T) {
 	if testing.Short() {
-		t.Skip("-short: this clause pays the real 60 second bound")
+		t.Skip("-short: this clause pays the mock's real reply delay and the injected clock advance")
+	}
+	if slowReplyGrace <= slowReplyDelay {
+		t.Fatalf("the injected clock advance (%s) is not larger than the mock's real reply delay (%s) - the ordering the clause proves would not hold", slowReplyGrace, slowReplyDelay)
 	}
 	core := buildDouble(t, "slow_success")
 	stateDir := t.TempDir()
 	client, err := acp.Spawn([]string{core, "--transport", "mock", "--state-dir", stateDir},
-		[]string{"HOME=" + stateDir, "PATH=/usr/bin:/bin"})
+		[]string{"HOME=" + stateDir, "PATH=/usr/bin:/bin",
+			"MUSE_FAKE_SLOW_DELAY=" + slowReplyDelay.String()})
 	if err != nil {
 		t.Fatalf("spawning the slow core: %v", err)
 	}
@@ -115,8 +130,19 @@ func TestSlowReplyDoesNotBecomeAVerdict(t *testing.T) {
 		t.Errorf("the frame does not draw the message being verified (%q), so its kept line (%q) is not what the screen shows; frame:\n%s", wizard.HelloMessage, words.Kept, flat)
 	}
 
+	// The ordering the clause exists to prove, OBSERVED not assumed: at the moment
+	// the bound has expired the reply is genuinely still in flight, and it arrives
+	// after that observation (swarm-01i2).
+	select {
+	case <-done:
+		t.Fatalf("the reply arrived before the bound expired - the clause would prove nothing about a slow reply")
+	default:
+	}
+	boundAt := time.Now()
+
 	// The real reply now lands, after the bound.
 	var finished tea.Msg
+	var replyAt time.Time
 	deadline := time.After(90 * time.Second)
 	for finished == nil {
 		select {
@@ -125,9 +151,15 @@ func TestSlowReplyDoesNotBecomeAVerdict(t *testing.T) {
 			m = next.(Model)
 		case msg := <-done:
 			finished = msg
+			replyAt = time.Now()
 		case <-deadline:
 			t.Fatalf("the slow core never returned after the bound")
 		}
+	}
+	if !replyAt.After(boundAt) {
+		t.Errorf("the reply did not arrive after the bound expired (bound observed at %v, reply at %v) - the ordering is not demonstrated", boundAt, replyAt)
+	} else {
+		t.Logf("ordering: bound expired %s before the reply arrived", replyAt.Sub(boundAt))
 	}
 	next, _ = m.Update(finished)
 	m = next.(Model)

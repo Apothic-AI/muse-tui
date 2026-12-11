@@ -73,7 +73,23 @@ var versionOverride string
 
 // slowDelay is how long the slow_success fault takes to answer: past the app's
 // 60-second verification bound, by enough that a loaded machine cannot race it.
+//
+// swarm-01i2 (2026-12-11): overridable through MUSE_FAKE_SLOW_DELAY (e.g. "5s"),
+// so a clause can shorten the REAL wall time while keeping its own injected clock
+// advance larger than the delay. The default keeps the original shape for any
+// caller that does not set the variable.
 var slowDelay = 62 * time.Second
+
+// slowDelayFor resolves the delay: the environment override wins when it parses
+// to a positive duration, otherwise the default stands.
+func slowDelayFor() time.Duration {
+	if v := os.Getenv("MUSE_FAKE_SLOW_DELAY"); v != "" {
+		if d, err := time.ParseDuration(v); err == nil && d > 0 {
+			return d
+		}
+	}
+	return slowDelay
+}
 
 // The slow_stream fault answers in pieces so a cancel has something to interrupt.
 // Nothing here is a stub: the turn really is in flight when session/cancel arrives,
@@ -264,7 +280,7 @@ func main() {
 			if fault == "slow_success" {
 				// A core that answers well, but only after the app has stopped waiting
 				// for it: the case a slow gadget produces on a real link.
-				time.Sleep(slowDelay)
+				time.Sleep(slowDelayFor())
 			}
 			if fault == "says_not_paired" {
 				// A core that answers the hello by saying the link is not paired: the turn
