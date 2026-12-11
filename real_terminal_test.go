@@ -93,6 +93,10 @@ func TestRealTransportTurnUnderThePtyHarness(t *testing.T) {
 		// The machine is not registered, so the program is on the install step and no
 		// conversation exists to type into. That is a state, not a failed promise: it is
 		// reported as such, and the turn claim is left unmade rather than asserted.
+		// The frame is logged too, because WHICH state matched decides what blocks the
+		// turn (swarm-wd8e.1: an install state and a skipped-registration note are not
+		// the same blocker).
+		t.Logf("BLOCKED_FRAME:\n%s", tm.visible())
 		t.Skipf("the real transport sits on the install step (COMPOSER=%v); a turn is not reachable until registration completes", composer)
 	}
 	if !composer {
