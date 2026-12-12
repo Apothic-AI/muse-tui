@@ -431,6 +431,43 @@ func (s *Surfaces) relayFeedLines() []panelLine {
 		style: muted,
 	})
 	lines = append(lines, panelLine{text: "", style: muted})
+	if len(feed.Days) > 0 {
+		for _, day := range feed.Days {
+			if heading := day.Heading(); heading != "" {
+				lines = append(lines, panelLine{text: heading, style: muted})
+			}
+			for _, u := range day.Units {
+				var metaParts []string
+				if u.Kicker != "" {
+					metaParts = append(metaParts, u.Kicker)
+				}
+				if u.Category != "" {
+					metaParts = append(metaParts, u.Category)
+				}
+				if u.HasAttachment {
+					metaParts = append(metaParts, "[attachment: "+u.Attachment+"]")
+				}
+				if len(metaParts) > 0 {
+					lines = append(lines, panelLine{text: "  " + strings.Join(metaParts, " · "), style: muted})
+				}
+				lines = append(lines, panelLine{text: "• " + u.Title, style: rowStyle})
+				if u.Body != "" {
+					lines = append(lines, panelLine{text: "  " + u.Body, style: muted})
+				}
+				if u.WhyShown != "" {
+					lines = append(lines, panelLine{text: "  why shown: " + u.WhyShown, style: muted})
+				}
+				if len(u.Stats) > 0 {
+					parts := make([]string, 0, len(u.Stats))
+					for _, st := range u.Stats {
+						parts = append(parts, st.Label+": "+st.Value)
+					}
+					lines = append(lines, panelLine{text: "  stats: " + strings.Join(parts, " · "), style: muted})
+				}
+			}
+		}
+		return lines
+	}
 	for _, it := range feed.Items {
 		if it.Meta != "" {
 			lines = append(lines, panelLine{text: it.Meta, style: muted})

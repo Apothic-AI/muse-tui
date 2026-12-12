@@ -744,3 +744,136 @@ func TestOpenSpacePaneAndFallbacks(t *testing.T) {
 		t.Fatalf("no-node result = %+v", res3)
 	}
 }
+
+// writeFeedDocument writes a feed.json into the fixture tree and returns
+// the manifest entry that verifies it.
+func writeFeedDocument(t *testing.T, f *fixture, doc []byte, count int) *FeedEntry {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(f.dir, FeedName), doc, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(doc)
+	return &FeedEntry{Count: count, SHA256: hex.EncodeToString(sum[:])}
+}
+
+func feedDayFixtureBytes() []byte {
+	return []byte(`{"generated_at":"2026-12-12T09:18:17Z","days":[` +
+		`{"date":"2026-12-11","label":"Friday","units":[` +
+		`{"unit_id":"older-2","position":2,"kicker":"Second kicker","title":"Older second","category":"Guides","why_shown":"you asked for guides","body_md":"Older second body.","attachment":null,"stats":[{"label":"Views","value":"12"}]},` +
+		`{"unit_id":"older-1","position":1,"kicker":"First kicker","title":"Older first","category":"AI","why_shown":"morning habits","body_md":"Older first body.","attachment":"hero_image","stats":null}]},` +
+		`{"date":"2026-12-12","label":"Saturday morning","units":[` +
+		`{"unit_id":"newest-1","position":1,"kicker":"Top story","title":"Newest first","category":"AI","why_shown":"it is Saturday","body_md":"Newest body.","attachment":null,"stats":[]}]}]}`)
+}
+
+// Contract shape (swarm-2bom6): days newest-first, units by position,
+// attachment badge data only when non-empty, stats as recorded.
+func TestFeedDayDocumentRendersOrdered(t *testing.T) {
+	f := newFixture(t)
+	e := f.writeSpace("alpha", standardSpace())
+	f.writeManifest("2026-12-12T09:18:18Z", []SpaceEntry{e}, writeFeedDocument(t, f, feedDayFixtureBytes(), 3))
+	snap, err := Load(f.dir, time.Now())
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if snap.FeedProblem != "" {
+		t.Fatalf("FeedProblem = %q, want empty for a verified day document", snap.FeedProblem)
+	}
+	feed := snap.Feed
+	if feed == nil || feed.Unshaped {
+		t.Fatalf("feed = %+v, want a shaped verified feed", feed)
+	}
+	if feed.GeneratedAt != "2026-12-12T09:18:17Z" {
+		t.Errorf("GeneratedAt = %q", feed.GeneratedAt)
+	}
+	if len(feed.Days) != 2 || len(feed.Items) != 3 || feed.Count != 3 {
+		t.Fatalf("days=%d items=%d count=%d, want 2/3/3", len(feed.Days), len(feed.Items), feed.Count)
+	}
+	if got := feed.Days[0].Heading(); got != "2026-12-12 — Saturday morning" {
+		t.Errorf("newest heading = %q", got)
+	}
+	if len(feed.Days[0].Units) != 1 || feed.Days[0].Units[0].Title != "Newest first" {
+		t.Fatalf("newest units = %+v", feed.Days[0].Units)
+	}
+	older := feed.Days[1].Units
+	if len(older) != 2 || older[0].Title != "Older first" || older[1].Title != "Older second" {
+		t.Fatalf("older units not in position order: %+v", older)
+	}
+	if !older[0].HasAttachment || older[0].Attachment != "hero_image" {
+		t.Errorf("older[0] attachment = %q has=%v, want hero_image/true", older[0].Attachment, older[0].HasAttachment)
+	}
+	if older[1].HasAttachment {
+		t.Errorf("a null attachment was read as present: %+v", older[1])
+	}
+	if len(older[1].Stats) != 1 || older[1].Stats[0].Label != "Views" || older[1].Stats[0].Value != "12" {
+		t.Errorf("older[1] stats = %+v", older[1].Stats)
+	}
+	if feed.Items[0].Title != "Newest first" || feed.Items[0].Meta != "2026-12-12 — Saturday morning" {
+		t.Errorf("flattened first item = %+v", feed.Items[0])
+	}
+}
+
+func TestFeedDayDocumentCapsAtNewestThreeDays(t *testing.T) {
+	f := newFixture(t)
+	e := f.writeSpace("alpha", standardSpace())
+	doc := []byte(`{"generated_at":"2026-12-12T09:18:17Z","days":[` +
+		`{"date":"2026-12-09","label":"Wednesday","units":[{"unit_id":"d4","position":1,"title":"Day four","body_md":"oldest"}]},` +
+		`{"date":"2026-12-12","label":"Saturday morning","units":[{"unit_id":"d1","position":1,"title":"Day one","body_md":"newest"}]},` +
+		`{"date":"2026-12-10","label":"Thursday","units":[{"unit_id":"d3","position":1,"title":"Day three","body_md":"third"}]},` +
+		`{"date":"2026-12-11","label":"Friday","units":[{"unit_id":"d2","position":1,"title":"Day two","body_md":"second"}]}]}`)
+	f.writeManifest("2026-12-12T09:18:18Z", []SpaceEntry{e}, writeFeedDocument(t, f, doc, 4))
+	snap, err := Load(f.dir, time.Now())
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if len(snap.Feed.Days) != 3 {
+		t.Fatalf("rendered days = %d, want the newest 3", len(snap.Feed.Days))
+	}
+	if snap.Feed.Days[0].Date != "2026-12-12" || snap.Feed.Days[2].Date != "2026-12-10" {
+		t.Errorf("rendered window = %s..%s", snap.Feed.Days[0].Date, snap.Feed.Days[2].Date)
+	}
+	if len(snap.Feed.Items) != 3 || snap.Feed.Count != 4 {
+		t.Errorf("items=%d count=%d, want 3 rendered of 4 recorded", len(snap.Feed.Items), snap.Feed.Count)
+	}
+}
+
+func TestFeedVerificationFailuresRenderNothing(t *testing.T) {
+	now := time.Now()
+	// Hash mismatch: the manifest is the commit point, so nothing renders.
+	f1 := newFixture(t)
+	e1 := f1.writeSpace("alpha", standardSpace())
+	entry1 := writeFeedDocument(t, f1, feedDayFixtureBytes(), 3)
+	entry1.SHA256 = strings.Repeat("cd", 32)
+	f1.writeManifest("2026-12-12T09:18:18Z", []SpaceEntry{e1}, entry1)
+	snap1, err := Load(f1.dir, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snap1.Feed != nil || !strings.Contains(snap1.FeedProblem, "does not match the manifest's sha256") {
+		t.Errorf("mismatch: feed=%+v problem=%q", snap1.Feed, snap1.FeedProblem)
+	}
+	// No sha256 in the manifest: unverifiable, so nothing renders.
+	f2 := newFixture(t)
+	e2 := f2.writeSpace("alpha", standardSpace())
+	entry2 := writeFeedDocument(t, f2, feedDayFixtureBytes(), 3)
+	entry2.SHA256 = ""
+	f2.writeManifest("2026-12-12T09:18:18Z", []SpaceEntry{e2}, entry2)
+	snap2, err := Load(f2.dir, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snap2.Feed != nil || !strings.Contains(snap2.FeedProblem, "carries no sha256") {
+		t.Errorf("no-sha: feed=%+v problem=%q", snap2.Feed, snap2.FeedProblem)
+	}
+	// Manifest lists a feed that has not arrived.
+	f3 := newFixture(t)
+	e3 := f3.writeSpace("alpha", standardSpace())
+	sum := sha256.Sum256(feedDayFixtureBytes())
+	f3.writeManifest("2026-12-12T09:18:18Z", []SpaceEntry{e3}, &FeedEntry{Count: 3, SHA256: hex.EncodeToString(sum[:])})
+	snap3, err := Load(f3.dir, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snap3.Feed != nil || !strings.Contains(snap3.FeedProblem, "has not arrived") {
+		t.Errorf("missing: feed=%+v problem=%q", snap3.Feed, snap3.FeedProblem)
+	}
+}

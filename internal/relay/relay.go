@@ -167,12 +167,62 @@ type Snapshot struct {
 
 // Feed is a verified feed. Items is empty when the file verified but its shape
 // is not one this build knows: the panel then says so instead of drawing rows.
+//
+// The shipped feed.json shape (measured 2026-12-12, swarm-2bom6) is a day
+// document: {generated_at, days[]}, each day {date, label, units[]}, each unit
+// carrying exactly attachment, body_md, category, kicker, position, stats,
+// title, unit_id, why_shown. Days is that shape in render order (newest day
+// first, units by position), capped at the newest three days the acceptance
+// names. Items is the same units flattened in render order, kept so the
+// panel state and older readers keep one counting path.
 type Feed struct {
-	Count    int
-	SHA256   string
-	Bytes    int64
-	Items    []FeedItem
-	Unshaped bool
+	Count       int
+	SHA256      string
+	Bytes       int64
+	GeneratedAt string
+	Days        []FeedDay
+	Items       []FeedItem
+	Unshaped    bool
+}
+
+// FeedDay is one day of the shipped feed document.
+type FeedDay struct {
+	Date  string
+	Label string
+	Units []FeedUnit
+}
+
+// Heading is the day line the panel draws: the date, and the writer's label
+// for it when it gave one. Neither half is invented.
+func (d FeedDay) Heading() string {
+	switch {
+	case d.Date != "" && d.Label != "":
+		return d.Date + " — " + d.Label
+	case d.Date != "":
+		return d.Date
+	default:
+		return d.Label
+	}
+}
+
+// FeedUnit is one verified unit from a feed day.
+type FeedUnit struct {
+	UnitID        string
+	Position      int
+	Kicker        string
+	Title         string
+	Category      string
+	WhyShown      string
+	Body          string
+	Attachment    string
+	HasAttachment bool
+	Stats         []FeedStat
+}
+
+// FeedStat is one label/value pair as the writer recorded it.
+type FeedStat struct {
+	Label string
+	Value string
 }
 
 // FeedItem is one feed row, from the shape this build recognises.
@@ -350,10 +400,11 @@ func verifyFile(path string, want FileEntry) (FileEntry, string, int64, string) 
 	return want, "", n, gotSHA
 }
 
-// readFeed verifies feed.json when the manifest declares one.
-//
-// The feed's item shape is not in the contract — only count and sha256 are — so
-// a verified feed whose items this build does not recognise is reported as
+// readFeed verifies feed.json when the manifest declares one. The manifest
+// is the commit point here exactly as for spaces: a feed entry with no
+// sha256 cannot be verified and renders nothing, and a feed.json whose bytes
+// disagree with the manifest's sha256 renders nothing new and says so. A
+// verified feed whose shape this build does not recognise is reported as
 // verified-but-unshaped rather than turned into invented rows.
 func readFeed(dir string, entry *FeedEntry, present bool) (*Feed, string) {
 	if entry == nil {
@@ -362,11 +413,13 @@ func readFeed(dir string, entry *FeedEntry, present bool) (*Feed, string) {
 		}
 		return nil, "not synced yet — Muse's feed read leg is deferred, so this sync carries no feed.json (manifest surfaces has no feed key)"
 	}
-	path := filepath.Join(dir, FeedName)
-	want := FileEntry{Bytes: -1}
-	if entry.SHA256 != "" {
-		want.SHA256 = entry.SHA256
+	if strings.TrimSpace(entry.SHA256) == "" {
+		// The manifest is the commit point for the feed exactly as for
+		// spaces: with no sha256 recorded there is nothing to verify the
+		// bytes against, so even a present feed.json renders nothing.
+		return nil, "the manifest lists a feed but carries no sha256 to verify feed.json against, so nothing is rendered"
 	}
+	path := filepath.Join(dir, FeedName)
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -374,13 +427,20 @@ func readFeed(dir string, entry *FeedEntry, present bool) (*Feed, string) {
 		}
 		return nil, err.Error()
 	}
-	if entry.SHA256 != "" {
-		sum := sha256.Sum256(raw)
-		if got := hex.EncodeToString(sum[:]); !strings.EqualFold(got, entry.SHA256) {
-			return nil, fmt.Sprintf("%s does not match the manifest's sha256 (got %s), so nothing new is rendered", FeedName, got[:12])
-		}
+	sum := sha256.Sum256(raw)
+	if got := hex.EncodeToString(sum[:]); !strings.EqualFold(got, entry.SHA256) {
+		return nil, fmt.Sprintf("%s does not match the manifest's sha256 (got %s), so nothing new is rendered", FeedName, got[:12])
 	}
 	feed := &Feed{Count: entry.Count, SHA256: entry.SHA256, Bytes: int64(len(raw))}
+	if days, generatedAt, total, ok := parseFeedDocument(raw); ok {
+		feed.GeneratedAt = generatedAt
+		feed.Days = days
+		feed.Items = flattenFeedDays(days)
+		if feed.Count == 0 {
+			feed.Count = total
+		}
+		return feed, ""
+	}
 	items, ok := parseFeed(raw)
 	if !ok {
 		feed.Unshaped = true
@@ -435,6 +495,121 @@ func firstString(row map[string]any, keys ...string) string {
 		}
 	}
 	return ""
+}
+
+// feedMaxDays is how many newest days the Feed panel renders. The
+// acceptance for swarm-2bom6 names the newest 3 days; older days in a
+// verified document are counted in the manifest total but not drawn.
+const feedMaxDays = 3
+
+type feedDocument struct {
+	GeneratedAt string            `json:"generated_at"`
+	Days        []feedDayDocument `json:"days"`
+}
+
+type feedDayDocument struct {
+	Date  string             `json:"date"`
+	Label string             `json:"label"`
+	Units []feedUnitDocument `json:"units"`
+}
+
+type feedUnitDocument struct {
+	UnitID     string             `json:"unit_id"`
+	Position   int                `json:"position"`
+	Kicker     string             `json:"kicker"`
+	Title      string             `json:"title"`
+	Category   string             `json:"category"`
+	WhyShown   string             `json:"why_shown"`
+	BodyMD     string             `json:"body_md"`
+	Attachment *string            `json:"attachment"`
+	Stats      []feedStatDocument `json:"stats"`
+}
+
+type feedStatDocument struct {
+	Label string `json:"label"`
+	Value string `json:"value"`
+}
+
+// parseFeedDocument decodes the shipped day document. It reports false
+// when the document carries no days key at all, so the legacy shapes in
+// parseFeed still apply; a days key with the wrong types also reports
+// false here and lands in the verified-but-unshaped arm upstream.
+// Days come back newest first and units by position, capped at the
+// newest feedMaxDays days. The returned total counts every unit in the
+// document before the cap, which is the manifest count fallback.
+func parseFeedDocument(raw []byte) ([]FeedDay, string, int, bool) {
+	var probe map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &probe); err != nil {
+		return nil, "", 0, false
+	}
+	if _, ok := probe["days"]; !ok {
+		return nil, "", 0, false
+	}
+	var doc feedDocument
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		return nil, "", 0, false
+	}
+	total := 0
+	for _, d := range doc.Days {
+		total += len(d.Units)
+	}
+	days := append([]feedDayDocument(nil), doc.Days...)
+	sort.SliceStable(days, func(i, j int) bool { return days[i].Date > days[j].Date })
+	if len(days) > feedMaxDays {
+		days = days[:feedMaxDays]
+	}
+	out := make([]FeedDay, 0, len(days))
+	for _, d := range days {
+		units := append([]feedUnitDocument(nil), d.Units...)
+		sort.SliceStable(units, func(i, j int) bool { return units[i].Position < units[j].Position })
+		day := FeedDay{Date: strings.TrimSpace(d.Date), Label: strings.TrimSpace(d.Label)}
+		for _, u := range units {
+			unit := FeedUnit{
+				UnitID:   strings.TrimSpace(u.UnitID),
+				Position: u.Position,
+				Kicker:   strings.TrimSpace(u.Kicker),
+				Title:    strings.TrimSpace(u.Title),
+				Category: strings.TrimSpace(u.Category),
+				WhyShown: strings.TrimSpace(u.WhyShown),
+				Body:     strings.TrimSpace(u.BodyMD),
+			}
+			if u.Attachment != nil {
+				if a := strings.TrimSpace(*u.Attachment); a != "" {
+					unit.Attachment = a
+					unit.HasAttachment = true
+				}
+			}
+			for _, st := range u.Stats {
+				label := strings.TrimSpace(st.Label)
+				value := strings.TrimSpace(st.Value)
+				if label == "" && value == "" {
+					continue
+				}
+				unit.Stats = append(unit.Stats, FeedStat{Label: label, Value: value})
+			}
+			if unit.Title == "" && unit.Body == "" {
+				continue
+			}
+			day.Units = append(day.Units, unit)
+		}
+		if len(day.Units) == 0 {
+			continue
+		}
+		out = append(out, day)
+	}
+	return out, strings.TrimSpace(doc.GeneratedAt), total, true
+}
+
+// flattenFeedDays is the day document in the one counting path older
+// readers use: units in render order, with the day heading as the meta.
+func flattenFeedDays(days []FeedDay) []FeedItem {
+	items := make([]FeedItem, 0)
+	for _, day := range days {
+		for _, u := range day.Units {
+			items = append(items, FeedItem{Title: u.Title, Body: u.Body, Meta: day.Heading()})
+		}
+	}
+	return items
 }
 
 // Space finds a verified space by slug.

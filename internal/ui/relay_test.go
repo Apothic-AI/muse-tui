@@ -396,3 +396,67 @@ func TestPinnedSpacesFromRelaySnapshot(t *testing.T) {
 		t.Errorf("relay-backed pinned block still claims nothing is pinned: %q", flat)
 	}
 }
+
+func feedDayJSON() []byte {
+	return []byte(`{"generated_at":"2026-12-12T09:18:17Z","days":[` +
+		`{"date":"2026-12-11","label":"Friday","units":[` +
+		`{"unit_id":"older-2","position":2,"kicker":"Second kicker","title":"Older second","category":"Guides","why_shown":"you asked for guides","body_md":"Older second body.","attachment":null,"stats":[{"label":"Views","value":"12"}]},` +
+		`{"unit_id":"older-1","position":1,"kicker":"First kicker","title":"Older first","category":"AI","why_shown":"morning habits","body_md":"Older first body.","attachment":"hero_image","stats":null}]},` +
+		`{"date":"2026-12-12","label":"Saturday morning","units":[` +
+		`{"unit_id":"newest-1","position":1,"kicker":"Top story","title":"Newest first","category":"AI","why_shown":"it is Saturday","body_md":"Newest body.","attachment":null,"stats":[]}]}]}`)
+}
+
+// The shipped day document renders end to end: day headings newest-first,
+// units in position order, badge only for the one attachment present.
+func TestFeedPanelRendersDayDocument(t *testing.T) {
+	dir, _ := uiRelayFixture(t, map[string]map[string][]byte{"alpha": standardUISpace()}, "2026-12-12T09:18:18Z", feedDayJSON())
+	host := NewRelayHost(t.TempDir(), dir)
+	src := host.Refresh(time.Date(2026, 12, 12, 10, 0, 0, 0, time.UTC))
+	ps := NewSurfaces(110, 44, SessionFacts{}, nil)
+	ps.SetRelay(src)
+	if st := ps.State(SurfaceFeed); st != PanelReady {
+		t.Fatalf("Feed state = %d, want PanelReady", st)
+	}
+	body := relayText(ps.relayLines(surfaceByID(SurfaceFeed)))
+	for _, want := range []string{
+		"2026-12-12 — Saturday morning", "Top story", "Newest first", "Newest body.",
+		"why shown: it is Saturday",
+		"2026-12-11 — Friday", "hero_image", "Older first", "Older first body.",
+		"Older second", "Older second body.", "why shown: you asked for guides", "Views: 12",
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("feed panel missing %q in:\n%s", want, body)
+		}
+	}
+	if n := strings.Count(body, "[attachment:"); n != 1 {
+		t.Errorf("attachment badges = %d, want exactly 1 (the hero_image unit):\n%s", n, body)
+	}
+	iNew := strings.Index(body, "Newest first")
+	iOld := strings.Index(body, "Older first")
+	iOld2 := strings.Index(body, "Older second")
+	if !(0 <= iNew && iNew < iOld && iOld < iOld2) {
+		t.Errorf("render order wrong (newest=%d older1=%d older2=%d):\n%s", iNew, iOld, iOld2, body)
+	}
+}
+
+// A hash mismatch is its own sentence, distinct from absent/null, and
+// draws zero rows: the manifest is the commit point for the feed too.
+func TestFeedPanelHashMismatchDegradesHonestly(t *testing.T) {
+	dir, _ := uiRelayFixture(t, map[string]map[string][]byte{"alpha": standardUISpace()}, "2026-12-12T09:18:18Z", feedDayJSON())
+	relayPatchManifest(t, dir, func(doc map[string]any) {
+		doc["surfaces"].(map[string]any)["feed"].(map[string]any)["sha256"] = strings.Repeat("cd", 32)
+	})
+	host := NewRelayHost(t.TempDir(), dir)
+	src := host.Refresh(time.Date(2026, 12, 12, 10, 0, 0, 0, time.UTC))
+	ps := NewSurfaces(110, 44, SessionFacts{}, nil)
+	ps.SetRelay(src)
+	body := relayText(ps.relayLines(surfaceByID(SurfaceFeed)))
+	for _, want := range []string{"not synced yet", "does not match the manifest's sha256"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("mismatch panel missing %q in:\n%s", want, body)
+		}
+	}
+	if strings.Contains(body, "Newest first") || strings.Contains(body, "• ") {
+		t.Errorf("mismatch panel drew rows it must not draw:\n%s", body)
+	}
+}
