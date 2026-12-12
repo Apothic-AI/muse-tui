@@ -53,6 +53,7 @@ type ladderField struct {
 // was added, removed or relabelled, rather than a reshuffle.
 var ladderFields = []ladderField{
 	{"adapterProbe", fromProbe, "SetAdapterProbe"},
+	{"call", fromStart, "New"},
 	{"client", fromStart, "adopt"},
 	{"down", fromScreen, "applySupervision"},
 	{"gaveUp", fromScreen, "applySupervision"},

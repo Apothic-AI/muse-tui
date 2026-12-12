@@ -375,8 +375,9 @@ func onScreen(regs []Region, w, h int) []Region {
 // foot, not at coordinates any terminal size hardcodes.
 func (m Model) paneRegions(x, y, w, h int) []Region {
 	regs := []Region{{Kind: RegionConversation, X: x, Y: y, W: w, H: h}}
-	vh := max(h-7, 1)
-	composerRow := 3 + vh
+	_, stripHits, stripH := m.callStripForPane(w, h, false)
+	vh := max(h-7-stripH, 1)
+	composerRow := 3 + vh + stripH
 	controlRow := composerRow + 1
 	if composerRow < h {
 		regs = append(regs, Region{Kind: RegionComposer, X: x, Y: y + composerRow, W: w, H: 1})
@@ -390,7 +391,22 @@ func (m Model) paneRegions(x, y, w, h int) []Region {
 	if m.surfacesOpen() {
 		// A surface holds this pane: its rows are the panel's, not the
 		// transcript's, so the transcript's clickable rows are not on screen.
+		// The call strip still renders at the foot of the surface pane
+		// (swarm-rcmc.2, design section 10), so its buttons stay clickable
+		// above the panel body.
+		for _, hit := range stripHits {
+			row := h - stripH + hit.row
+			if row >= 0 && row < h {
+				regs = append(regs, Region{Kind: hit.kind, ID: hit.id, X: x + hit.x, Y: y + row, W: hit.w, H: 1})
+			}
+		}
 		return regs
+	}
+	for _, hit := range stripHits {
+		row := 3 + vh + hit.row
+		if row < h {
+			regs = append(regs, Region{Kind: hit.kind, ID: hit.id, X: x + hit.x, Y: y + row, W: hit.w, H: 1})
+		}
 	}
 	return append(regs, m.transcriptRegions(x, y+3, w, vh)...)
 }
@@ -542,7 +558,23 @@ func (m Model) surfaceBlock(w, h int) string {
 	if strings.TrimSpace(ansi.Strip(body)) == "" {
 		body = m.glyphsFor().Text(GlyphAttention) + " this surface rendered nothing - that is a bug, not an empty panel"
 	}
-	return styledBlock(strings.Split(body, "\n"), w, h, m.paneStyle(), m.ell())
+	// The call strip renders at the foot of the pane even while a surface
+	// holds it (swarm-rcmc.2, design section 10): panel switches never
+	// freeze a call, and the strip stays visible and clickable above the
+	// panel body, which is given the rows above it.
+	stripText, _, stripH := m.callStripForPane(w, h, true)
+	lines := strings.Split(body, "\n")
+	avail := max(h-stripH, 0)
+	if len(lines) > avail {
+		lines = lines[:avail]
+	}
+	for len(lines) < avail {
+		lines = append(lines, "")
+	}
+	if stripH > 0 {
+		lines = append(lines, strings.Split(stripText, "\n")...)
+	}
+	return styledBlock(lines, w, h, m.paneStyle(), m.ell())
 }
 
 // topBar is the one global line above the panes: who the client is talking to
@@ -1075,7 +1107,8 @@ func (m Model) noticeRow(w int) string {
 }
 
 func (m Model) conversationBlock(w, h int) string {
-	vh := max(h-7, 1)
+	stripText, _, stripH := m.callStripForPane(w, h, false)
+	vh := max(h-7-stripH, 1)
 	vp := m.viewport
 	vp.Width, vp.Height = w, vh
 	vp.SetContent(m.transcript(w))
@@ -1089,6 +1122,9 @@ func (m Model) conversationBlock(w, h int) string {
 	ls := m.agentHeaderLines(w) // two lines: agent + chat, then live status
 	ls = append(ls, m.noticeRow(w))
 	ls = append(ls, strings.Split(vp.View(), "\n")...)
+	if stripH > 0 {
+		ls = append(ls, strings.Split(stripText, "\n")...)
+	}
 	// The box is painted at this model's tier, not the process default, and the
 	// placeholder is fitted here: textinput clips an overlong placeholder with
 	// U+2026, which mono may not draw, and a placeholder is set from a dozen

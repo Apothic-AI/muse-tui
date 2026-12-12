@@ -40,6 +40,47 @@ type Update struct {
 	Tool      *ToolCall
 	Plan      []PlanEntry
 	Commands  []Command
+	// Voice carries a live voice-call event when this update is one
+	// (swarm-rcmc.2). The core forwards call events as ordinary
+	// agent_message_chunk / agent_thought_chunk updates whose _meta
+	// carries {"voice": {...}}; dispatchUpdate reads that block and, when
+	// it names a voice kind, promotes it to Kind and sets this field, so
+	// the UI never has to mistake call words for chat words.
+	Voice *VoiceEvent
+}
+
+// VoiceEvent is one live voice-call event from the core driver
+// (muse_core.voice). Kind is one of the voiceKinds below. The pointer
+// bools are nil when the core did not carry the fact on this event, so
+// absence never reads as false.
+type VoiceEvent struct {
+	Kind         string
+	State        string
+	CallPhase    string
+	CallID       string
+	SessionID    string
+	Transport    string
+	Text         string
+	ResponseID   string
+	Reason       string
+	Sentence     string
+	CleanupError string
+	ElapsedMs    int64
+	MutedUser    *bool
+	ProviderHeld *bool
+	Speaking     *bool
+	Working      *bool
+	Mock         bool
+}
+
+// voiceKinds are the _meta.voice kind strings the core emits. Anything
+// outside this set is not a voice event, whatever rode along in _meta.
+var voiceKinds = map[string]bool{
+	"voice_state":            true,
+	"voice_transcript_delta": true,
+	"voice_transcript_done":  true,
+	"voice_error":            true,
+	"voice_caller_activity":  true,
 }
 
 // ToolContent is one content block of a tool call.
@@ -714,10 +755,71 @@ func (c *Client) dispatchUpdate(params json.RawMessage) {
 	default:
 		u.Text = rawString(p.Update["title"])
 	}
+	// A voice-call event rides an ordinary chunk/remove update in _meta
+	// (swarm-rcmc.2). When _meta.voice names a known voice kind, promote
+	// it: Kind becomes the voice kind and Voice carries the typed event,
+	// so call words can never be mistaken for chat words downstream.
+	if ev := parseVoiceEvent(p.Update["_meta"]); ev != nil {
+		u.Voice = ev
+		u.Kind = ev.Kind
+		if u.Text == "" {
+			u.Text = ev.Text
+		}
+	}
 	var raw map[string]any
 	_ = json.Unmarshal(params, &raw)
 	u.Raw = raw
 	c.updates.push(u)
+}
+
+// parseVoiceEvent decodes the _meta.voice block of a session update,
+// or returns nil when the update is not a voice-call event. Unknown
+// kinds are not promoted: a future core event this client does not know
+// stays an ordinary chunk rather than a call state nobody can render.
+func parseVoiceEvent(raw json.RawMessage) *VoiceEvent {
+	if len(raw) == 0 {
+		return nil
+	}
+	var meta struct {
+		Voice json.RawMessage `json:"voice"`
+	}
+	if err := json.Unmarshal(raw, &meta); err != nil || len(meta.Voice) == 0 {
+		return nil
+	}
+	var v struct {
+		Kind         string `json:"kind"`
+		State        string `json:"state"`
+		CallPhase    string `json:"call_phase"`
+		CallID       string `json:"call_id"`
+		SessionID    string `json:"session_id"`
+		Transport    string `json:"transport"`
+		Text         string `json:"text"`
+		ResponseID   string `json:"response_id"`
+		Reason       string `json:"reason"`
+		Sentence     string `json:"sentence"`
+		CleanupError string `json:"cleanup_error"`
+		ElapsedMs    int64  `json:"elapsed_ms"`
+		MutedUser    *bool  `json:"muted_user"`
+		ProviderHeld *bool  `json:"provider_held"`
+		Speaking     *bool  `json:"speaking"`
+		Working      *bool  `json:"working"`
+		Mock         bool   `json:"mock"`
+	}
+	if err := json.Unmarshal(meta.Voice, &v); err != nil {
+		return nil
+	}
+	if !voiceKinds[v.Kind] {
+		return nil
+	}
+	return &VoiceEvent{
+		Kind: v.Kind, State: v.State, CallPhase: v.CallPhase,
+		CallID: v.CallID, SessionID: v.SessionID, Transport: v.Transport,
+		Text: v.Text, ResponseID: v.ResponseID, Reason: v.Reason,
+		Sentence: v.Sentence, CleanupError: v.CleanupError,
+		ElapsedMs: v.ElapsedMs, MutedUser: v.MutedUser,
+		ProviderHeld: v.ProviderHeld, Speaking: v.Speaking,
+		Working: v.Working, Mock: v.Mock,
+	}
 }
 
 // contentText decodes a message content block to its text.

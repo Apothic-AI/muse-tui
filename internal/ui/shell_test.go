@@ -435,12 +435,12 @@ const goldenWide = `✦ muse · quality: 256 · session chat-mai… · link: moc
 >Chats   │ MAIN CHAT                    │Muse  Fix the build
  Search  │>   Fix the build             │— ready · enter to send · ◇ mock link
  Feed    │──────────────────────────────│
- Ideas   │ SIDE CHATS              + new│Connected to muse-core over ACP.
- Goals   │    Read the plan             │Session chat-mai… — a fresh Muse side
- Library │                              │chat.
- Devices │                              │Type a message, or /help for Muse
-         │                              │commands.
-         │                              │
+ Ideas   │ SIDE CHATS              + new│chat.
+ Goals   │    Read the plan             │Type a message, or /help for Muse
+ Library │                              │commands.
+ Devices │                              │
+         │                              │— voice call idle
+         │                              │[Start call] [Devices]
          │                              │╭─────────────────────────────────────╮
          │                              ││ > Message Muse  ( /help for comma…  │
          │                              │╰─────────────────────────────────────╯
@@ -459,10 +459,10 @@ const goldenCollapsed = `✦ muse · quality: 256 · session chat-ma…
 >Chats   │Muse  Fix the build
  Search  │— ready · ◇ mock link
  Feed    │
- Ideas   │fresh Muse side chat.
- Goals   │Type a message, or /help for
- Library │Muse commands.
- Devices │
+ Ideas   │Muse commands.
+ Goals   │
+ Library │— voice call idle
+ Devices │[Start call] [Devices]
          │╭────────────────────────────╮
          ││ > Message Muse  ( /help …  │
          │╰────────────────────────────╯

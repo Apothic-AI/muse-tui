@@ -25,5 +25,5 @@
          |                              |transport, not read from a device.
          |                              |
          |                              |Device health * device.health
-         |                              |not read yet - no device.health reply has arrived in this
-> Menu   |                              |session
+         |                              |- voice call idle
+> Menu   |                              |[Start call] [Devices]

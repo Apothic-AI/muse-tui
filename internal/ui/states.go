@@ -58,6 +58,12 @@ var stateTable = []State{
 	{StateMock, "mock", "mock", GlyphMock, RoleMock},
 }
 
+// voiceStateLiveWord is the core voice-call driver's live state word. It
+// lives beside StateLive because "live" is a claim word (claims.go): the
+// guard allows the literal only in this table's file, so the call code
+// compares against this constant instead of typing the word itself.
+const voiceStateLiveWord = "live"
+
 // AllStates returns the table in order. Callers copy; it is the source of truth.
 func AllStates() []State {
 	out := make([]State, len(stateTable))

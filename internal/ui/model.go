@@ -141,6 +141,12 @@ type Model struct {
 	relayHost *RelayHost
 	relay     *RelaySource
 
+	// call is the live voice-call mirror (swarm-rcmc.2). A pointer for the
+	// same reason surfaces is one: Model is copied by value on every update,
+	// and the call the core is running must survive those copies. nil means
+	// no /call has been issued yet; the first command allocates it.
+	call *voiceCallState
+
 	// unseenFeed is the Feed rail dot. The Feed surface belongs to another
 	// bead; until it publishes a seen/unseen count this stays false rather
 	// than claiming unseen posts the app has not received.
@@ -451,6 +457,7 @@ func New(client *acp.Client, start Start) Model {
 		motion: NewMotion(tier, ReducedMotionFromEnv()),
 		chats:  start.Chats, saveIndex: start.SaveChats,
 		theme: theme, palette: p, layout: lay, diagWhere: start.DiagWhere,
+		call:  newVoiceCallState(),
 		panel: "chats", chatStates: map[string]chatState{},
 		expanded: map[string]bool{}, artifactSeen: map[string]bool{},
 		permissionTimeout: defaultPermissionTimeout, now: time.Now,
@@ -910,6 +917,15 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if u.SessionID != "" && u.SessionID != m.sessionID {
 			return m, m.waitUpdate
 		}
+		if u.Voice != nil {
+			// A live voice-call event (swarm-rcmc.2): the core forwarded it
+			// as an ordinary chunk with _meta.voice, and dispatch promoted
+			// it to a typed event. It must never fall into pending chat
+			// text, so it is handled here and returns before the switch.
+			m.applyVoiceEvent(u.Voice)
+			m.render()
+			return m, m.waitUpdate
+		}
 		switch u.Kind {
 		case "agent_message_chunk":
 			m.pending += u.Text
@@ -968,6 +984,14 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// tick is 100 ms, but nothing visible moves more often than its cadence.
 		if m.motion.Frame(SignalPulse) != frameBefore || int(m.motion.Elapsed()/time.Second) != secondsBefore {
 			m.render()
+			if m.callActive() {
+				// One state poll per repaint second while a call is active:
+				// the strip duration runs on core elapsed_ms counters, and
+				// this is what keeps those counters moving between events
+				// (swarm-rcmc.2). The poll is silent on failure; applyVoiceResult
+				// drops state errors so a down core never spams the notice row.
+				return m, tea.Batch(m.runCallCmd([]string{"state"}), m.tickCmd())
+			}
 		}
 		return m, m.tickCmd()
 	case provDoneMsg:
@@ -1106,6 +1130,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		// Opening a recorded chat replaces the transcript with the history the
 		// agent replayed, marked as restored so it never reads as fresh output.
+		callCmd := m.endCallViewCmd("chat_loaded")
 		m.sessionID = msg.id
 		m.working = false
 		m.pending = ""
@@ -1127,8 +1152,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 		}
 		m.render()
-		return m, nil
+		return m, callCmd
 	case newSessionMsg:
+		callCmd := m.endCallViewCmd("new_session")
 		m.sessionID = msg.sessionID
 		if m.surfaces != nil {
 			m.surfaces.SetFacts(m.surfaceFacts())
@@ -1140,9 +1166,13 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// next launch ask to resume a chat that never existed (swarm-c8b4).
 		m.sessionRecorded = false
 		m.render()
-		return m, nil
+		return m, callCmd
 	case openWizardMsg:
 		m.openWizard(msg.step)
+		return m, nil
+	case voiceResultMsg:
+		m.applyVoiceResult(msg)
+		m.render()
 		return m, nil
 	case extResultMsg:
 		label := m.styles.tool.Render(msg.title)
@@ -1390,6 +1420,7 @@ func (m Model) runSlash(text string) tea.Cmd {
 /read <p> [off] [lim] file.read — page a file in ≤64 KiB chunks, decoded
 /write <p> <txt>  file.write — asks before replacing an existing file, then shows sha256
 /voice <p.wav> [m] voice note: post a WAV (≤ 2 MiB) with an optional message
+/call start|end|mute|unmute|devices live voice call - /call devices lists audio devices
 /quit             exit`}
 		}
 	case "quit":
@@ -1438,6 +1469,8 @@ func (m Model) runSlash(text string) tea.Cmd {
 	case "history":
 		return m.extRender("_ai.apothic/muse/link/history",
 			map[string]any{"session_id": m.sessionID}, "history", historyReply)
+	case "call":
+		return m.runCallCmd(args)
 	case "voice":
 		return m.runVoiceCmd(args)
 	case "run":

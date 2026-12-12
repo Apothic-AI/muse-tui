@@ -119,6 +119,14 @@ func (m Model) waitNow() Wait {
 		w.ActionOverride = "nothing to do: it finishes on its own"
 		w.SlowOverride = "large chat: reading at most 200 messages"
 		w.Elapsed = now.Sub(m.resumeStart)
+	case m.callActive():
+		c := m.callState()
+		w.Kind = WaitCall
+		w.Detail = c.shortLabel()
+		w.Elapsed = time.Duration(c.elapsedMs) * time.Millisecond
+		if c.mock {
+			w.Mock = true
+		}
 	case m.working && m.pending != "":
 		w.Kind = WaitStreaming
 		w.Count = len(m.pending)

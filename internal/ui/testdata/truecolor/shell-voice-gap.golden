@@ -1,0 +1,29 @@
+# golden tier=truecolor width=100
+✦ muse · quality: truecolor · session chat-mai… · link: mock · paired: no · theme: dark
+>Chats   │ MAIN CHAT                    │Muse  Fix the build
+ Search  │>   Fix the build             │— ready · enter to send · ◇ mock link
+ Feed    │──────────────────────────────│voice calls are not available on this transport · voice …
+ Ideas   │ SIDE CHATS              + new│Connected to muse-core over ACP. Session chat-mai… — a
+ Goals   │    Read the plan             │fresh Muse side chat.
+ Library │                              │Type a message, or /help for Muse commands.
+ Devices │                              │
+         │                              │
+         │                              │
+         │                              │
+         │                              │
+         │                              │
+         │                              │
+         │                              │
+         │                              │
+         │                              │
+         │                              │✗ voice call unavailable
+         │                              │[Start call] [Devices]
+         │                              │voice calls are not available on this transport · voice
+         │                              │calls need a direct Link to Muse: the service socket has no
+         │                              │voice-call operation (upstream facebookincubator/muse-
+         │                              │gadget-sdk issue 673) · use the direct Link transport for
+         │                              │calls · no call was started
+         │                              │╭─────────────────────────────────────────────────────────╮
+         │                              ││ > Message Muse  ( /help for commands )                  │
+         │                              │╰─────────────────────────────────────────────────────────╯
+› Menu   │                              │enter send · esc cancel · ctrl+n new · ctrl+t tool chip · …

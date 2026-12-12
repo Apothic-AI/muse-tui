@@ -25,5 +25,5 @@
          |                              || is marked not read. Press alt+d to read again.        |
          |                              |+-------------------------------------------------------+
          |                              |
-         |                              |Device health * device.health
-> Menu   |                              |+-------------------------------------------------------+
+         |                              |- voice call idle
+> Menu   |                              |[Start call] [Devices]

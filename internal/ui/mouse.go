@@ -69,6 +69,13 @@ const (
 	// RegionConversation and RegionChats are the wheel's two columns.
 	RegionConversation
 	RegionChats
+	// The voice-call strip buttons (swarm-rcmc.2). Each mirrors its /call
+	// slash command through runCallCmd, the same dispatch the typed path
+	// uses, so a click never invents a second behaviour.
+	RegionCallStart
+	RegionCallEnd
+	RegionCallMute
+	RegionCallDevices
 )
 
 // clickKeyPaths names the keyboard path every clickable region stands in for.
@@ -89,6 +96,10 @@ var clickKeyPaths = map[RegionKind]string{
 	RegionWizardKey:        "enter / esc / r, the words the wizard's own footer names",
 	RegionConversation:     "pgup / pgdown scroll the conversation",
 	RegionChats:            "ctrl+u / ctrl+d scroll the chats column",
+	RegionCallStart:        "/call start",
+	RegionCallEnd:          "/call end",
+	RegionCallMute:         "/call mute (and /call unmute while muted)",
+	RegionCallDevices:      "/call devices",
 }
 
 // Region is one clickable (or scrollable) rectangle in screen cells, with the
@@ -204,6 +215,17 @@ func (m Model) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 		}
 		m.permission.cursor = i
 		return m, m.answerSelected()
+	case RegionCallStart:
+		return m, m.runCallCmd([]string{"start"})
+	case RegionCallEnd:
+		return m, m.runCallCmd([]string{"end"})
+	case RegionCallMute:
+		if m.callState().mutedUser {
+			return m, m.runCallCmd([]string{"unmute"})
+		}
+		return m, m.runCallCmd([]string{"mute"})
+	case RegionCallDevices:
+		return m, m.runCallCmd([]string{"devices"})
 	case RegionWizardKey:
 		if key, ok := wizardKeyMsg(reg.ID); ok {
 			return m.Update(key)

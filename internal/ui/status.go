@@ -66,6 +66,11 @@ const (
 	// active wait: it pulses, it shows elapsed time, it names one action, and it
 	// carries the mock tag by the same rule as every other line.
 	WaitWizard
+	// WaitCall: a live voice call is up (swarm-rcmc.2). Elapsed carries the
+	// core elapsed_ms counter, never this process clock; Detail carries the
+	// short state label so user mute and provider hold stay distinct.
+	// WaitVoice above keeps meaning a voice-note upload, unchanged.
+	WaitCall
 )
 
 // Copy thresholds. These are the documented slow-state points, in one place so a
@@ -133,7 +138,7 @@ func (w Wait) pulseCadence() time.Duration {
 // that keeps pulsing reads as progress, which it is not.
 func (w Wait) Active() bool {
 	switch w.Kind {
-	case WaitThinking, WaitStreaming, WaitTool, WaitRestoring, WaitReconnecting, WaitStopping, WaitVoice, WaitSurface, WaitWizard:
+	case WaitThinking, WaitStreaming, WaitTool, WaitRestoring, WaitReconnecting, WaitStopping, WaitVoice, WaitSurface, WaitWizard, WaitCall:
 		return true
 	}
 	return false
@@ -142,7 +147,7 @@ func (w Wait) Active() bool {
 // State maps the kind onto the seven-state palette.
 func (w Wait) State() StateID {
 	switch w.Kind {
-	case WaitThinking, WaitStreaming, WaitTool, WaitRestoring, WaitReconnecting, WaitStopping, WaitVoice, WaitSurface, WaitWizard:
+	case WaitThinking, WaitStreaming, WaitTool, WaitRestoring, WaitReconnecting, WaitStopping, WaitVoice, WaitSurface, WaitWizard, WaitCall:
 		return StateWorking
 	case WaitNeedsYou:
 		return StateBlocked
@@ -258,6 +263,11 @@ func (w Wait) head() []segment {
 		return segs
 	case WaitVoice:
 		return []segment{{"posting voice note", RoleInk}}
+	case WaitCall:
+		if w.Detail != "" {
+			return []segment{{"voice call " + w.Detail, RoleInk}}
+		}
+		return []segment{{"voice call", RoleInk}}
 	case WaitSurface:
 		if w.Detail == "" {
 			return []segment{{"reading from muse-core", RoleInk}}
@@ -304,6 +314,10 @@ func (w Wait) progress() string {
 			return fmt.Sprintf("%d %s", w.Count, defaultUnit(w.Unit, "KiB"))
 		}
 		return ""
+	case WaitCall:
+		// Duration from core counters: waitNow copies the driver elapsed_ms
+		// into Elapsed, so this segment never reads the wall clock.
+		return callDurationText(int64(w.Elapsed / time.Millisecond))
 	case WaitReconnecting:
 		// A retry counts down: the supervisor owns the deadline, so the caller
 		// supplies what is left of it and the line moves while it waits.
@@ -345,6 +359,8 @@ func (w Wait) Action() string {
 	switch w.Kind {
 	case WaitThinking, WaitStreaming, WaitTool, WaitRestoring, WaitVoice, WaitWizard:
 		return "esc to stop"
+	case WaitCall:
+		return "/call end to hang up"
 	case WaitSurface:
 		return "esc to leave"
 	case WaitStopping:
@@ -408,6 +424,12 @@ func (w Wait) Marker(t Tokens, g Glyphs, mo Motion) string {
 		return t.EmphasisStyle(RoleWarn).Render(g.Text(GlyphStop))
 	case WaitWizard:
 		return t.EmphasisStyle(role).Render(mo.PulseEvery(w.pulseCadence(), g))
+	case WaitCall:
+		// Muted is still (design section 6); ringing/connecting/live pulse.
+		if strings.HasPrefix(w.Detail, "muted") {
+			return t.EmphasisStyle(role).Render(g.Text(GlyphWorkingHollow))
+		}
+		return t.EmphasisStyle(role).Render(mo.Pulse(g))
 	case WaitNeedsYou:
 		return t.EmphasisStyle(RoleWarn).Render(g.Text(GlyphBlocked))
 	case WaitFailed:

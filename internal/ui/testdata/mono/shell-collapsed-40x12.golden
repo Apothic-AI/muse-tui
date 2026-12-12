@@ -3,10 +3,10 @@
 >Chats   |Muse  Fix the build           
  Search  |- ready - m mock link         
  Feed    |                              
- Ideas   |fresh Muse side chat.         
- Goals   |Type a message, or /help for  
- Library |Muse commands.                
- Devices |                              
+ Ideas   |Muse commands.                
+ Goals   |                              
+ Library |- voice call idle             
+ Devices |[Start call] [Devices]        
          |+----------------------------+
          || > Message Muse  ( /hel...  |
          |+----------------------------+

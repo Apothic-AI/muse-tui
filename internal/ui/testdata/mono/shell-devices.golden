@@ -25,5 +25,5 @@
          |                              |  uptime       3d 0h
          |                              |  load 1/5/15  0.42 0.31 0.28
          |                              |  memory       11.8 GiB free of 31.2 GiB
-         |                              |  disk         123.4 GB free of 456.7 GB
-> Menu   |                              |  temperature  not reported
+         |                              |- voice call idle
+> Menu   |                              |[Start call] [Devices]
