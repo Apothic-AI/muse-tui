@@ -56,9 +56,10 @@ type RelayHost struct {
 	StateDir string
 	Store    *relay.Store
 
-	server  *relay.Server
-	opener  *relay.Opener
-	openErr error
+	server   *relay.Server
+	opener   *relay.Opener
+	openErr  error
+	lastPane string
 }
 
 // NewRelayHost builds the host for a state root. relayDir, when not empty,
@@ -136,8 +137,16 @@ func (h *RelayHost) ServerPort() int {
 	return h.server.Port()
 }
 
-// Close stops the server.
+// Close ends the last opened pane, if any, and stops the server. Closing
+// the pane is the teardown: herdr owns its process tree, so this app never
+// signals a pixel process by name.
 func (h *RelayHost) Close() {
+	if h.lastPane != "" {
+		if h.opener != nil {
+			_ = h.opener.Close(h.lastPane)
+		}
+		h.lastPane = ""
+	}
 	if h.server != nil {
 		_ = h.server.Close()
 	}
@@ -167,6 +176,12 @@ func (h *RelayHost) Open(slug string, now time.Time) (*RelaySource, error) {
 		return src, fmt.Errorf("no verified snapshot to serve yet")
 	}
 	res, err := h.opener.Open(slug)
+	if err == nil && res.PaneID != "" {
+		if h.lastPane != "" && h.lastPane != res.PaneID && h.opener != nil {
+			_ = h.opener.Close(h.lastPane)
+		}
+		h.lastPane = res.PaneID
+	}
 	src.LastOpen = &res
 	return src, err
 }

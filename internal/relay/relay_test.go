@@ -316,6 +316,12 @@ func TestFeedAbsentAndPresent(t *testing.T) {
 	if !strings.Contains(snap.FeedProblem, "not synced yet") {
 		t.Fatalf("feed problem = %q, want it to say not synced yet", snap.FeedProblem)
 	}
+	if !snap.FeedPresent {
+		t.Fatal("writeManifest with a nil Feed marshals an explicit null: FeedPresent must be true")
+	}
+	if !strings.Contains(snap.FeedProblem, "surfaces.feed is null") {
+		t.Fatalf("feed problem = %q, want it to name the explicit null", snap.FeedProblem)
+	}
 	if !strings.Contains(snap.NoDump, "no dump record") {
 		t.Fatalf("no-dump line = %q", snap.NoDump)
 	}
@@ -356,6 +362,55 @@ func TestFeedAbsentAndPresent(t *testing.T) {
 	}
 	if !strings.Contains(snap3.FeedProblem, "does not match the manifest") {
 		t.Fatalf("bad-feed problem = %q", snap3.FeedProblem)
+	}
+
+	// Key absent (what the current sync writes) is a different statement
+	// from an explicit null, and degrades with its own sentence.
+	fa := newFixture(t)
+	ea := fa.writeSpace("a", standardSpace())
+	fa.writeManifest("2026-12-09T08:19:43Z", []SpaceEntry{ea}, nil)
+	rawA, err := os.ReadFile(filepath.Join(fa.dir, ManifestName))
+	if err != nil {
+		t.Fatalf("read manifest: %v", err)
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(rawA, &doc); err != nil {
+		t.Fatalf("unmarshal manifest: %v", err)
+	}
+	delete(doc["surfaces"].(map[string]any), "feed")
+	rawA, err = json.Marshal(doc)
+	if err != nil {
+		t.Fatalf("remarshal manifest: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(fa.dir, ManifestName), rawA, 0o644); err != nil {
+		t.Fatalf("write manifest without feed key: %v", err)
+	}
+	snapA, err := Load(fa.dir, time.Now())
+	if err != nil {
+		t.Fatalf("Load absent-key feed: %v", err)
+	}
+	if snapA.FeedPresent {
+		t.Fatal("manifest without a feed key reported FeedPresent")
+	}
+	if !strings.Contains(snapA.FeedProblem, "has no feed key") {
+		t.Fatalf("absent-key feed problem = %q, want it to name the missing key", snapA.FeedProblem)
+	}
+
+	// A verified feed.json in an unknown shape: count reported, no rows.
+	f4 := newFixture(t)
+	e4 := f4.writeSpace("a", standardSpace())
+	feedBody4 := []byte("{\"wat\":[1,2,3]}")
+	if err := os.WriteFile(filepath.Join(f4.dir, FeedName), feedBody4, 0o644); err != nil {
+		t.Fatalf("write feed: %v", err)
+	}
+	sum4 := sha256.Sum256(feedBody4)
+	f4.writeManifest("2026-12-09T08:19:43Z", []SpaceEntry{e4}, &FeedEntry{Count: 3, SHA256: hex.EncodeToString(sum4[:])})
+	snap4, err := Load(f4.dir, time.Now())
+	if err != nil {
+		t.Fatalf("Load unshaped feed: %v", err)
+	}
+	if snap4.Feed == nil || !snap4.Feed.Unshaped || snap4.FeedProblem != "" || len(snap4.Feed.Items) != 0 {
+		t.Fatalf("unshaped feed = %+v problem %q, want verified-unshaped with no rows", snap4.Feed, snap4.FeedProblem)
 	}
 }
 
@@ -446,12 +501,30 @@ func TestPixelResolution(t *testing.T) {
 	if err := os.WriteFile(bin, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.MkdirAll(filepath.Join(root, "plugin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	app := filepath.Join(root, "plugin", "pixel-app.cjs")
+	if err := os.WriteFile(app, []byte("// app\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	modDir := filepath.Join(root, "node_modules", "@zenbu-labs", "pixel", "dist")
+	if err := os.MkdirAll(modDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	mod := filepath.Join(modDir, "index.js")
+	if err := os.WriteFile(mod, []byte("// mod\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	got, err := ResolvePixel(env(nil), none, []string{root})
 	if err != nil {
 		t.Fatalf("plugin-root pixel: %v", err)
 	}
 	if got.Path != bin || !strings.Contains(got.How, root) {
 		t.Fatalf("resolved %+v, want %s via its root", got, bin)
+	}
+	if got.Root != root || got.App != app || got.Module != mod {
+		t.Fatalf("resolved %+v, want root %s app %s module %s", got, root, app, mod)
 	}
 }
 
@@ -508,15 +581,43 @@ func TestOpenSpacePaneAndFallbacks(t *testing.T) {
 		t.Fatalf("no-pane result = %+v", res)
 	}
 
-	// Both present: split, run, and a pane id to close.
+	// Both present in the plugin layout pixel actually ships in: a bare
+	// binary with no app entry beside it is the honest URL fallback above,
+	// because pixel's bin takes an entry app, not a URL.
+	pluginRoot := t.TempDir()
+	pluginBinDir := filepath.Join(pluginRoot, "node_modules", ".bin")
+	pluginModDir := filepath.Join(pluginRoot, "node_modules", "@zenbu-labs", "pixel", "dist")
+	for _, d := range []string{pluginBinDir, pluginModDir, filepath.Join(pluginRoot, "plugin")} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	pluginPixel := filepath.Join(pluginBinDir, "pixel")
+	pluginApp := filepath.Join(pluginRoot, "plugin", "pixel-app.cjs")
+	pluginMod := filepath.Join(pluginModDir, "index.js")
+	for path, body := range map[string]string{pluginPixel: "#!/bin/sh\n", pluginApp: "// app\n", pluginMod: "// mod\n"} {
+		mode := os.FileMode(0o644)
+		if path == pluginPixel {
+			mode = 0o755
+		}
+		if err := os.WriteFile(path, []byte(body), mode); err != nil {
+			t.Fatal(err)
+		}
+	}
+	reportPath := filepath.Join(t.TempDir(), "pixel-report.jsonl")
 	var calls []string
 	opener := &Opener{
-		Server: srv,
-		Roots:  []string{},
+		Server:     srv,
+		Roots:      []string{},
+		Node:       "/fake/node",
+		ReportPath: reportPath,
+		ReportWait: time.Second,
 		Getenv: func(k string) string {
 			switch k {
 			case "MUSE_PIXEL":
-				return pixel
+				return pluginPixel
+			case "DISPLAY":
+				return ":99"
 			case "HERDR_PANE_ID":
 				return "w29:p1"
 			case "HERDR_BIN_PATH":
@@ -530,6 +631,8 @@ func TestOpenSpacePaneAndFallbacks(t *testing.T) {
 			switch args[1] {
 			case "split":
 				return "{\"result\":{\"pane\":\"w29:p9\"}}", nil
+			case "run":
+				_ = os.WriteFile(reportPath, []byte("info {\"renderer\":\"kitty\"}\n"), 0o644)
 			}
 			return "", nil
 		},
@@ -541,13 +644,103 @@ func TestOpenSpacePaneAndFallbacks(t *testing.T) {
 	if res.How != "pane" || res.PaneID != "w29:p9" {
 		t.Fatalf("pane result = %+v", res)
 	}
-	if len(calls) != 2 || !strings.Contains(calls[0], "split") || !strings.Contains(calls[1], "run w29:p9") {
+	if len(calls) < 2 || !strings.Contains(calls[0], "split") || !strings.Contains(calls[1], "run w29:p9") {
 		t.Fatalf("herdr calls = %v", calls)
+	}
+	wantRun := "/fake/node " + pluginPixel + " " + pluginApp + " -- " + srv.URL("affiliate")
+	if !strings.Contains(calls[1], wantRun) {
+		t.Fatalf("pane run = %q, want the unblock invocation %q", calls[1], wantRun)
+	}
+	for _, want := range []string{"UNBLOCK_PIXEL_REPORT=" + reportPath, "UNBLOCK_PIXEL_MODULE=" + pluginMod, "DISPLAY=:99"} {
+		if !strings.Contains(calls[1], want) {
+			t.Fatalf("pane run %q missing %q", calls[1], want)
+		}
+	}
+	if !strings.Contains(res.Note, "kitty") {
+		t.Fatalf("pane note does not name the reported renderer: %+v", res)
 	}
 	if err := opener.Close(res.PaneID); err != nil {
 		t.Fatalf("Close: %v", err)
 	}
 	if !strings.Contains(calls[len(calls)-1], "close w29:p9") {
 		t.Fatalf("close call = %q", calls[len(calls)-1])
+	}
+
+	// Degraded renderer (cells): the pane is closed and the URL kept.
+	reportPath2 := filepath.Join(t.TempDir(), "pixel-report-cells.jsonl")
+	var calls2 []string
+	degraded := &Opener{
+		Server:     srv,
+		Roots:      []string{},
+		Node:       "/fake/node",
+		ReportPath: reportPath2,
+		ReportWait: time.Second,
+		Getenv: func(k string) string {
+			switch k {
+			case "MUSE_PIXEL":
+				return pluginPixel
+			case "HERDR_PANE_ID":
+				return "w29:p1"
+			case "HERDR_BIN_PATH":
+				return "/usr/bin/herdr"
+			}
+			return ""
+		},
+		LookPath: func(string) (string, error) { return "", fmt.Errorf("no") },
+		Run: func(name string, args ...string) (string, error) {
+			calls2 = append(calls2, name+" "+strings.Join(args, " "))
+			switch args[1] {
+			case "split":
+				return "{\"result\":{\"pane\":\"w29:p10\"}}", nil
+			case "run":
+				_ = os.WriteFile(reportPath2, []byte("info {\"renderer\":\"cells\"}\n"), 0o644)
+			}
+			return "", nil
+		},
+	}
+	res2, err := degraded.Open("affiliate")
+	if err != nil {
+		t.Fatalf("Open degraded: %v", err)
+	}
+	if res2.How != "url" || res2.PaneID != "" || !strings.Contains(res2.Note, "pixel did not render") {
+		t.Fatalf("degraded result = %+v", res2)
+	}
+	closedCells := false
+	for _, c := range calls2 {
+		if strings.Contains(c, "close w29:p10") {
+			closedCells = true
+		}
+	}
+	if !closedCells {
+		t.Fatalf("degraded pane was not closed: %v", calls2)
+	}
+
+	// Pixel present but no node to run it: honest URL fallback, no split.
+	noNode := &Opener{
+		Server: srv,
+		Roots:  []string{},
+		Getenv: func(k string) string {
+			switch k {
+			case "MUSE_PIXEL":
+				return pluginPixel
+			case "HERDR_PANE_ID":
+				return "w29:p1"
+			case "HERDR_BIN_PATH":
+				return "/usr/bin/herdr"
+			}
+			return ""
+		},
+		LookPath: func(string) (string, error) { return "", fmt.Errorf("no") },
+		Run: func(name string, args ...string) (string, error) {
+			t.Fatalf("no-node open must not run herdr: %s %v", name, args)
+			return "", nil
+		},
+	}
+	res3, err := noNode.Open("affiliate")
+	if err != nil {
+		t.Fatalf("Open without node: %v", err)
+	}
+	if res3.How != "url" || !strings.Contains(res3.Note, "no node binary") {
+		t.Fatalf("no-node result = %+v", res3)
 	}
 }

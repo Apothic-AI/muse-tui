@@ -16,7 +16,10 @@ import (
 // than reinvented:
 //
 //  1. a local HTTP server serves the verified page (see serve.go);
-//  2. a herdr pane is split beside this one and pixel is run in it on the URL;
+//  2. a herdr pane is split beside this one and pixel is run in it through
+//     unblock's pixel-app entry (node <pixel> <pixel-app.cjs> -- <url>):
+//     pixel's bin takes an entry app, not a bare URL, and resolveEntry
+//     rejects a URL before Electron ever starts;
 //  3. pixel is OPTIONAL and this app never installs it - resolution follows
 //     unblock's order, and absent is a fallback, not an error;
 //  4. the pane is closed by its id, which is what ends the renderer's process
@@ -34,6 +37,15 @@ type Pixel struct {
 	// How names the resolution rule that found it, so a failure report says
 	// where it looked instead of "not installed".
 	How string
+	// Root is the install root the binary was derived from
+	// (<root>/node_modules/.bin/pixel), empty when the binary does not sit in
+	// that layout. App is <root>/plugin/pixel-app.cjs when it exists -- the
+	// entry pixel must be handed -- and Module is
+	// <root>/node_modules/@zenbu-labs/pixel/dist/index.js when it exists,
+	// passed to the app as UNBLOCK_PIXEL_MODULE.
+	Root   string
+	App    string
+	Module string
 }
 
 // ErrNoPixel means no renderer is installed. It is the default and not an error
@@ -82,25 +94,80 @@ func ResolvePixel(getenv func(string) string, lookPath func(string) (string, err
 	if explicit := strings.TrimSpace(getenv("MUSE_PIXEL")); explicit != "" {
 		if strings.ContainsRune(explicit, os.PathSeparator) {
 			if info, err := os.Stat(explicit); err == nil && !info.IsDir() && info.Mode()&0o111 != 0 {
-				return Pixel{Path: explicit, How: "MUSE_PIXEL"}, nil
+				return enrichPixel(explicit, "MUSE_PIXEL"), nil
 			}
 			return Pixel{}, fmt.Errorf("MUSE_PIXEL=%s is set but is not an executable file: fix it or unset it - the app will not silently ignore an explicit answer", explicit)
 		}
 		if path, err := lookPath(explicit); err == nil {
-			return Pixel{Path: path, How: "MUSE_PIXEL (resolved on PATH)"}, nil
+			return enrichPixel(path, "MUSE_PIXEL (resolved on PATH)"), nil
 		}
 		return Pixel{}, fmt.Errorf("MUSE_PIXEL=%s is set but is not on PATH", explicit)
 	}
 	if path, err := lookPath("pixel"); err == nil {
-		return Pixel{Path: path, How: "pixel on PATH"}, nil
+		return enrichPixel(path, "pixel on PATH"), nil
 	}
 	for _, root := range roots {
 		candidate := filepath.Join(root, "node_modules", ".bin", "pixel")
 		if info, err := os.Stat(candidate); err == nil && !info.IsDir() && info.Mode()&0o111 != 0 {
-			return Pixel{Path: candidate, How: "unblock plugin at " + root}, nil
+			return enrichPixel(candidate, "unblock plugin at "+root), nil
 		}
 	}
 	return Pixel{}, ErrNoPixel
+}
+
+// enrichPixel derives the install root, app entry and module entry from a
+// resolved pixel binary. Pixel's bin takes an ENTRY APP, not a URL
+// (resolveEntry path-resolves its argument and rejects a URL before Electron
+// starts), so a binary without its app entry cannot open anything: unblock
+// runs node <pixel> <root>/plugin/pixel-app.cjs -- <url> and hands the app
+// UNBLOCK_PIXEL_MODULE when its binary lives outside the plugin root. The
+// root is read from the conventional layout
+// (<root>/node_modules/.bin/pixel); a binary anywhere else reports no root
+// and the caller falls back to the URL rather than guessing an entry.
+//
+// The derivation must not resolve the .bin symlink first: npm links
+// .bin/pixel -> ../@zenbu-labs/pixel/dist/bin.js, so the resolved path ends
+// in dist/bin.js and no longer carries the node_modules/.bin marker. The
+// UNRESOLVED path is what names the install root, and on this host it is the
+// only form that does. A resolved path is tried as a fallback for installs
+// whose binary genuinely sits under .bin.
+func enrichPixel(path, how string) Pixel {
+	p := Pixel{Path: path, How: how}
+	for _, candidate := range []string{path, resolvedPath(path)} {
+		if candidate == "" {
+			continue
+		}
+		marker := filepath.Join("node_modules", ".bin", "pixel")
+		if !strings.HasSuffix(candidate, marker) {
+			continue
+		}
+		root := strings.TrimSuffix(candidate, marker)
+		root = strings.TrimSuffix(root, string(filepath.Separator))
+		if root == "" {
+			continue
+		}
+		p.Root = root
+		if app := filepath.Join(root, "plugin", "pixel-app.cjs"); fileExists(app) {
+			p.App = app
+		}
+		if mod := filepath.Join(root, "node_modules", "@zenbu-labs", "pixel", "dist", "index.js"); fileExists(mod) {
+			p.Module = mod
+		}
+		break
+	}
+	return p
+}
+
+func resolvedPath(path string) string {
+	if link, err := filepath.EvalSymlinks(path); err == nil {
+		return link
+	}
+	return ""
+}
+
+func fileExists(path string) bool {
+	info, err := os.Stat(path)
+	return err == nil && !info.IsDir()
 }
 
 // OpenResult is what opening a space actually achieved, said plainly.
@@ -128,6 +195,11 @@ type Opener struct {
 	// points ReportPath at a file it wrote and sets ReportWait to zero.
 	ReportPath string
 	ReportWait time.Duration
+
+	// Node is the node binary used to run pixel's bin, resolved on PATH when
+	// empty (unblock runs `node <pixel> <app> -- <url>`). It is a seam so a
+	// test can name a fake instead of measuring the host's PATH.
+	Node string
 }
 
 // reportPath is where pixel appends its report.
@@ -152,14 +224,12 @@ func degradedReason(report string, wait time.Duration) string {
 	}
 	deadline := time.Now().Add(wait)
 	for {
-		raw, err := os.ReadFile(report)
-		if err == nil {
-			text := strings.ToLower(string(raw))
-			for _, bad := range []string{"degraded", "\"cells\"", "renderer: \"cells\""} {
-				if strings.Contains(text, bad) {
-					return "pixel reported a degraded renderer (cells: ANSI half-blocks), which cannot show a page"
-				}
-			}
+		if degraded, _, _, _ := reportReason(report); degraded != "" {
+			return degraded
+		}
+		if _, err := os.Stat(report); err == nil {
+			// The file exists and says nothing about degradation. A later
+			// degraded line is caught by verifyPane's polling, not here.
 			return ""
 		}
 		if time.Now().After(deadline) {
@@ -167,6 +237,108 @@ func degradedReason(report string, wait time.Duration) string {
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
+}
+
+var (
+	rendererRe    = regexp.MustCompile(`"renderer"\s*:\s*"([^"]+)"`)
+	crashMarkerRe = regexp.MustCompile(`(?i)pixel crashed[^\n]*|degraded renderer[^\n]*|ERR_[A-Z_]{3,}[^\n]*|require\(\) cannot be used[^\n]*|Cannot find module[^\n]*|SyntaxError:[^\n]*`)
+)
+
+// reportReason reads the app's own report (UNBLOCK_PIXEL_REPORT): the info
+// line names the renderer pixel chose, and a terminal that cannot do kitty
+// graphics makes the app say so itself. reported is false until the app has
+// actually written, so an absent or empty file is evidence of nothing.
+func reportReason(report string) (degraded, crash, renderer string, reported bool) {
+	if report == "" {
+		return "", "", "", false
+	}
+	raw, err := os.ReadFile(report)
+	if err != nil || len(raw) == 0 {
+		return "", "", "", false
+	}
+	text := string(raw)
+	if m := rendererRe.FindStringSubmatch(text); m != nil {
+		renderer = m[1]
+		if !strings.EqualFold(renderer, "kitty") {
+			degraded = fmt.Sprintf("pixel reported a degraded renderer (%q: ANSI half-blocks), which cannot show a page", renderer)
+		}
+	}
+	if strings.Contains(strings.ToLower(text), "degraded") && degraded == "" {
+		degraded = "pixel reported a degraded renderer (cells: ANSI half-blocks), which cannot show a page"
+	}
+	if c := crashReasonInText(text); c != "" && degraded == "" {
+		crash = c
+	}
+	reported = strings.Contains(text, "[unblock] info") || strings.Contains(text, "[unblock] page") || strings.Contains(text, "[unblock] key") || renderer != ""
+	return degraded, crash, renderer, reported
+}
+
+// crashReasonInText returns the first crash marker a pane shows, or "". These
+// are unblock's markers (plugin/open-page.js): a dead pixel leaves one of
+// these in the pane, a merely slow page leaves none.
+func crashReasonInText(text string) string {
+	hit := crashMarkerRe.FindString(text)
+	if hit == "" {
+		return ""
+	}
+	return strings.TrimSpace(strings.SplitN(hit, "\n", 2)[0])
+}
+
+// paneVerdict is what verification of a just-opened pane concluded, and why.
+type paneVerdict struct {
+	alive    bool
+	reason   string
+	renderer string
+}
+
+// verifyPane asks whether pixel actually rendered in the pane it was sent to.
+// Sending the command is not rendering the page (unblock measured five
+// "successful" opens that died a second later), so this polls, bounded by
+// ReportWait, for positive evidence either way: the app's own report, pixel
+// as the pane's foreground process, or a crash marker. A crash is concluded
+// only from positive evidence; a pane that simply has not started yet is
+// left alone rather than killed on a guess, and the verdict says so.
+func (o *Opener) verifyPane(herdr, paneID string, pixel Pixel, report string) paneVerdict {
+	wait := o.ReportWait
+	if wait == 0 {
+		wait = 2 * time.Second
+	}
+	deadline := time.Now().Add(wait)
+	sawProcessInfo := false
+	for {
+		degraded, crash, renderer, reported := reportReason(report)
+		if degraded != "" {
+			return paneVerdict{alive: false, reason: degraded, renderer: renderer}
+		}
+		if crash != "" {
+			return paneVerdict{alive: false, reason: crash, renderer: renderer}
+		}
+		if reported {
+			return paneVerdict{alive: true, reason: "pixel reported in", renderer: renderer}
+		}
+		if out, err := o.run(herdr, "pane", "process-info", "--pane", paneID); err == nil && strings.TrimSpace(out) != "" {
+			sawProcessInfo = true
+			if pixel.App != "" && strings.Contains(out, filepath.Base(pixel.App)) {
+				return paneVerdict{alive: true, reason: "pixel is running in the pane"}
+			}
+		}
+		if out, err := o.run(herdr, "pane", "read", paneID, "--lines", "30"); err == nil && strings.TrimSpace(out) != "" {
+			if c := crashReasonInText(out); c != "" {
+				return paneVerdict{alive: false, reason: c}
+			}
+			if strings.Contains(out, "[unblock] ") {
+				return paneVerdict{alive: true, reason: "pixel reported in"}
+			}
+		}
+		if time.Now().After(deadline) {
+			break
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	if sawProcessInfo {
+		return paneVerdict{alive: true, reason: "no crash reported; pixel did not confirm rendering within " + wait.String()}
+	}
+	return paneVerdict{alive: true, reason: "the pane did not report process state; no crash seen within " + wait.String()}
 }
 
 func (o *Opener) getenv(key string) string {
@@ -217,6 +389,20 @@ func (o *Opener) Open(slug string) (OpenResult, error) {
 			" (pixel found at " + pixel.Path + " via " + pixel.How + ")"
 		return res, nil
 	}
+	if pixel.App == "" {
+		res.Note = "pixel found at " + pixel.Path + " via " + pixel.How + ", but its app entry (plugin/pixel-app.cjs) is not beside it, so there is nothing to hand pixel - the page is at " + url
+		return res, nil
+	}
+	nodeBin := strings.TrimSpace(o.Node)
+	if nodeBin == "" {
+		if path, err := o.lookPath()("node"); err == nil {
+			nodeBin = path
+		}
+	}
+	if nodeBin == "" {
+		res.Note = "pixel found at " + pixel.Path + " via " + pixel.How + ", but no node binary is on PATH to run it - the page is at " + url
+		return res, nil
+	}
 
 	// Split first, then run: a pane that exists and a command that failed is a
 	// failure we can name, and the split's pane id is what teardown needs.
@@ -238,11 +424,21 @@ func (o *Opener) Open(slug string) (OpenResult, error) {
 	if report != "" {
 		_ = os.Remove(report)
 	}
-	args := []string{"pane", "run", newPane}
+	// The pane runs unblock's invocation, not a bare URL: pixel's bin takes
+	// an entry app, and the app takes the URL after `--`.
+	args := []string{"pane", "run", newPane, "env"}
 	if report != "" {
-		args = append(args, "env", "UNBLOCK_PIXEL_REPORT="+report)
+		args = append(args, "UNBLOCK_PIXEL_REPORT="+report)
 	}
-	args = append(args, pixel.Path, url)
+	if pixel.Module != "" {
+		args = append(args, "UNBLOCK_PIXEL_MODULE="+pixel.Module)
+	}
+	for _, key := range []string{"DISPLAY", "WAYLAND_DISPLAY"} {
+		if v := strings.TrimSpace(o.getenv(key)); v != "" {
+			args = append(args, key+"="+v)
+		}
+	}
+	args = append(args, nodeBin, pixel.Path, pixel.App, "--", url)
 	if out, err := o.run(herdr, args...); err != nil {
 		// The pane is closed rather than left showing a failure the operator
 		// did not ask for.
@@ -251,16 +447,23 @@ func (o *Opener) Open(slug string) (OpenResult, error) {
 		res.Note = fmt.Sprintf("pixel did not start in pane %s (%v): %s - the page is at %s", newPane, err, strings.TrimSpace(out), url)
 		return res, nil
 	}
-	// A half-block ANSI render of an HTML page is not a page (unblock, measured
-	// 2026-11-30). A degraded pane is closed and the URL kept.
-	if why := degradedReason(report, o.ReportWait); why != "" {
+	// A half-block (cells) render of an HTML page is not a page (unblock,
+	// measured 2026-11-30), and a pixel that died a second after the send is
+	// not a page either. Verification is positive-evidence-only: a pane that
+	// crashed or degraded is closed and the URL kept.
+	verdict := o.verifyPane(herdr, newPane, pixel, report)
+	if !verdict.alive {
 		_, _ = o.run(herdr, "pane", "close", newPane)
 		res.PaneID = ""
-		res.Note = fmt.Sprintf("no page renderer in this terminal (%s) - the pane was closed; the page is at %s. For the in-pane view use Kitty, Ghostty or WezTerm", why, url)
+		res.Note = fmt.Sprintf("pixel did not render in pane %s (%s) - the pane was closed; the page is at %s. For the in-pane view use Kitty, Ghostty or WezTerm", newPane, verdict.reason, url)
 		return res, nil
 	}
 	res.How = "pane"
-	res.Note = fmt.Sprintf("opened in pane %s via %s (%s)", newPane, pixel.Path, pixel.How)
+	if verdict.renderer != "" {
+		res.Note = fmt.Sprintf("opened in pane %s via %s (%s); pixel reports renderer %q there", newPane, pixel.Path, pixel.How, verdict.renderer)
+	} else {
+		res.Note = fmt.Sprintf("opened in pane %s via %s (%s); %s", newPane, pixel.Path, pixel.How, verdict.reason)
+	}
 	return res, nil
 }
 

@@ -510,6 +510,34 @@ func (s *Surfaces) State(id SurfaceID) PanelState {
 	case SurfaceSettings:
 		return PanelReady
 	}
+	// A relay-backed panel answers from the synced snapshot, which is a
+	// source of its own: a verified snapshot with rows is ready, a verified
+	// feed with no readable rows is empty, and no snapshot (or no feed) is
+	// unavailable. Supply() cannot say this for the relay, because SetRelay
+	// hands over a whole snapshot at once and a sync can land mid-session;
+	// deriving it here keeps State honest on every re-read.
+	if relaySurface(id) && s.relay != nil {
+		if s.loading[id] {
+			return PanelLoading
+		}
+		snap := s.relay.Snapshot
+		if snap == nil {
+			return PanelUnavailable
+		}
+		if id == SurfaceSpaces {
+			if len(snap.Spaces) == 0 {
+				return PanelEmpty
+			}
+			return PanelReady
+		}
+		if snap.FeedProblem != "" || snap.Feed == nil || snap.Feed.Unshaped {
+			return PanelUnavailable
+		}
+		if len(snap.Feed.Items) == 0 {
+			return PanelEmpty
+		}
+		return PanelReady
+	}
 	if s.loading[id] {
 		return PanelLoading
 	}
@@ -1088,15 +1116,23 @@ func (s *Surfaces) settingsLines(sf surface) []panelLine {
 	return lines
 }
 
-// PinnedSpaces is what the sidebar's spaces block can honestly say: the spaces
-// this client knows about, which is none until Link can list them. It returns
-// lines rather than data so a shell cannot render an empty block by accident.
+// PinnedSpaces is what the sidebar's spaces block can honestly say. With no
+// relay snapshot it is the spaces this client knows about, which is none
+// until Link can list them; with one, it is the verified snapshot's titles.
+// It returns lines rather than data so a shell cannot render an empty block
+// by accident.
 func (s *Surfaces) PinnedSpaces(width int) []string {
 	if width <= 0 {
 		width = 24
 	}
 	sf := surfaceByID(SurfaceSpaces)
 	lines := []string{"spaces"}
+	if s.relay != nil && s.relay.Snapshot != nil && len(s.relay.Snapshot.Spaces) > 0 {
+		for _, sp := range s.relay.Snapshot.Spaces {
+			lines = append(lines, "• "+sp.Title)
+		}
+		return wrapAll(lines, width)
+	}
 	if s.State(SurfaceSpaces) == PanelReady {
 		for _, it := range s.items[SurfaceSpaces] {
 			lines = append(lines, "• "+it.Title)

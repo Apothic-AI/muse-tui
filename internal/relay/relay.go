@@ -152,7 +152,13 @@ type Snapshot struct {
 	Dropped []Problem
 
 	// Feed is nil until a feed.json that matches the manifest has been read.
-	Feed        *Feed
+	Feed *Feed
+	// FeedPresent reports the manifest carried a surfaces.feed key at all
+	// (an entry, or an explicit null). It separates "key absent", which is
+	// what Muse's current sync writes, from "key present but null", which
+	// earlier syncs wrote: both degrade honestly, but they are different
+	// statements about the writer and the panel names which one it saw.
+	FeedPresent bool
 	FeedProblem string
 
 	// NoDump is the honest sentence for a manifest that carries no dump block.
@@ -225,6 +231,13 @@ func Load(dir string, now time.Time) (*Snapshot, error) {
 	if err := json.Unmarshal(raw, &snap.Manifest); err != nil {
 		return nil, fmt.Errorf("manifest.json is not valid JSON: %w", err)
 	}
+	var feedProbe struct {
+		Surfaces struct {
+			Feed json.RawMessage `json:"feed"`
+		} `json:"surfaces"`
+	}
+	_ = json.Unmarshal(raw, &feedProbe)
+	snap.FeedPresent = len(feedProbe.Surfaces.Feed) > 0
 	if text := strings.TrimSpace(snap.Manifest.GeneratedAt); text != "" {
 		snap.GeneratedAtText = text
 		if at, err := time.Parse(time.RFC3339Nano, text); err == nil {
@@ -241,7 +254,7 @@ func Load(dir string, now time.Time) (*Snapshot, error) {
 		}
 		snap.Spaces = append(snap.Spaces, space)
 	}
-	snap.Feed, snap.FeedProblem = readFeed(dir, snap.Manifest.Surfaces.Feed)
+	snap.Feed, snap.FeedProblem = readFeed(dir, snap.Manifest.Surfaces.Feed, snap.FeedPresent)
 	if snap.Manifest.Dump == nil {
 		// The shipped sync has no dump block: the read leg is a script, so there
 		// is no routine run id and no token cost. Saying so is the honest line.
@@ -342,9 +355,12 @@ func verifyFile(path string, want FileEntry) (FileEntry, string, int64, string) 
 // The feed's item shape is not in the contract — only count and sha256 are — so
 // a verified feed whose items this build does not recognise is reported as
 // verified-but-unshaped rather than turned into invented rows.
-func readFeed(dir string, entry *FeedEntry) (*Feed, string) {
+func readFeed(dir string, entry *FeedEntry, present bool) (*Feed, string) {
 	if entry == nil {
-		return nil, "not synced yet — Muse's feed read leg is deferred, so this sync carries no feed.json (manifest surfaces.feed is null)"
+		if present {
+			return nil, "not synced yet — Muse's feed read leg is deferred, so this sync carries no feed.json (manifest surfaces.feed is null)"
+		}
+		return nil, "not synced yet — Muse's feed read leg is deferred, so this sync carries no feed.json (manifest surfaces has no feed key)"
 	}
 	path := filepath.Join(dir, FeedName)
 	want := FileEntry{Bytes: -1}

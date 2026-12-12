@@ -123,6 +123,9 @@ func TestFeedPanelDegradesHonestly(t *testing.T) {
 	s := NewSurfaces(96, 30, SessionFacts{}, nil)
 	s.SetRelay(src)
 
+	if !src.Snapshot.FeedPresent {
+		t.Error("fixture manifest marshals an explicit null feed: FeedPresent must be true")
+	}
 	body := relayText(s.relayLines(surfaceByID(SurfaceFeed)))
 	for _, want := range []string{"⚠ not synced yet", "Muse's feed read leg is deferred", "an empty feed panel would look like a feed with no items"} {
 		if !strings.Contains(body, want) {
@@ -262,4 +265,134 @@ func TestNoRelayKeepsTheGapSentences(t *testing.T) {
 func (s *Surfaces) gapLineTextForTest(id SurfaceID) string {
 	sf := surfaceByID(id)
 	return relayText(s.gapLines(sf))
+}
+
+// relayPatchManifest rewrites a fixture manifest in place through a map, so a
+// test can state a manifest fact the fixture builder cannot (a missing feed
+// key, a populated kind) without widening the builder for every caller.
+func relayPatchManifest(t *testing.T, dir string, mutate func(map[string]any)) {
+	t.Helper()
+	path := filepath.Join(dir, relay.ManifestName)
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatal(err)
+	}
+	mutate(doc)
+	raw, err = json.Marshal(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, raw, 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Feed absent-key arm: the current sync omits surfaces.feed entirely. The
+// panel must say that, not the older explicit-null sentence.
+func TestFeedPanelAbsentKeyDegradesHonestly(t *testing.T) {
+	dir, _ := uiRelayFixture(t, map[string]map[string][]byte{"a": standardUISpace()}, "2026-12-09T08:19:43Z", nil)
+	relayPatchManifest(t, dir, func(doc map[string]any) {
+		delete(doc["surfaces"].(map[string]any), "feed")
+	})
+	host := NewRelayHost(t.TempDir(), dir)
+	src := host.Refresh(time.Date(2026, 12, 9, 9, 0, 0, 0, time.UTC))
+	if src.Snapshot == nil {
+		t.Fatalf("no snapshot: %v", src.Err)
+	}
+	if src.Snapshot.FeedPresent {
+		t.Error("manifest without a feed key reported FeedPresent")
+	}
+	s := NewSurfaces(96, 30, SessionFacts{}, nil)
+	s.SetRelay(src)
+	body := relayText(s.relayLines(surfaceByID(SurfaceFeed)))
+	for _, want := range []string{"⚠ not synced yet", "has no feed key", "an empty feed panel would look like a feed with no items"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("absent-key feed panel missing %q in:\n%s", want, body)
+		}
+	}
+	if strings.Contains(body, "surfaces.feed is null") {
+		t.Errorf("absent-key manifest still reads as an explicit null:\n%s", body)
+	}
+	if s.State(SurfaceFeed) == PanelReady {
+		t.Error("feed panel reports ready with no feed key")
+	}
+}
+
+// Manifest kind arm (B): the live sync carries kind null on every space, so
+// the marking is proved from a fixture manifest carrying kind, and the null
+// case is proved to mark nothing. The real tree is never written.
+func TestSpacesPanelWebFullstackMarking(t *testing.T) {
+	dir, _ := uiRelayFixture(t, map[string]map[string][]byte{
+		"a-fullstack": standardUISpace(),
+		"b-static":    standardUISpace(),
+	}, "2026-12-09T08:19:43Z", nil)
+	relayPatchManifest(t, dir, func(doc map[string]any) {
+		for _, sp := range doc["surfaces"].(map[string]any)["spaces"].([]any) {
+			m := sp.(map[string]any)
+			if m["slug"] == "a-fullstack" {
+				m["kind"] = "web_fullstack"
+			}
+		}
+	})
+	host := NewRelayHost(t.TempDir(), dir)
+	src := host.Refresh(time.Date(2026, 12, 9, 9, 0, 0, 0, time.UTC))
+	if src.Snapshot == nil {
+		t.Fatalf("no snapshot: %v", src.Err)
+	}
+	kinds := map[string]string{}
+	for _, sp := range src.Snapshot.Spaces {
+		kinds[sp.Slug] = sp.Kind
+	}
+	if kinds["a-fullstack"] != "web_fullstack" || kinds["b-static"] != "" {
+		t.Fatalf("snapshot kinds = %v, want a-fullstack marked and b-static unmarked", kinds)
+	}
+	s := NewSurfaces(96, 40, SessionFacts{}, nil)
+	s.SetRelay(src)
+	body := relayText(s.relayLines(surfaceByID(SurfaceSpaces)))
+	if n := strings.Count(body, "static shell only"); n != 1 {
+		t.Errorf("static-shell sentence appears %d times, want exactly 1:\n%s", n, body)
+	}
+	for _, want := range []string{"actions/app.db", "A-fullstack", "B-static"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("kind panel missing %q in:\n%s", want, body)
+		}
+	}
+
+	// Null kind degrades honestly: no marking is invented.
+	plainDir, _ := uiRelayFixture(t, map[string]map[string][]byte{"b-static": standardUISpace()}, "2026-12-09T08:19:43Z", nil)
+	plainHost := NewRelayHost(t.TempDir(), plainDir)
+	plain := plainHost.Refresh(time.Date(2026, 12, 9, 9, 0, 0, 0, time.UTC))
+	ps := NewSurfaces(96, 40, SessionFacts{}, nil)
+	ps.SetRelay(plain)
+	plainBody := relayText(ps.relayLines(surfaceByID(SurfaceSpaces)))
+	if strings.Contains(plainBody, "static shell only") {
+		t.Errorf("a null kind was marked as a static shell:\n%s", plainBody)
+	}
+}
+
+// Pinned arm: with a relay snapshot the sidebar block lists the verified
+// snapshot's titles; without one it keeps the gap sentence (covered by
+// TestPinnedSpacesIsHonest in surfaces_test.go).
+func TestPinnedSpacesFromRelaySnapshot(t *testing.T) {
+	dir, _ := uiRelayFixture(t, map[string]map[string][]byte{
+		"alpha": standardUISpace(),
+		"beta":  standardUISpace(),
+	}, "2026-12-09T08:19:43Z", nil)
+	host := NewRelayHost(t.TempDir(), dir)
+	src := host.Refresh(time.Date(2026, 12, 9, 9, 0, 0, 0, time.UTC))
+	s := NewSurfaces(96, 30, SessionFacts{}, nil)
+	s.SetRelay(src)
+	flat := flatten(strings.Join(s.PinnedSpaces(30), "\n"))
+	for _, want := range []string{"Alpha", "Beta"} {
+		if !strings.Contains(flat, want) {
+			t.Errorf("pinned block missing %q: %q", want, flat)
+		}
+	}
+	if strings.Contains(flat, "none pinned") {
+		t.Errorf("relay-backed pinned block still claims nothing is pinned: %q", flat)
+	}
 }
