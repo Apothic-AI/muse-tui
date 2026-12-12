@@ -284,6 +284,14 @@ type statusMsg struct{ text string }
 type updateMsg struct{ u acp.Update }
 type promptDoneMsg struct{ stopReason string }
 type newSessionMsg struct{ sessionID string }
+
+// piRoomsStartMsg asks Update to open the session stream for a session that
+// was already live when the model was built (swarm-lf4g.2). A first launch
+// mints inside session.Prepare, before New, so no newSessionMsg ever arrives
+// for it; Init schedules this instead, and the start happens inside the
+// event loop, after main.go has bound the delivery seam to the program.
+type piRoomsStartMsg struct{}
+
 type resumeDoneMsg struct {
 	outcome ResumeOutcome
 	err     error
@@ -676,6 +684,14 @@ func (m Model) Init() tea.Cmd {
 		cmds = append(cmds, m.resumeCmd(), m.tickCmd())
 	} else {
 		cmds = append(cmds, m.waitUpdate)
+		if m.piRoomsStart != nil {
+			// No deferred load: this session is already live, minted or
+			// prepared, so its stream starts now - inside the event loop,
+			// where the returned model copy is the rendered one and the
+			// program seam is already bound (swarm-lf4g.2). A resumed
+			// session takes resumeDoneMsg instead, after its load drains.
+			cmds = append(cmds, func() tea.Msg { return piRoomsStartMsg{} })
+		}
 	}
 	if m.surfaces != nil {
 		// Ask the core which of its surfaces this channel can read, so the
@@ -1153,9 +1169,21 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.render()
 		return m, callCmd
+	case piRoomsStartMsg:
+		// The initially live session opens its stream here (swarm-lf4g.2):
+		// maybeStartPiRooms is idempotent, states its own failure in the
+		// transcript, and the cancel it stores survives on this copy.
+		m.maybeStartPiRooms()
+		m.render()
+		return m, nil
 	case newSessionMsg:
 		callCmd := m.endCallViewCmd("new_session")
 		m.sessionID = msg.sessionID
+		// A freshly minted session owns its stream exactly as a resumed one
+		// does (swarm-lf4g.2): without this the first launch of a state root
+		// has no wake path until a later launch resumes it. maybeStartPiRooms
+		// is idempotent and states its own failure, mirroring resumeDoneMsg.
+		m.maybeStartPiRooms()
 		if m.surfaces != nil {
 			m.surfaces.SetFacts(m.surfaceFacts())
 		}
