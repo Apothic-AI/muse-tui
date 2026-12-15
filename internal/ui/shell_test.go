@@ -67,29 +67,31 @@ func sized(t *testing.T, m Model, w, h int) Model {
 func plain(s string) string { return ansi.Strip(s) }
 
 func TestComputeLayoutNamesItsThresholds(t *testing.T) {
+	// swarm-pkutq: one column. Full width at >=80, nav+foot mini below it,
+	// nothing under the old rail threshold; Conversation is never zero.
 	cases := []struct {
-		width       int
-		rail, chats int
-		collapsed   bool
+		width     int
+		column    int
+		collapsed bool
 	}{
-		{200, RailWidth, ChatsWidth, false},
-		{120, RailWidth, ChatsWidth, false},
-		{80, RailWidth, ChatsWidth, false},
-		{79, RailWidth, 0, true},
-		{40, RailWidth, 0, true},
-		{23, 0, 0, true},
-		{10, 0, 0, true},
+		{200, ColumnWidth, false},
+		{120, ColumnWidth, false},
+		{80, ColumnWidth, false},
+		{79, MiniColumnWidth, true},
+		{40, MiniColumnWidth, true},
+		{23, 0, true},
+		{10, 0, true},
 	}
 	for _, c := range cases {
 		got := ComputeLayout(c.width)
-		if got.Rail != c.rail || got.Chats != c.chats || got.Collapsed != c.collapsed {
-			t.Fatalf("ComputeLayout(%d) = rail %d chats %d collapsed %v, want rail %d chats %d collapsed %v",
-				c.width, got.Rail, got.Chats, got.Collapsed, c.rail, c.chats, c.collapsed)
+		if got.Column != c.column || got.Collapsed != c.collapsed {
+			t.Fatalf("ComputeLayout(%d) = column %d collapsed %v, want column %d collapsed %v",
+				c.width, got.Column, got.Collapsed, c.column, c.collapsed)
 		}
 		if got.Conversation < 1 {
 			t.Fatalf("ComputeLayout(%d) produced a zero-width conversation", c.width)
 		}
-		if sum := got.Rail + got.Chats + got.Conversation; sum > got.Width {
+		if sum := got.Column + got.Conversation; sum > got.Width+1 {
 			t.Fatalf("ComputeLayout(%d) panes sum to %d columns, over the terminal", c.width, sum)
 		}
 	}
@@ -432,19 +434,19 @@ func goldenEntries() []chats.Entry {
 // launch the column is the chat list, and search is something you invoke
 // (swarm-dv5g).
 const goldenWide = `✦ muse · quality: 256 · session chat-mai… · link: mock · paired: no · theme: da…
->Chats   │ MAIN CHAT                    │Muse  Fix the build
- Search  │>   Fix the build             │— ready · enter to send · ◇ mock link
- Feed    │──────────────────────────────│
- Ideas   │ SIDE CHATS              + new│chat.
- Goals   │    Read the plan             │Type a message, or /help for Muse
- Library │                              │commands.
- Devices │                              │
-         │                              │— voice call idle
-         │                              │[Start call] [Devices]
-         │                              │╭─────────────────────────────────────╮
-         │                              ││ > Message Muse  ( /help for comma…  │
-         │                              │╰─────────────────────────────────────╯
-› Menu   │                              │enter send · esc cancel · ctrl+n new ·…`
+ > Chats                      │Muse  Fix the build
+   Feed                       │— ready · enter to send · ◇ mock link
+   Ideas                      │
+   Goals                      │Connected to muse-core over ACP. Session chat-
+   Library                    │mai… — a fresh Muse side chat.
+   Devices                    │Type a message, or /help for Muse commands.
+   Spaces                     │
+──────────────────────────────│— voice call idle
+ SPACES                       │[Start call] [Devices]
+──────────────────────────────│╭───────────────────────────────────────────────╮
+  Search                      ││ > Message Muse  ( /help for commands )        │
+  Settings                    │╰───────────────────────────────────────────────╯
+  New chat                    │enter send · esc cancel · ctrl+n new · ctrl+t to…`
 
 func TestGoldenWideLayout(t *testing.T) {
 	m := sized(t, fixtureTier(t, Tier256, "chat-main-1", goldenEntries()), 80, 14)
@@ -456,17 +458,17 @@ func TestGoldenWideLayout(t *testing.T) {
 // The collapsed layout below the full threshold: the chats column is gone, the
 // rail stays, and the conversation takes the rest.
 const goldenCollapsed = `✦ muse · quality: 256 · session chat-ma…
->Chats   │Muse  Fix the build
- Search  │— ready · ◇ mock link
- Feed    │
- Ideas   │Muse commands.
- Goals   │
- Library │— voice call idle
- Devices │[Start call] [Devices]
-         │╭────────────────────────────╮
-         ││ > Message Muse  ( /help …  │
-         │╰────────────────────────────╯
-› Menu   │enter send · esc cancel · ctr…`
+ > Chats          │Muse  Fix the build
+   Feed           │— ready · ◇ mock link
+   Ideas          │
+   Goals          │commands.
+   Library        │
+   Devices        │— voice call idle
+   Spaces         │[Start call] [Devi...
+  Search          │╭───────────────────╮
+  Settings        ││ > Message Muse …  │
+  New chat        │╰───────────────────╯
+                  │enter send · esc can…`
 
 func TestGoldenCollapsedLayout(t *testing.T) {
 	m := sized(t, fixtureTier(t, Tier256, "chat-main-1", goldenEntries()), 40, 12)

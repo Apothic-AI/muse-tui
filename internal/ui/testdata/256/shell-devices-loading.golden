@@ -1,29 +1,29 @@
 # golden tier=256 width=100
 ✦ muse · quality: 256 · session chat-mai… · link: mock · paired: no · theme: dark
- Chats   │ MAIN CHAT                    │▣ Devices
- Search  │>   Fix the build             │───────────────────────────────────────────────────────────
- Feed    │──────────────────────────────│This machine, the Link it holds, and the device health
- Ideas   │ SIDE CHATS              + new│muse-core reports.
- Goals   │    Read the plan             │
- Library │                              │● ○ ○ reading device status · esc to leave
->Devices │                              │esc leaves at once — the read keeps going in the background
-         │                              │
-         │                              │The panel is waiting for the core, not empty: no values are
-         │                              │shown yet.
-         │                              │
-         │                              │Link
-         │                              │  transport    mock
-         │                              │  paired       no
-         │                              │  registered   not read yet
-         │                              │  muse         — none: no Muse is paired
-         │                              │  drop-in tools not read: no such file or directory
-         │                              │  rooms identity - unset: derived from cwd+pid
-         │                              │  rooms store  ~/.pi/agent/rooms - absent
-         │                              │  node id      not read yet
-         │                              │mock Link — no gadget and no live Muse are involved: the
-         │                              │health below is this host's, answered by muse-core's mock
-         │                              │transport, not read from a device.
-         │                              │
-         │                              │Device health · device.health
-         │                              │— voice call idle
-› Menu   │                              │[Start call] [Devices]
+   Chats                      │▣ Devices
+   Feed                       │─────────────────────────────────────────────────────────────────────
+   Ideas                      │This machine, the Link it holds, and the device health muse-core
+   Goals                      │reports.
+   Library                    │
+ > Devices                    │● ○ ○ reading device status · esc to leave
+   Spaces                     │esc leaves at once — the read keeps going in the background
+──────────────────────────────│
+ SPACES                       │The panel is waiting for the core, not empty: no values are shown
+  never synced — no relay tree│yet.
+  (no spaces to draw yet)     │
+──────────────────────────────│Link
+ MAIN CHAT                    │  transport    mock
+>   Fix the build             │  paired       no
+──────────────────────────────│  registered   not read yet
+ SIDE CHATS              + new│  muse         — none: no Muse is paired
+    Read the plan             │  drop-in tools not read: no such file or directory
+  Search                      │  rooms identity - unset: derived from cwd+pid
+  Settings                    │  rooms store  ~/.pi/agent/rooms - absent
+  New chat                    │  node id      not read yet
+                              │mock Link — no gadget and no live Muse are involved: the health below
+                              │is this host's, answered by muse-core's mock transport, not read from
+                              │a device.
+                              │
+                              │Device health · device.health
+                              │— voice call idle
+                              │[Start call] [Devices]

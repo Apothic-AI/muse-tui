@@ -534,7 +534,21 @@ func (m *Model) handleRelayKey(msg tea.KeyMsg) (bool, tea.Cmd) {
 		surfaces := m.surfaces
 		surfaces.MoveRelaySelection(-1)
 		return true, nil
+	case 'p':
+		// Pin the selected space (swarm-pkutq): spaces only, pinned first in
+		// the column, persisted to favorites.json.
+		if id == SurfaceSpaces {
+			if slug, ok := m.surfaces.RelaySelection(); ok {
+				m.toggleSpacePin(slug)
+				m.render()
+			}
+			return true, nil
+		}
+		return false, nil
 	case 'o':
+		if id == SurfaceSpaces {
+			// fallthrough to open below
+		}
 		slug, ok := m.surfaces.RelaySelection()
 		if !ok {
 			return true, nil
@@ -613,7 +627,15 @@ func relayTick() tea.Cmd {
 // relayWanted reports whether a relay panel is open, which is when the slow
 // tick is worth running.
 func (m Model) relayWanted() bool {
-	return m.relayHost != nil && m.surfaces != nil && relaySurface(m.surfaces.Current())
+	if m.relayHost == nil {
+		return false
+	}
+	if m.surfaces != nil && relaySurface(m.surfaces.Current()) {
+		return true
+	}
+	// The single column lists spaces at launch (swarm-pkutq), so the snapshot
+	// behind it must stay fresh even with no panel open.
+	return m.columnShowsSpaces()
 }
 
 // Strings is here so a caller can assert the key hints without reaching into

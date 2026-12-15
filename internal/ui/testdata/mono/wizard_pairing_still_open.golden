@@ -9,6 +9,6 @@
 
 
     ! The pairing window could not be closed and is still open. It closes by
-  09:04
-    UTC on its own. - keep this machine where it is and let the window expire,
+    09:04 UTC on its own. - keep this machine where it is and let the window
+    expire, or press r to try again - the helper is still advertising, so a
   r opens pairing again - esc leaves the wizard

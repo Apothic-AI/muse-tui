@@ -190,7 +190,7 @@ func TestDevicesReadsLiveTruthWhenOpened(t *testing.T) {
 	// This is the shape TestDevicesKeepsLastGoodValuesWhenRefreshFails already uses,
 	// so the two tests read the same thing rather than one of them reading the frame
 	// and calling its clipping a missing row.
-	flat := trimmed(m.surfaces.View())
+	flat := flatten(m.surfaces.View())
 	for _, want := range []string{"Devices", "transport", "mock", "registered", "hostname", "vici",
 		"mock Link", "not read from a device", "rooms identity", "rooms store"} {
 		if !strings.Contains(flat, want) {
@@ -249,7 +249,7 @@ func TestDevicesFirstReadFailureShowsReasonAndNoRows(t *testing.T) {
 
 	// The panel is read rather than the frame, for the reason above: it is longer
 	// than a 20-line frame, and the frame is checked separately for not being blank.
-	flat := trimmed(m.surfaces.View())
+	flat := flatten(m.surfaces.View())
 	if !strings.Contains(flat, "did not answer") || !strings.Contains(flat, "not connected") {
 		t.Fatalf("the failed read is not stated:\n%s", flat)
 	}

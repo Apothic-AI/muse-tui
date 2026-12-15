@@ -2,10 +2,10 @@
 * muse   link: unlinked                         step 3 of 6 - installing runtime
 --------------------------------------------------------------------------------
   The install stopped.
-    X This machine's install record was written by a newer Muse (record version
-    99, this build reads 1). Install the newer Muse, or start the install over;
-    starting over keeps the record. - start the install over - nothing installed
-    was changed
+    X This machine's install record was written by a newer Muse (record
+    version 99, this build reads 1). Install the newer Muse, or start the
+    install over; starting over keeps the record. - start the install over -
+    nothing installed was changed
 
 
 

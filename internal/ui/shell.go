@@ -46,6 +46,8 @@ import (
 const (
 	RailWidth       = ThresholdRailWidth
 	ChatsWidth      = ThresholdChatsWidth
+	ColumnWidth     = ThresholdColumnWidth
+	MiniColumnWidth = ThresholdMiniColumnWidth
 	FullFrom        = ThresholdFullFrom
 	RailOnlyFrom    = ThresholdRailOnlyFrom
 	minConversation = 1
@@ -54,10 +56,13 @@ const (
 // Layout is the horizontal split of one render.
 type Layout struct {
 	Width int
-	// Rail, Chats and Conversation are pane widths in columns. Chats is 0 when
-	// the column is collapsed; Rail is 0 only in a terminal too narrow for it.
-	Rail, Chats, Conversation int
-	Collapsed                 bool
+	// Column is the single left column's width (nav+spaces+chats+foot); 0
+	// when collapsed or the terminal is too narrow for it. Rail/Chats are
+	// kept at zero for source compatibility with older tests/callers.
+	Column       int
+	Rail, Chats  int
+	Conversation int
+	Collapsed    bool
 }
 
 // ComputeLayout splits width columns into the shell's panes. The return value
@@ -72,17 +77,17 @@ func ComputeLayout(width int) Layout {
 		l.Conversation = max(width, minConversation)
 		return l
 	}
-	l.Rail = RailWidth
 	if width >= FullFrom {
-		l.Chats = ChatsWidth
+		l.Column = ColumnWidth
 	} else {
+		l.Column = MiniColumnWidth
 		l.Collapsed = true
 	}
-	gutters := 1 // divider after the rail
-	if l.Chats > 0 {
-		gutters++ // and between column and conversation
+	gutters := 0
+	if l.Column > 0 {
+		gutters = 1 // divider between column and conversation
 	}
-	l.Conversation = max(width-l.Rail-l.Chats-gutters, minConversation)
+	l.Conversation = max(width-l.Column-gutters, minConversation)
 	return l
 }
 
@@ -91,10 +96,15 @@ func ComputeLayout(width int) Layout {
 // the user asked to put away.
 func layoutFor(width int, collapsed bool) Layout {
 	l := ComputeLayout(width)
-	if collapsed && l.Chats > 0 {
-		l.Chats = 0
+	// User collapse (ctrl+b, swarm-pkutq): downgrade the full column to the
+	// nav+foot mini column, never remove it outright. That is the single-
+	// column descendant of the old behaviour (chats column away, rail kept):
+	// nav and the static foot stay reachable, spaces/chats sections give
+	// their width back to the conversation. A second ctrl+b restores it.
+	if collapsed && l.Column >= ColumnWidth {
+		l.Column = MiniColumnWidth
 		l.Collapsed = true
-		l.Conversation = max(width-l.Rail-1, minConversation)
+		l.Conversation = max(width-l.Column-1, minConversation)
 	}
 	return l
 }
@@ -300,33 +310,16 @@ func (m Model) composeFrame() (string, []Region) {
 		}
 	}
 
-	if lay.Rail > 0 {
-		text, rows := m.railPane(lay.Rail, paneH)
-		addRows(rows, lay.Rail)
-		blocks = append(blocks, text)
-		x += lay.Rail
-	}
-	if lay.Chats > 0 {
-		if lay.Rail > 0 {
-			blocks = append(blocks, m.dividerBlock(paneH))
-			x++
-		}
-		// The chats column's wheel target covers the pane; it is matched after
-		// every click target, so a click on a row still lands on that row.
+	if lay.Column > 0 {
+		// The single left column (swarm-pkutq): nav + spaces + chats + static
+		// foot in one pane. Its wheel target covers the pane; it is matched
+		// after every click target, so a click on a row lands on that row.
 		chatX := x
-		text, rows := "", []rowHit(nil)
-		if m.searchActive() {
-			// The search view replaces the chat list while it is open. It has no row
-			// hits of its own yet (the rail row and ctrl+F are the way in and out),
-			// so the column's wheel target is the only region over it.
-			text = m.searchBlock(lay.Chats, paneH)
-		} else {
-			text, rows = m.chatsPane(lay.Chats, paneH)
-		}
-		addRows(rows, lay.Chats)
-		regs = append(regs, Region{Kind: RegionChats, X: chatX, Y: topBarRows, W: lay.Chats, H: paneH})
+		text, rows := m.columnPane(lay.Column, paneH)
+		addRows(rows, lay.Column)
+		regs = append(regs, Region{Kind: RegionChats, X: chatX, Y: topBarRows, W: lay.Column, H: paneH})
 		blocks = append(blocks, text)
-		x += lay.Chats
+		x += lay.Column
 	}
 	if len(blocks) > 0 {
 		blocks = append(blocks, m.dividerBlock(paneH))
@@ -337,7 +330,10 @@ func (m Model) composeFrame() (string, []Region) {
 	// search key that drew nothing would be a key that does nothing, and the
 	// search view must never be a pane with no width to draw in (swarm-dv5g).
 	switch {
-	case m.searchActive() && lay.Chats == 0:
+	case m.searchActive() && lay.Column < ColumnWidth:
+		// An open search at mini width takes the conversation pane's place
+		// (the mini column is too narrow for "menu: archived (n)"), exactly
+		// as a collapsed column did before the single column (swarm-dv5g).
 		blocks = append(blocks, m.searchBlock(lay.Conversation, paneH))
 		// An open surface takes the conversation pane's place. The conversation is
 		// not rendered while it is closed away, and nothing about it is reset, so
@@ -647,6 +643,7 @@ func (m Model) railItems() []railItem {
 		{label: "Goals", id: string(SurfaceGoals), active: m.panel == "goals"},
 		{label: "Library", id: string(SurfaceLibrary), active: m.panel == "library"},
 		{label: "Devices", id: string(SurfaceDevices), active: m.panel == "devices"},
+		{label: "Spaces", id: string(SurfaceSpaces), active: m.panel == "spaces"},
 	}
 }
 
@@ -796,95 +793,15 @@ func (m Model) chatsBlock(w, h int) string {
 	return text
 }
 
+// chatsPane is kept as the chats-section seam the tests assert against; the
+// live column composes chatsLines under nav+spaces instead (swarm-pkutq).
+
 // chatsPane draws the column and reports where each row a person can click
 // landed, so the frame and the pointer map are one pass (swarm-7x2p). The side
 // chats are the part that scrolls; the main chat stays pinned because the column
 // pins it by design, not because it happens to sort first.
 func (m Model) chatsPane(w, h int) (string, []rowHit) {
-	var ls []line
-	var hits []rowHit
-	add := func(l line, kind RegionKind, id string) {
-		ls = append(ls, l)
-		if kind == RegionNone {
-			return
-		}
-		hits = append(hits, rowHit{row: len(ls) - 1, kind: kind, id: id})
-	}
-
-	if m.menu.kind == menuChat {
-		// The menu's rows are chatMenuItems in order, after its one title row.
-		base := len(ls)
-		ls = append(ls, m.chatMenuLines(w)...)
-		for i := range chatMenuItems {
-			hits = append(hits, rowHit{row: base + 1 + i, kind: RegionChatMenuItem, id: strconv.Itoa(i)})
-		}
-	}
-
-	visible := m.filteredChats()
-
-	var mainChats, sideChats []chats.Entry
-	for _, e := range visible {
-		if e.Main {
-			mainChats = append(mainChats, e)
-		} else {
-			sideChats = append(sideChats, e)
-		}
-	}
-	// The side list scrolls by whole chats. The offset is clamped against the
-	// list's own length here, so a resize that shortens the column can never
-	// leave it scrolled past the end.
-	offset := clamp(m.chatsOffset, 0, max(len(sideChats)-1, 0))
-	if offset > 0 {
-		sideChats = sideChats[offset:]
-	}
-
-	colTitle := m.columnTitleStyle()
-	colMuted := m.columnMutedStyle()
-	add(line{text: " MAIN CHAT", style: &colTitle}, RegionNone, "")
-	switch {
-	case len(mainChats) == 0:
-		add(line{text: "  (no main chat yet)", style: &colMuted}, RegionNone, "")
-	default:
-		for _, e := range mainChats {
-			add(m.chatRow(e, w), RegionChat, e.ID)
-		}
-	}
-
-	add(m.rule(w), RegionNone, "")
-	sideHead := " SIDE CHATS"
-	if offset > 0 {
-		// Say that the list is scrolled rather than silently showing a middle
-		// slice: the shell never clips without saying so.
-		sideHead = fmt.Sprintf(" SIDE CHATS %d+", offset+1)
-	}
-	newLabel := "+ new"
-	header := twoCols(sideHead, newLabel, w, m.ell())
-	ls = append(ls, line{text: header, style: &colTitle})
-	// "+ new" is the right end of the header, and only when the row had room for
-	// both halves; when twoCols had to truncate, the label is not on screen.
-	if w > ansi.StringWidth(sideHead)+ansi.StringWidth(newLabel) {
-		hits = append(hits, rowHit{
-			row: len(ls) - 1, kind: RegionNewChat, id: "",
-			x: w - ansi.StringWidth(newLabel), w: ansi.StringWidth(newLabel),
-		})
-	}
-	switch {
-	case len(sideChats) == 0 && m.searchTerm() != "":
-		add(line{text: fmt.Sprintf("  (no chats match %q)", m.searchTerm()), style: &colMuted}, RegionNone, "")
-	case len(sideChats) == 0:
-		add(line{text: "  (no side chats)", style: &colMuted}, RegionNone, "")
-	default:
-		for _, e := range sideChats {
-			add(m.chatRow(e, w), RegionChat, e.ID)
-		}
-	}
-
-	if m.sessionID != "" && !m.chats.Has(m.sessionID) {
-		// The open session is not in the index. Say that instead of drawing a
-		// row for a chat the app has not recorded.
-		add(line{}, RegionNone, "")
-		add(line{text: " (this chat is not recorded yet)", style: &colMuted}, RegionNone, "")
-	}
+	ls, hits := m.chatsLines(w, h)
 	return renderBlock(ls, w, h, m.columnStyle()), hits
 }
 
@@ -1282,6 +1199,20 @@ func (m *Model) handleShellKey(k teaKey) (bool, tea.Cmd) {
 	case keyCtrlU:
 		m.scrollChats(-3)
 		return true, nil
+	case keyCtrlP:
+		if m.sessionID == "" {
+			return false, nil
+		}
+		m.toggleChatPin(m.sessionID)
+		return true, nil
+	case keyAltE:
+		m.spacesExpanded = !m.spacesExpanded
+		m.render()
+		return true, nil
+	case keyAltA:
+		m.chatsExpanded = !m.chatsExpanded
+		m.render()
+		return true, nil
 	}
 	return false, nil
 }
@@ -1308,11 +1239,26 @@ const (
 	// column's wheel mirrors (swarm-7x2p).
 	keyCtrlD
 	keyCtrlU
+	// swarm-pkutq: ctrl+p pins the open chat; alt+e/alt+a fold the column's
+	// spaces/chats sections.
+	keyCtrlP
+	keyAltE
+	keyAltA
 )
 
 // shellKeyOf classifies a Bubble Tea key message.
 func shellKeyOf(msg tea.KeyMsg) teaKey {
+	if msg.Alt && msg.Type == tea.KeyRunes && len(msg.Runes) == 1 {
+		switch msg.Runes[0] {
+		case 'e':
+			return teaKey{keyAltE}
+		case 'a':
+			return teaKey{keyAltA}
+		}
+	}
 	switch msg.Type {
+	case tea.KeyCtrlP:
+		return teaKey{keyCtrlP}
 	case tea.KeyEnter:
 		return teaKey{keyEnter}
 	case tea.KeyEsc:
@@ -1375,14 +1321,9 @@ func (m *Model) applyMenu() {
 			m.say("made " + m.chatTitle(id) + " the main chat")
 		}
 	case "Pin":
-		pinned := false
-		m.chats.Update(id, func(e *chats.Entry) { e.Pinned = !e.Pinned; pinned = e.Pinned })
-		m.persistChats()
-		if pinned {
-			m.say("pinned " + m.chatTitle(id))
-		} else {
-			m.say("unpinned " + m.chatTitle(id))
-		}
+		// toggleChatPin flips the index flag AND the favorites record
+		// together, so the menu and ctrl+p never disagree (swarm-pkutq).
+		m.toggleChatPin(id)
 	case "Rename":
 		m.startRename(id)
 	case "Archive":

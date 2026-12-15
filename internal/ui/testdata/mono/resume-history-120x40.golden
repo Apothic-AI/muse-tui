@@ -1,41 +1,41 @@
 # golden tier=mono width=120
 * muse - quality: mono - session chat-123... - link: service - paired: no - theme: dark                                 
->Chats   | MAIN CHAT                    |Muse  New chat                                                                 
- Search  |    Fix the build             |- ready - enter to send                                                        
- Feed    |------------------------------|                                                                               
- Ideas   | SIDE CHATS              + new|Connected to muse-core over ACP. Session chat-123... - resumed from an earlier 
- Goals   |    Read the plan             |run.                                                                           
- Library |                              |^ restored history- session chat-123...- 3 event(s) from an earlier run        
- Devices | (this chat is not recorded...|  replayed, not received now-read from Muse's stored chat history (direct Link)
-         |                              || you                                                                          
-         |                              || hello Muse                                                                   
-         |                              || Muse                                                                         
-         |                              || hello back                                                                   
-         |                              || you                                                                          
-         |                              || and again                                                                    
-         |                              |Type a message, or /help for Muse commands.                                    
-         |                              |                                                                               
-         |                              |                                                                               
-         |                              |                                                                               
-         |                              |                                                                               
-         |                              |                                                                               
-         |                              |                                                                               
-         |                              |                                                                               
-         |                              |                                                                               
-         |                              |                                                                               
-         |                              |                                                                               
-         |                              |                                                                               
-         |                              |                                                                               
-         |                              |                                                                               
-         |                              |                                                                               
-         |                              |                                                                               
-         |                              |                                                                               
-         |                              |                                                                               
-         |                              |                                                                               
-         |                              |                                                                               
-         |                              |- voice call idle                                                              
-         |                              |[Start call] [Devices]                                                         
-         |                              |+-----------------------------------------------------------------------------+
-         |                              || > Message Muse  ( /help for commands )                                      |
-         |                              |+-----------------------------------------------------------------------------+
-> Menu   |                              |enter send - esc cancel - ctrl+n new - ctrl+t tool chip - ctrl+b column  o send
+ > Chats                      |Muse  New chat                                                                           
+   Feed                       |- ready - enter to send                                                                  
+   Ideas                      |                                                                                         
+   Goals                      |Connected to muse-core over ACP. Session chat-123... - resumed from an earlier run.      
+   Library                    |^ restored history- session chat-123...- 3 event(s) from an earlier run                  
+   Devices                    |  replayed, not received now-read from Muse's stored chat history (direct Link)          
+   Spaces                     || you                                                                                    
+------------------------------|| hello Muse                                                                             
+ SPACES                       || Muse                                                                                   
+  never synced - no relay tree|| hello back                                                                             
+  (no spaces to draw yet)     || you                                                                                    
+------------------------------|| and again                                                                              
+ MAIN CHAT                    |Type a message, or /help for Muse commands.                                              
+    Fix the build             |                                                                                         
+------------------------------|                                                                                         
+ SIDE CHATS              + new|                                                                                         
+    Read the plan             |                                                                                         
+                              |                                                                                         
+ (this chat is not recorded...|                                                                                         
+  Search                      |                                                                                         
+  Settings                    |                                                                                         
+  New chat                    |                                                                                         
+                              |                                                                                         
+                              |                                                                                         
+                              |                                                                                         
+                              |                                                                                         
+                              |                                                                                         
+                              |                                                                                         
+                              |                                                                                         
+                              |                                                                                         
+                              |                                                                                         
+                              |                                                                                         
+                              |                                                                                         
+                              |- voice call idle                                                                        
+                              |[Start call] [Devices]                                                                   
+                              |+---------------------------------------------------------------------------------------+
+                              || > Message Muse  ( /help for commands )                                                |
+                              |+---------------------------------------------------------------------------------------+
+                              |enter send - esc cancel - ctrl+n new - ctrl+t tool chip - ctrl+b column            o send

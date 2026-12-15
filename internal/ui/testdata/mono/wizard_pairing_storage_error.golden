@@ -9,6 +9,6 @@
 
 
     X Pairing worked, but the device credentials could not be saved. - the
-  core's
-    log is in /logs; the device is not linked yet - the pairing finished but its
+    core's log is in /logs; the device is not linked yet - the pairing finished
+    but its credentials are not on this machine
   r opens pairing again - esc leaves the wizard

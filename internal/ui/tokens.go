@@ -553,6 +553,11 @@ const (
 	ThresholdRailWidth = 9
 	// ThresholdChatsWidth: the chats column's own columns (30).
 	ThresholdChatsWidth = 30
+	// ThresholdColumnWidth: the single left column's width (30, the old chats
+	// column's width, now carrying nav+spaces+chats+foot).
+	ThresholdColumnWidth = 30
+	// ThresholdMiniColumnWidth: nav+foot only, below the full threshold.
+	ThresholdMiniColumnWidth = 18
 )
 
 // Motion vocabulary: the cadences docs/design/waiting-states.md section 2 names.

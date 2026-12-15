@@ -63,6 +63,8 @@ const (
 	// speaker the block belongs to. It is part of a shape, so it has a fallback
 	// like every other symbol - a mono bubble is drawn with an ASCII pipe.
 	GlyphEdge
+	// GlyphPin marks a pinned space or chat (swarm-pkutq favorites).
+	GlyphPin
 )
 
 // Glyph is one symbol and its fallback.
@@ -96,6 +98,7 @@ var glyphTable = []Glyph{
 	{GlyphEllipsis, "ellipsis", "…", "..."},
 	{GlyphSep, "separator", "·", "-"},
 	{GlyphEdge, "edge", "┃", "|"},
+	{GlyphPin, "pin", "★", "*"},
 }
 
 // Glyphs resolves the table for one tier: unicode where the terminal can draw

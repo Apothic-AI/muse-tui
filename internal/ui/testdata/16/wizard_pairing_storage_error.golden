@@ -9,6 +9,6 @@
 
 
   [37m  [1;31m✗ Pairing worked, but the device credentials could not be saved.[0m [90m·[0m [37mthe[0m
-  [37mcore's[0m
-  [37m  log is in /logs; the device is not linked yet[0m [90m·[0m [90mthe pairing finished but its[0m
+  [37m  core's log is in /logs; the device is not linked yet[0m [90m·[0m [90mthe pairing finished[0m
+  [37m  but its credentials are not on this machine[0m[0m
   [90mr opens pairing again · esc leaves the wizard[0m

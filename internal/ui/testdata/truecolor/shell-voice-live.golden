@@ -1,29 +1,29 @@
 # golden tier=truecolor width=100
 ✦ muse · quality: truecolor · session chat-mai… · link: mock · paired: no · theme: dark
->Chats   │ MAIN CHAT                    │Muse  Fix the build
- Search  │>   Fix the build             │● ○ ○ voice call live · 1:05 · ◇ mock link
- Feed    │──────────────────────────────│
- Ideas   │ SIDE CHATS              + new│Connected to muse-core over ACP. Session chat-mai… — a
- Goals   │    Read the plan             │fresh Muse side chat.
- Library │                              │Type a message, or /help for Muse commands.
- Devices │                              │┃ Muse
-         │                              │┃ Hello from the call.
-         │                              │┃ · voice call - mock
-         │                              │┃ you
-         │                              │┃ spoke for 0:02 - no transcript in v1
-         │                              │┃ · caller audio - words are not transcribed in v1
-         │                              │
-         │                              │
-         │                              │
-         │                              │
-         │                              │
-         │                              │
-         │                              │
-         │                              │
-         │                              │
-         │                              │● ○ ○ voice call live 1:05
-         │                              │[End] [Mute] [Devices] ◇ mock
-         │                              │╭─────────────────────────────────────────────────────────╮
-         │                              ││ > Message Muse  ( /help for commands )                  │
-         │                              │╰─────────────────────────────────────────────────────────╯
-› Menu   │                              │enter send · esc cancel · ctrl+n new · ctrl+t tool chip · …
+ > Chats                      │Muse  Fix the build
+   Feed                       │● ○ ○ voice call live · 1:05 · /call end to hang up · ◇ mock link
+   Ideas                      │
+   Goals                      │Connected to muse-core over ACP. Session chat-mai… — a fresh Muse
+   Library                    │side chat.
+   Devices                    │Type a message, or /help for Muse commands.
+   Spaces                     │┃ Muse
+──────────────────────────────│┃ Hello from the call.
+ SPACES                       │┃ · voice call - mock
+  never synced — no relay tree│┃ you
+  (no spaces to draw yet)     │┃ spoke for 0:02 - no transcript in v1
+──────────────────────────────│┃ · caller audio - words are not transcribed in v1
+ MAIN CHAT                    │
+>   Fix the build             │
+──────────────────────────────│
+ SIDE CHATS              + new│
+    Read the plan             │
+  Search                      │
+  Settings                    │
+  New chat                    │
+                              │
+                              │● ○ ○ voice call live 1:05
+                              │[End] [Mute] [Devices] ◇ mock
+                              │╭───────────────────────────────────────────────────────────────────╮
+                              ││ > Message Muse  ( /help for commands )                            │
+                              │╰───────────────────────────────────────────────────────────────────╯
+                              │enter send · esc cancel · ctrl+n new · ctrl+t tool chip · ctrl+b col…

@@ -3,8 +3,8 @@
 [90m················································································[0m
   [1;37mThe install stopped.[0m
   [37m  [1;31m✗ This machine's install record couldn't be read, so this screen can't say[0m
-  [37m  what was done. Its contents were never seen.[0m [90m·[0m [37mpress r re-reads the record;[0m
-  [37m  esc leaves the wizard[0m [90m·[0m [90mnothing installed was changed[0m[0m
+  [37m  what was done. Its contents were never seen.[0m [90m·[0m [37mpress r re-reads the[0m
+  [37m  record; esc leaves the wizard[0m [90m·[0m [90mnothing installed was changed[0m[0m
 
 
 

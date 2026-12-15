@@ -100,11 +100,21 @@ func TestRailClickSwitchesPanel(t *testing.T) {
 // started on.
 func TestRailClickOnEveryRow(t *testing.T) {
 	m := sized(t, fixture(t, "chat-main-1", goldenEntries()), 100, 30)
-	for i, item := range m.railItems() {
-		reg := mustRegion(t, m, RegionRail, item.id)
-		if reg.Y != 1+i {
-			t.Fatalf("%s: rail row %d, want %d", item.id, reg.Y, 1+i)
+	navIdx := 0
+	for _, item := range m.railItems() {
+		if item.id == "search" {
+			// Search is the static foot's first row now (swarm-pkutq), not a
+			// nav row; its region kind changed with its row.
+			if _, ok := findRegion(m, RegionSearchField, ""); !ok {
+				t.Fatal("search: no RegionSearchField for the foot Search row")
+			}
+			continue
 		}
+		reg := mustRegion(t, m, RegionRail, item.id)
+		if reg.Y != 1+navIdx {
+			t.Fatalf("%s: rail row %d, want %d", item.id, reg.Y, 1+navIdx)
+		}
+		navIdx++
 	}
 }
 
@@ -288,11 +298,8 @@ func TestHitRegionsFollowTheLayout(t *testing.T) {
 		}
 
 		convX := 0
-		if lay.Rail > 0 {
-			convX += lay.Rail + 1
-		}
-		if lay.Chats > 0 {
-			convX += lay.Chats + 1
+		if lay.Column > 0 {
+			convX += lay.Column + 1
 		}
 
 		// The composer and its send control are placed from the pane's foot and
@@ -327,27 +334,23 @@ func TestHitRegionsFollowTheLayout(t *testing.T) {
 		// The rail's rows are one per entry under the top bar, and they exist
 		// exactly when the rail is drawn.
 		feed, hasFeed := findRegion(m, RegionRail, string(SurfaceFeed))
-		if (lay.Rail > 0) != hasFeed {
-			t.Fatalf("%dx%d: rail drawn=%t but Feed region present=%t", w, h, lay.Rail > 0, hasFeed)
+		if (lay.Column > 0) != hasFeed {
+			t.Fatalf("%dx%d: column drawn=%t but Feed region present=%t", w, h, lay.Column > 0, hasFeed)
 		}
-		if hasFeed && (feed.X != 0 || feed.Y != 3) {
-			t.Fatalf("%dx%d: Feed region %+v, want x=0 y=3", w, h, feed)
+		// Feed is the column's second nav row now: Search left the nav for
+		// the foot (swarm-pkutq), so it sits one row higher than the old rail.
+		if hasFeed && (feed.X != 0 || feed.Y != 2) {
+			t.Fatalf("%dx%d: Feed region %+v, want x=0 y=2", w, h, feed)
 		}
 
 		// Chat rows exist exactly when the chats column does, and they start
 		// where the column starts.
 		row, hasRow := findRegion(m, RegionChat, "chat-main-1")
-		if (lay.Chats > 0) != hasRow {
-			t.Fatalf("%dx%d: chats column drawn=%t but chat row present=%t", w, h, lay.Chats > 0, hasRow)
+		if (lay.Column >= ColumnWidth) != hasRow {
+			t.Fatalf("%dx%d: full column drawn=%t but chat row present=%t", w, h, lay.Column >= ColumnWidth, hasRow)
 		}
-		if hasRow {
-			wantX := lay.Rail
-			if lay.Rail > 0 {
-				wantX++
-			}
-			if row.X != wantX || row.W != lay.Chats {
-				t.Fatalf("%dx%d: chat row %+v, want x=%d w=%d", w, h, row, wantX, lay.Chats)
-			}
+		if hasRow && (row.X != 0 || row.W != lay.Column) {
+			t.Fatalf("%dx%d: chat row %+v, want x=%d w=%d", w, h, row, 0, lay.Column)
 		}
 	}
 }

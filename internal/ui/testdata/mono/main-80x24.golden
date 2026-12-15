@@ -1,25 +1,25 @@
 # golden tier=mono width=80
 * muse - quality: mono - session chat-mai... - link: mock - paired: no - them...
->Chats   | MAIN CHAT                    |Muse  Fix the build                    
- Search  |>   Fix the build             |- ready - enter to send - m mock link  
- Feed    |------------------------------|                                       
- Ideas   | SIDE CHATS              + new|Connected to muse-core over ACP.       
- Goals   |    Read the plan             |Session chat-mai... - a fresh Muse side
- Library |                              |chat.                                  
- Devices |                              |Type a message, or /help for Muse      
-         |                              |commands.                              
-         |                              |                                       
-         |                              |                                       
-         |                              |                                       
-         |                              |                                       
-         |                              |                                       
-         |                              |                                       
-         |                              |                                       
-         |                              |                                       
-         |                              |                                       
-         |                              |- voice call idle                      
-         |                              |[Start call] [Devices]                 
-         |                              |+-------------------------------------+
-         |                              || > Message Muse  ( /help for com...  |
-         |                              |+-------------------------------------+
-> Menu   |                              |enter send - esc cancel - ctrl+n new...
+ > Chats                      |Muse  Fix the build                              
+   Feed                       |- ready - enter to send - m mock link            
+   Ideas                      |                                                 
+   Goals                      |Connected to muse-core over ACP. Session chat-   
+   Library                    |mai... - a fresh Muse side chat.                 
+   Devices                    |Type a message, or /help for Muse commands.      
+   Spaces                     |                                                 
+------------------------------|                                                 
+ SPACES                       |                                                 
+  never synced - no relay tree|                                                 
+  (no spaces to draw yet)     |                                                 
+------------------------------|                                                 
+ MAIN CHAT                    |                                                 
+>   Fix the build             |                                                 
+------------------------------|                                                 
+ SIDE CHATS              + new|                                                 
+    Read the plan             |                                                 
+  Search                      |- voice call idle                                
+  Settings                    |[Start call] [Devices]                           
+  New chat                    |+-----------------------------------------------+
+                              || > Message Muse  ( /help for commands )        |
+                              |+-----------------------------------------------+
+                              |enter send - esc cancel - ctrl+n new - ctrl+t ...

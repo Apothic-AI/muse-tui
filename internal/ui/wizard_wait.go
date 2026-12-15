@@ -105,7 +105,13 @@ func wizardWaitLine(t Tokens, g Glyphs, mo Motion, width int, w Wait) string {
 // validate draws nothing rather than a half-anatomy, which is why the error is
 // dropped only after being checked.
 func wizardNotice(t Tokens, g Glyphs, width int, n Notice) []string {
-	line, err := n.Line(t, g, max(ContentWidth(width)-2, 1))
+	// Four cells under the pane width, not two: wizardNotice prefixes its
+	// rows with two cells and WizardStep.Frame prefixes slot rows again, and
+	// re-wrapping a prefixed row at width-2 cascades words past the 3-row
+	// slot cap and drops the notice's tail (swarm-pkutq: the wider single
+	// column widened the wizard pane enough to expose it). Wrap so the
+	// twice-prefixed row still fits the pane exactly.
+	line, err := n.Line(t, g, max(ContentWidth(width)-4, 1))
 	if err != nil {
 		return nil
 	}

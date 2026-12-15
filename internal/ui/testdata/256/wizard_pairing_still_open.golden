@@ -9,6 +9,6 @@
 
 
   [38;5;252m  [1;38;5;221m! The pairing window could not be closed and is still open. It closes by[0m
-  [38;5;252m09:04[0m
-  [38;5;252m  UTC on its own.[0m [38;5;245m·[0m [38;5;252mkeep this machine where it is and let the window expire,[0m
+  [38;5;252m  09:04 UTC on its own.[0m [38;5;245m·[0m [38;5;252mkeep this machine where it is and let the window[0m
+  [38;5;252m  expire, or press r to try again[0m [38;5;245m·[0m [38;5;245mthe helper is still advertising, so a[0m
   [38;5;245mr opens pairing again · esc leaves the wizard[0m

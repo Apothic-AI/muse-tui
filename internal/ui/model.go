@@ -119,6 +119,12 @@ type Model struct {
 	// chatsOffset is how many side chats the column has scrolled past. The main
 	// chat stays pinned; this offsets the side list only (swarm-7x2p).
 	chatsOffset int
+	// favorites are the pinned spaces/chats (swarm-pkutq), persisted to
+	// <stateDir>/favorites.json; spacesExpanded/chatsExpanded are the
+	// column section folds (alt+e / alt+a).
+	favorites      favoritesState
+	spacesExpanded bool
+	chatsExpanded  bool
 	// scrollDetached is true once the reader has scrolled the conversation away
 	// from the bottom. While it is false the frame keeps the newest output in
 	// view, which is the behaviour every keyboard flow had; a wheel or pgup sets
@@ -692,6 +698,9 @@ func (m Model) Init() tea.Cmd {
 			// session takes resumeDoneMsg instead, after its load drains.
 			cmds = append(cmds, func() tea.Msg { return piRoomsStartMsg{} })
 		}
+	}
+	if m.relayWanted() {
+		cmds = append(cmds, relayTick())
 	}
 	if m.surfaces != nil {
 		// Ask the core which of its surfaces this channel can read, so the

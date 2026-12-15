@@ -26,5 +26,9 @@ Connection, appearance and keys for this client.
   alt+d        Devices
   alt+s        Spaces
   alt+,        Settings
+  ctrl+p       pin open chat
+  p (Spaces panel) pin selected space
+  alt+e        expand spaces section
+  alt+a        expand side chats section
 
 esc back to the conversation · alt+<key> opens another surface

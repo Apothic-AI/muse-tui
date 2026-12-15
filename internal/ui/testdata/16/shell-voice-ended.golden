@@ -1,29 +1,29 @@
 # golden tier=16 width=100
 ✦ muse · quality: 16 · session chat-mai… · link: mock · paired: no · theme: dark
->Chats   │ MAIN CHAT                    │Muse  Fix the build
- Search  │>   Fix the build             │— ready · enter to send · ◇ mock link
- Feed    │──────────────────────────────│
- Ideas   │ SIDE CHATS              + new│Connected to muse-core over ACP. Session chat-mai… — a
- Goals   │    Read the plan             │fresh Muse side chat.
- Library │                              │Type a message, or /help for Muse commands.
- Devices │                              │
-         │                              │
-         │                              │
-         │                              │
-         │                              │
-         │                              │
-         │                              │
-         │                              │
-         │                              │
-         │                              │
-         │                              │
-         │                              │
-         │                              │
-         │                              │
-         │                              │
-         │                              │✓ voice call ended (remote_end) 1:30
-         │                              │[Start call] [Devices] ◇ mock
-         │                              │╭─────────────────────────────────────────────────────────╮
-         │                              ││ > Message Muse  ( /help for commands )                  │
-         │                              │╰─────────────────────────────────────────────────────────╯
-› Menu   │                              │enter send · esc cancel · ctrl+n new · ctrl+t tool chip · …
+ > Chats                      │Muse  Fix the build
+   Feed                       │— ready · enter to send · ◇ mock link
+   Ideas                      │
+   Goals                      │Connected to muse-core over ACP. Session chat-mai… — a fresh Muse
+   Library                    │side chat.
+   Devices                    │Type a message, or /help for Muse commands.
+   Spaces                     │
+──────────────────────────────│
+ SPACES                       │
+  never synced — no relay tree│
+  (no spaces to draw yet)     │
+──────────────────────────────│
+ MAIN CHAT                    │
+>   Fix the build             │
+──────────────────────────────│
+ SIDE CHATS              + new│
+    Read the plan             │
+  Search                      │
+  Settings                    │
+  New chat                    │
+                              │
+                              │✓ voice call ended (remote_end) 1:30
+                              │[Start call] [Devices] ◇ mock
+                              │╭───────────────────────────────────────────────────────────────────╮
+                              ││ > Message Muse  ( /help for commands )                            │
+                              │╰───────────────────────────────────────────────────────────────────╯
+                              │enter send · esc cancel · ctrl+n new · ctrl+t tool chip · ctrl+b col…

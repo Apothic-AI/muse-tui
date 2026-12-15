@@ -1113,6 +1113,10 @@ func (s *Surfaces) settingsLines(sf surface) []panelLine {
 	for _, entry := range RailEntries() {
 		lines = append(lines, fieldLine("alt+"+string(entry.Key), entry.Title))
 	}
+	lines = append(lines, fieldLine("ctrl+p", "pin open chat"))
+	lines = append(lines, fieldLine("p (Spaces panel)", "pin selected space"))
+	lines = append(lines, fieldLine("alt+e", "expand spaces section"))
+	lines = append(lines, fieldLine("alt+a", "expand side chats section"))
 	return lines
 }
 

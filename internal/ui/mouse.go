@@ -76,6 +76,13 @@ const (
 	RegionCallEnd
 	RegionCallMute
 	RegionCallDevices
+	// RegionSpace is one space row in the column; RegionSpacePin/RegionChatPin
+	// are the two-column pin targets at a row's right end; RegionSectionToggle
+	// is a spaces/chats fold marker row (id "spaces" or "chats").
+	RegionSpace
+	RegionSpacePin
+	RegionChatPin
+	RegionSectionToggle
 )
 
 // clickKeyPaths names the keyboard path every clickable region stands in for.
@@ -100,6 +107,10 @@ var clickKeyPaths = map[RegionKind]string{
 	RegionCallEnd:          "/call end",
 	RegionCallMute:         "/call mute (and /call unmute while muted)",
 	RegionCallDevices:      "/call devices",
+	RegionSpace:            "alt+s opens Spaces; j/k select the space, o opens it",
+	RegionSpacePin:         "p in the Spaces panel (alt+s) pins the selected space",
+	RegionChatPin:          "ctrl+p pins the open chat, ctrl+o menu Pin pins another",
+	RegionSectionToggle:    "alt+e folds spaces, alt+a folds side chats",
 }
 
 // Region is one clickable (or scrollable) rectangle in screen cells, with the
@@ -140,8 +151,16 @@ func (m Model) regions() []Region {
 // two scroll columns, because the wheel regions cover their whole pane and would
 // otherwise swallow every click inside them.
 func (m Model) regionAt(x, y int) (Region, bool) {
-	var scroll *Region
 	regs := m.regions()
+	// Pin and section-toggle targets sit inside chat/space rows (the last two
+	// columns, or a marker row) and must win over the row beneath them.
+	for i := range regs {
+		r := regs[i]
+		if (r.Kind == RegionSpacePin || r.Kind == RegionChatPin || r.Kind == RegionSectionToggle) && r.Contains(x, y) {
+			return r, true
+		}
+	}
+	var scroll *Region
 	for i := range regs {
 		r := regs[i]
 		if !r.Contains(x, y) {
@@ -185,6 +204,22 @@ func (m Model) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 		return m.clickRail(reg.ID)
 	case RegionChat:
 		return m.clickChat(reg.ID)
+	case RegionSpace:
+		return m.clickSpace(reg.ID)
+	case RegionSpacePin:
+		m.toggleSpacePin(reg.ID)
+		return m, nil
+	case RegionChatPin:
+		m.toggleChatPin(reg.ID)
+		return m, nil
+	case RegionSectionToggle:
+		if reg.ID == "spaces" {
+			m.spacesExpanded = !m.spacesExpanded
+		} else {
+			m.chatsExpanded = !m.chatsExpanded
+		}
+		m.render()
+		return m, nil
 	case RegionNewChat:
 		return m.Update(tea.KeyMsg{Type: tea.KeyCtrlN})
 	case RegionSearchField:
@@ -244,6 +279,23 @@ func (m Model) clickRail(id string) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 	return m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{key}, Alt: true})
+}
+
+// clickSpace opens the Spaces panel at the clicked space: the panel owns
+// j/k/o, so the click selects that slug there first (swarm-pkutq).
+func (m Model) clickSpace(slug string) (tea.Model, tea.Cmd) {
+	if m.surfaces != nil && m.surfaces.relay != nil && m.surfaces.relay.Snapshot != nil {
+		for i, sp := range m.surfaces.relay.Snapshot.Spaces {
+			if sp.Slug == slug {
+				m.surfaces.relaySel = i
+				break
+			}
+		}
+	}
+	if m.panel == string(SurfaceSpaces) && m.surfacesOpen() {
+		return m, nil
+	}
+	return m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'s'}, Alt: true})
 }
 
 // clickChat opens a recorded chat. Switching is refused while a turn is in

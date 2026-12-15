@@ -424,4 +424,7 @@ func (m *Model) MaybeAutoOpenWizard() { m.maybeAutoOpenWizard() }
 
 // SetStateDir records the app state directory S0 reports, so the row names the
 // real path instead of a guess.
-func (m *Model) SetStateDir(dir string) { m.stateDir = dir }
+func (m *Model) SetStateDir(dir string) {
+	m.stateDir = dir
+	m.favorites = loadFavorites(dir)
+}

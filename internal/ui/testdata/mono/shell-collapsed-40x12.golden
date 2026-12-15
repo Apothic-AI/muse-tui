@@ -1,13 +1,13 @@
 # golden tier=mono width=40
 * muse - quality: mono - session chat...
->Chats   |Muse  Fix the build           
- Search  |- ready - m mock link         
- Feed    |                              
- Ideas   |Muse commands.                
- Goals   |                              
- Library |- voice call idle             
- Devices |[Start call] [Devices]        
-         |+----------------------------+
-         || > Message Muse  ( /hel...  |
-         |+----------------------------+
-> Menu   |enter send - esc cancel - c...
+ > Chats          |Muse  Fix the build  
+   Feed           |- ready - m mock link
+   Ideas          |                     
+   Goals          |commands.            
+   Library        |                     
+   Devices        |- voice call idle    
+   Spaces         |[Start call] [Devi...
+  Search          |+-------------------+
+  Settings        || > Message Mus...  |
+  New chat        |+-------------------+
+                  |enter send - esc c...

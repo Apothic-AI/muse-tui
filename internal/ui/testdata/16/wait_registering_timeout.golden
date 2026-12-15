@@ -10,5 +10,5 @@
 
   [37m  [1;31m✗ Muse did not answer the registration in 10 seconds[0m [90m·[0m [90mthis is a network or[0m
   [37m  firewall problem, not a pairing problem[0m [90m·[0m [37mcheck that HTTPS to Muse is[0m
-  [37mallowed,[0m
+  [37m  allowed, then press r[0m [90m·[0m [90mnot linked[0m[0m
   [90mr try again - esc stops - ctrl+c to quit[0m
