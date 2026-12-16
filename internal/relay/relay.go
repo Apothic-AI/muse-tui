@@ -94,9 +94,102 @@ type Surfaces struct {
 
 // Manifest is the parsed commit point.
 type Manifest struct {
-	GeneratedAt string     `json:"generated_at"`
-	Surfaces    Surfaces   `json:"surfaces"`
-	Dump        *DumpEntry `json:"dump"`
+	GeneratedAt string            `json:"generated_at"`
+	Surfaces    Surfaces          `json:"surfaces"`
+	Dump        *DumpEntry        `json:"dump"`
+	Failures    []ManifestFailure `json:"failures,omitempty"`
+}
+
+// ManifestFailure is one leg's recorded failure in a committed manifest
+// (swarm-8rg89): Muse's sync commits fresh data for the legs that worked
+// and carries the previous position for the leg that failed, naming it
+// here. The writer ships legs "feed" and "spaces" in the manifest;
+// "push" appears in writer results when the push to this machine fails.
+type ManifestFailure struct {
+	Leg   string `json:"leg"`
+	Error string `json:"error"`
+}
+
+// UnmarshalJSON decodes one failure entry leniently, and Load drops
+// entries it leaves leg-less. The failures list is writer-record honesty
+// riding INSIDE the already-committed manifest bytes, not a new trust
+// path: one malformed entry must neither hide the honest ones nor sink a
+// snapshot whose spaces and feed verified. Strictness, pinned by test:
+// absent/empty/null failures are none; malformed entries are skipped; a
+// failures value that is not a list is a manifest type error like any
+// other field's wrong type, and Load produces no snapshot from it.
+func (f *ManifestFailure) UnmarshalJSON(raw []byte) error {
+	var probe struct {
+		Leg   json.RawMessage `json:"leg"`
+		Error json.RawMessage `json:"error"`
+	}
+	if err := json.Unmarshal(raw, &probe); err != nil {
+		*f = ManifestFailure{}
+		return nil
+	}
+	*f = ManifestFailure{
+		Leg:   manifestFailureString(probe.Leg),
+		Error: manifestFailureString(probe.Error),
+	}
+	return nil
+}
+
+func manifestFailureString(raw json.RawMessage) string {
+	var s string
+	if err := json.Unmarshal(raw, &s); err != nil {
+		return ""
+	}
+	return strings.TrimSpace(s)
+}
+
+// maxFailureLineRunes bounds a rendered failure line. A writer error
+// string is unbounded third-party text; the panel names the leg and a
+// bounded slice of the error, with an ellipsis when it cut.
+const maxFailureLineRunes = 200
+
+// String renders the failure as "leg: error", bounded to
+// maxFailureLineRunes runes with an ellipsis tail when truncated.
+func (f ManifestFailure) String() string {
+	leg := strings.TrimSpace(f.Leg)
+	text := strings.TrimSpace(f.Error)
+	var line string
+	switch {
+	case leg != "" && text != "":
+		line = leg + ": " + text
+	case leg != "":
+		line = leg + ":"
+	case text != "":
+		line = text
+	default:
+		return ""
+	}
+	runes := []rune(line)
+	if len(runes) <= maxFailureLineRunes {
+		return line
+	}
+	return string(runes[:maxFailureLineRunes-1]) + "…"
+}
+
+// normalizeManifestFailures trims entries and drops the leg-less ones a
+// lenient decode produced from malformed writer output. It returns nil
+// for none, so absent and empty failures stay indistinguishable.
+func normalizeManifestFailures(in []ManifestFailure) []ManifestFailure {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]ManifestFailure, 0, len(in))
+	for _, f := range in {
+		f.Leg = strings.TrimSpace(f.Leg)
+		f.Error = strings.TrimSpace(f.Error)
+		if f.Leg == "" {
+			continue
+		}
+		out = append(out, f)
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }
 
 // Space is a space that passed verification and may be rendered.
@@ -160,6 +253,14 @@ type Snapshot struct {
 	// statements about the writer and the panel names which one it saw.
 	FeedPresent bool
 	FeedProblem string
+
+	// Failures is the committed manifest's partial-failure list
+	// (swarm-k0sll, writer side swarm-8rg89): one entry per leg that
+	// failed while another leg committed, so the surface drawn from
+	// this snapshot may be carried-over stale data. It rides only on
+	// a snapshot Load produced from the manifest bytes; there is no
+	// failures view of an unverified or uncommitted manifest.
+	Failures []ManifestFailure
 
 	// NoDump is the honest sentence for a manifest that carries no dump block.
 	NoDump string
@@ -281,6 +382,8 @@ func Load(dir string, now time.Time) (*Snapshot, error) {
 	if err := json.Unmarshal(raw, &snap.Manifest); err != nil {
 		return nil, fmt.Errorf("manifest.json is not valid JSON: %w", err)
 	}
+	snap.Manifest.Failures = normalizeManifestFailures(snap.Manifest.Failures)
+	snap.Failures = snap.Manifest.Failures
 	var feedProbe struct {
 		Surfaces struct {
 			Feed json.RawMessage `json:"feed"`

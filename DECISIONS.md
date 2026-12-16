@@ -119,3 +119,60 @@ One commit on the muse-tui subrepo. Reverting it restores the three-pane
 shell, the old rail hit map, and the old notice wrap; favorites.json
 becomes an orphaned file in the state root (harmless, ignored by the old
 build). No schema migrations, no muse-core changes, .gitrepo untouched.
+
+## swarm-k0sll — surface manifest partial failures in relay panels (2026-12-16)
+
+### Problem
+
+Muse's relay sync (`tools/muse-relay-sync.py`, swarm-8rg89) commits each leg
+independently and records a failed leg in the committed manifest as
+`failures: [{leg, error}]`, carrying that surface's previous position
+forward. The reader decoded only `generated_at`/`surfaces`/`dump` and
+ignored unknown fields, so a stale surface looked exactly like a fresh one:
+the honesty existed in the writer's record but never reached the person
+reading the panel.
+
+### Change
+
+- `Manifest` gains a typed `Failures []ManifestFailure` (`leg` + `error`),
+  normalised at load: entries trimmed, leg-less entries dropped.
+  `Snapshot.Failures` carries the same list, so the panels read it only
+  from a snapshot `Load` produced out of the committed manifest bytes.
+- Strictness is split deliberately and pinned by test: absent/empty/null
+  `failures` is none; malformed ENTRIES (wrong types, missing leg, null)
+  are skipped so one bad entry neither hides the honest ones nor sinks a
+  verified snapshot; a `failures` value that is not a list at all is a
+  manifest type error like any other field's, and yields no snapshot.
+- `ManifestFailure.String()` renders `leg: error` bounded to 200 runes
+  with an ellipsis tail — a writer error string is unbounded third-party
+  text and must never render verbatim.
+- Rendering (`relayFailureLines`, shared `relayLines` header above the
+  rows): a `⚠ partial sync — …` line naming the failed legs, then one
+  `leg: error` line each. Routing is by leg: `spaces` on the Spaces
+  panel, `feed` on Feed, any other leg (`push` today) on both, because
+  its staleness is not confined to one surface. The block sits in the
+  header rather than inside `relayFeedLines`, so the feed failure still
+  renders alongside the feed's own not-synced arm — that staleness is
+  the arm's explanation, not a competitor to it.
+
+### Verification stance
+
+Nothing here widens the trust path. Failures render only from a snapshot
+the loader already accepted; there is no failures view of an unverified
+or uncommitted manifest, the digest gate in `Store.Refresh` is untouched,
+and spaces/feed verification is unchanged. Absent or empty failures
+append no lines, so an ordinary sync draws byte-identical panels.
+
+### Tested against
+
+- New hermetic tests: 3 in `internal/relay` (typed trimmed decode,
+  absent/empty/malformed strictness, bounded `String()`) and 4 in
+  `internal/ui` (leg-routed rendering on both panels, byte-identical
+  panels without failures, bounded panel line, uncommitted bytes never
+  rendering while the committed failure line does).
+
+### Revert cost
+
+One commit on the muse-tui subrepo. Revert restores the reader that
+ignores `failures`; manifests carrying the field keep working (unknown
+fields were always ignored), and no state or schema changes exist to undo.

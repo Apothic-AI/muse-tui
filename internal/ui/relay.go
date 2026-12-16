@@ -261,6 +261,14 @@ func (s *Surfaces) relayLines(sf surface) []panelLine {
 	if src.Err != nil && src.Err != relay.ErrNoManifest {
 		lines = append(lines, panelLine{text: "the relay tree could not be read: " + src.Err.Error(), style: warnStyle})
 	}
+	// The partial-failure block sits with the other header facts, above
+	// the rows and above the feed's own not-synced arm (drawn later by
+	// relayFeedLines): when the feed leg failed, "not synced yet" is
+	// only half the sentence — this names the leg and its error. It
+	// renders only from a verified snapshot (relayFailureLines guards),
+	// and appends nothing when the manifest lists no failures, so an
+	// ordinary sync draws byte-identical panels (swarm-k0sll).
+	lines = append(lines, s.relayFailureLines(sf)...)
 	lines = append(lines, panelLine{text: "from " + src.Dir, style: muted})
 	// The request line sits ABOVE the rows, not below them: 46 spaces push a
 	// footer out of the frame, and "when did we last ask Muse" must not be the
@@ -280,6 +288,55 @@ func (s *Surfaces) relayLines(sf surface) []panelLine {
 		lines = append(lines, s.relayFeedLines()...)
 	}
 	return s.clampRelay(lines)
+}
+
+// relayFailureLines renders the committed manifest's partial failures
+// for this panel (swarm-k0sll). Leg routing: "spaces" names itself on
+// the Spaces panel, "feed" on Feed, and any other leg ("push", or one
+// this build does not know) on both relay panels, because that leg's
+// staleness is not confined to one surface. The block is empty when
+// the snapshot lists no failures for this panel — including when there
+// is no snapshot at all, so nothing here can render from unverified
+// or uncommitted bytes. Failure text is bounded by
+// ManifestFailure.String; long lines then wrap at panel width like
+// every other panel line.
+func (s *Surfaces) relayFailureLines(sf surface) []panelLine {
+	src := s.relay
+	if src == nil || src.Snapshot == nil || len(src.Snapshot.Failures) == 0 {
+		return nil
+	}
+	var relevant []relay.ManifestFailure
+	var legs []string
+	seen := map[string]bool{}
+	for _, f := range src.Snapshot.Failures {
+		show := false
+		switch {
+		case f.Leg == "spaces":
+			show = sf.id == SurfaceSpaces
+		case f.Leg == "feed":
+			show = sf.id == SurfaceFeed
+		default:
+			show = true
+		}
+		if !show {
+			continue
+		}
+		relevant = append(relevant, f)
+		if !seen[f.Leg] {
+			seen[f.Leg] = true
+			legs = append(legs, f.Leg)
+		}
+	}
+	if len(relevant) == 0 {
+		return nil
+	}
+	lines := []panelLine{{text: fmt.Sprintf("⚠ partial sync — the last sync reported failure(s) for: %s", strings.Join(legs, ", ")), style: warnStyle}}
+	for _, f := range relevant {
+		if line := f.String(); line != "" {
+			lines = append(lines, panelLine{text: "  " + line, style: warnStyle})
+		}
+	}
+	return lines
 }
 
 // clampRelay keeps a relay panel inside its frame without touching any other

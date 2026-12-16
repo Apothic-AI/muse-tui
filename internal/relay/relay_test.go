@@ -877,3 +877,130 @@ func TestFeedVerificationFailuresRenderNothing(t *testing.T) {
 		t.Errorf("missing: feed=%+v problem=%q", snap3.Feed, snap3.FeedProblem)
 	}
 }
+
+// writeManifestWithFailures writes a manifest carrying a raw failures value
+// (any JSON shape), so tests can state malformed writer output the typed
+// fixture builder cannot.
+func writeManifestWithFailures(t *testing.T, f *fixture, spaces []SpaceEntry, feed *FeedEntry, failures any) {
+	t.Helper()
+	m := Manifest{GeneratedAt: "2026-12-12T09:18:18Z", Surfaces: Surfaces{Spaces: spaces, Feed: feed}}
+	raw, err := json.Marshal(m)
+	if err != nil {
+		t.Fatalf("marshal manifest: %v", err)
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatal(err)
+	}
+	if failures != nil {
+		doc["failures"] = failures
+	}
+	raw, err = json.Marshal(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(f.dir, ManifestName), raw, 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// swarm-k0sll: a committed manifest's failures list decodes typed, trimmed,
+// and rides the verified snapshot — never a side channel.
+func TestManifestFailuresDecodeTyped(t *testing.T) {
+	f := newFixture(t)
+	e := f.writeSpace("alpha", standardSpace())
+	writeManifestWithFailures(t, f, []SpaceEntry{e}, nil, []any{
+		map[string]any{"leg": " feed ", "error": " parse blew up "},
+		map[string]any{"leg": "spaces", "error": "rsync exited 23"},
+	})
+	snap, err := Load(f.dir, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(snap.Manifest.Failures) != 2 {
+		t.Fatalf("manifest failures = %+v, want 2 typed entries", snap.Manifest.Failures)
+	}
+	if got := snap.Manifest.Failures[0]; got.Leg != "feed" || got.Error != "parse blew up" {
+		t.Errorf("failures[0] = %+v, want trimmed feed/parse blew up", got)
+	}
+	if len(snap.Failures) != 2 || snap.Failures[1].Leg != "spaces" || snap.Failures[1].Error != "rsync exited 23" {
+		t.Errorf("snapshot failures = %+v, want the manifest list threaded through", snap.Failures)
+	}
+	if s := snap.Manifest.Failures[0].String(); !strings.Contains(s, "feed") || !strings.Contains(s, "parse blew up") {
+		t.Errorf("failure String() = %q, want leg and error named", s)
+	}
+}
+
+// swarm-k0sll strictness, pinned: absent/empty/null failures are none;
+// malformed ENTRIES are skipped (one bad leg must not hide the honest ones
+// or sink a verified snapshot); a malformed failures VALUE (not a list) is
+// a manifest type error, exactly like any other field's wrong type.
+func TestManifestFailuresAbsentEmptyAndMalformed(t *testing.T) {
+	now := time.Now()
+	// Absent key.
+	f1 := newFixture(t)
+	e1 := f1.writeSpace("alpha", standardSpace())
+	writeManifestWithFailures(t, f1, []SpaceEntry{e1}, nil, nil)
+	snap1, err := Load(f1.dir, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(snap1.Failures) != 0 {
+		t.Errorf("absent failures decoded as %+v, want none", snap1.Failures)
+	}
+	// Empty list.
+	f2 := newFixture(t)
+	e2 := f2.writeSpace("alpha", standardSpace())
+	writeManifestWithFailures(t, f2, []SpaceEntry{e2}, nil, []any{})
+	snap2, err := Load(f2.dir, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(snap2.Failures) != 0 {
+		t.Errorf("empty failures decoded as %+v, want none", snap2.Failures)
+	}
+	// Malformed entries are skipped; the one honest entry survives.
+	f3 := newFixture(t)
+	e3 := f3.writeSpace("alpha", standardSpace())
+	writeManifestWithFailures(t, f3, []SpaceEntry{e3}, nil, []any{
+		map[string]any{"leg": 123, "error": "bad type"},
+		map[string]any{"error": "no leg at all"},
+		nil,
+		map[string]any{"leg": "push", "error": "ssh died"},
+	})
+	snap3, err := Load(f3.dir, now)
+	if err != nil {
+		t.Fatalf("malformed entries sank the load: %v", err)
+	}
+	if len(snap3.Failures) != 1 || snap3.Failures[0].Leg != "push" || snap3.Failures[0].Error != "ssh died" {
+		t.Errorf("failures = %+v, want exactly the one well-formed push entry", snap3.Failures)
+	}
+	if len(snap3.Spaces) != 1 {
+		t.Errorf("verified spaces = %d, want 1: malformed failure entries must not cost the snapshot", len(snap3.Spaces))
+	}
+	// A failures value that is not a list is a manifest type error: no
+	// snapshot is produced from it at all.
+	f4 := newFixture(t)
+	e4 := f4.writeSpace("alpha", standardSpace())
+	writeManifestWithFailures(t, f4, []SpaceEntry{e4}, nil, "oops")
+	snap4, err := Load(f4.dir, now)
+	if err == nil || snap4 != nil {
+		t.Errorf("string failures: snap=%+v err=%v, want nil snapshot and a named error", snap4, err)
+	}
+}
+
+// swarm-k0sll: a writer error string is unbounded third-party text; the
+// rendered form is bounded with an ellipsis, never the whole string.
+func TestManifestFailureStringIsBounded(t *testing.T) {
+	f := ManifestFailure{Leg: "spaces", Error: strings.Repeat("x", 300)}
+	s := f.String()
+	if n := len([]rune(s)); n > 220 {
+		t.Errorf("String() is %d runes, want bounded (<=220): %.40q...", n, s)
+	}
+	if !strings.HasSuffix(s, "…") {
+		t.Errorf("truncated String() = %q..., want an ellipsis tail", s[:40])
+	}
+	if !strings.Contains(s, "spaces") {
+		t.Errorf("String() = %q, want the leg named", s[:40])
+	}
+}

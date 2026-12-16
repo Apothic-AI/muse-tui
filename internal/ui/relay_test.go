@@ -460,3 +460,173 @@ func TestFeedPanelHashMismatchDegradesHonestly(t *testing.T) {
 		t.Errorf("mismatch panel drew rows it must not draw:\n%s", body)
 	}
 }
+
+// relayPatchFailures stamps a raw failures value onto a fixture manifest.
+func relayPatchFailures(t *testing.T, dir string, failures any) {
+	t.Helper()
+	relayPatchManifest(t, dir, func(doc map[string]any) { doc["failures"] = failures })
+}
+
+// swarm-k0sll: a committed manifest's partial failures render as a named
+// line on the panel for the leg that failed (spaces -> Spaces, feed ->
+// Feed); an unknown leg (push) names itself on both relay panels. The
+// feed line renders even while the feed itself is in its honest
+// not-synced arm, because the staleness is that arm's explanation.
+func TestPanelsShowManifestFailuresByLeg(t *testing.T) {
+	dir, _ := uiRelayFixture(t, map[string]map[string][]byte{"alpha": standardUISpace()}, "2026-12-09T08:19:43Z", nil)
+	relayPatchFailures(t, dir, []any{
+		map[string]any{"leg": "spaces", "error": "rsync exited 23 while staging spaces"},
+		map[string]any{"leg": "feed", "error": "feed source missing"},
+		map[string]any{"leg": "push", "error": "ssh reset by peer"},
+	})
+	host := NewRelayHost(t.TempDir(), dir)
+	src := host.Refresh(time.Date(2026, 12, 9, 9, 0, 0, 0, time.UTC))
+	if src.Snapshot == nil {
+		t.Fatalf("no snapshot: %v", src.Err)
+	}
+	if len(src.Snapshot.Failures) != 3 {
+		t.Fatalf("snapshot failures = %+v, want all 3 committed entries", src.Snapshot.Failures)
+	}
+	s := NewSurfaces(110, 44, SessionFacts{}, nil)
+	s.SetRelay(src)
+
+	spacesBody := relayText(s.relayLines(surfaceByID(SurfaceSpaces)))
+	for _, want := range []string{"partial sync", "spaces: rsync exited 23 while staging spaces", "push: ssh reset by peer", "Alpha"} {
+		if !strings.Contains(spacesBody, want) {
+			t.Errorf("spaces panel missing %q:\n%s", want, spacesBody)
+		}
+	}
+	if strings.Contains(spacesBody, "feed source missing") {
+		t.Errorf("spaces panel carries the feed leg's failure:\n%s", spacesBody)
+	}
+
+	feedBody := relayText(s.relayLines(surfaceByID(SurfaceFeed)))
+	for _, want := range []string{"partial sync", "feed: feed source missing", "push: ssh reset by peer", "not synced yet"} {
+		if !strings.Contains(feedBody, want) {
+			t.Errorf("feed panel missing %q:\n%s", want, feedBody)
+		}
+	}
+	if strings.Contains(feedBody, "rsync exited 23") {
+		t.Errorf("feed panel carries the spaces leg's failure:\n%s", feedBody)
+	}
+}
+
+// swarm-k0sll: absent and empty failures render byte-identical panels.
+// The only permitted differences between the two bodies are the temp
+// dir path in the "from" line and the short manifest digest (the two
+// manifests legitimately hash differently), both normalised away here.
+func TestPanelsUnchangedWithoutManifestFailures(t *testing.T) {
+	render := func(patch bool) (string, string) {
+		dir, _ := uiRelayFixture(t, map[string]map[string][]byte{"alpha": standardUISpace()}, "2026-12-09T08:19:43Z", nil)
+		if patch {
+			relayPatchFailures(t, dir, []any{})
+		}
+		host := NewRelayHost(t.TempDir(), dir)
+		src := host.Refresh(time.Date(2026, 12, 9, 9, 0, 0, 0, time.UTC))
+		if src.Snapshot == nil {
+			t.Fatalf("no snapshot: %v", src.Err)
+		}
+		s := NewSurfaces(96, 30, SessionFacts{}, nil)
+		s.SetRelay(src)
+		norm := func(body string) string {
+			body = strings.ReplaceAll(body, dir, "DIR")
+			if len(src.Snapshot.Digest) >= 12 {
+				body = strings.ReplaceAll(body, src.Snapshot.Digest[:12], "DIGEST")
+			}
+			return body
+		}
+		return norm(relayText(s.relayLines(surfaceByID(SurfaceSpaces)))), norm(relayText(s.relayLines(surfaceByID(SurfaceFeed))))
+	}
+	absentSpaces, absentFeed := render(false)
+	emptySpaces, emptyFeed := render(true)
+	if absentSpaces != emptySpaces {
+		t.Errorf("spaces panel differs absent vs empty failures:\n--- absent\n%s\n--- empty\n%s", absentSpaces, emptySpaces)
+	}
+	if absentFeed != emptyFeed {
+		t.Errorf("feed panel differs absent vs empty failures:\n--- absent\n%s\n--- empty\n%s", absentFeed, emptyFeed)
+	}
+	for _, body := range []string{absentSpaces, absentFeed} {
+		if strings.Contains(body, "partial sync") {
+			t.Errorf("a failure line rendered with no failures:\n%s", body)
+		}
+	}
+}
+
+// swarm-k0sll: the failure line is bounded. A 300-rune writer error
+// renders as one truncated line naming the leg, never verbatim.
+func TestPanelFailureLineIsBounded(t *testing.T) {
+	dir, _ := uiRelayFixture(t, map[string]map[string][]byte{"alpha": standardUISpace()}, "2026-12-09T08:19:43Z", nil)
+	relayPatchFailures(t, dir, []any{map[string]any{"leg": "spaces", "error": strings.Repeat("x", 300)}})
+	host := NewRelayHost(t.TempDir(), dir)
+	src := host.Refresh(time.Date(2026, 12, 9, 9, 0, 0, 0, time.UTC))
+	s := NewSurfaces(110, 44, SessionFacts{}, nil)
+	s.SetRelay(src)
+	body := relayText(s.relayLines(surfaceByID(SurfaceSpaces)))
+	line := ""
+	for _, ln := range strings.Split(body, "\n") {
+		if strings.Contains(ln, "spaces:") {
+			line = ln
+		}
+	}
+	if line == "" {
+		t.Fatalf("no spaces failure line rendered:\n%s", body)
+	}
+	if n := len([]rune(line)); n > 220 {
+		t.Errorf("failure line is %d runes, want bounded (<=220)", n)
+	}
+	if !strings.Contains(line, "…") {
+		t.Errorf("failure line %q... carries no truncation mark", line[:40])
+	}
+	if strings.Contains(body, strings.Repeat("x", 250)) {
+		t.Errorf("the full 300-rune writer error rendered verbatim")
+	}
+}
+
+// swarm-k0sll: failures render only from the committed manifest. Bytes
+// rewritten under an unchanged manifest change nothing (the digest gate),
+// and on a fresh load the disagreeing space is dropped and named — its
+// uncommitted bytes never reach the panel — while the committed failure
+// line still renders.
+func TestUncommittedBytesNeverRenderWithFailures(t *testing.T) {
+	dir, _ := uiRelayFixture(t, map[string]map[string][]byte{"badspace": standardUISpace()}, "2026-12-09T08:19:43Z", nil)
+	relayPatchFailures(t, dir, []any{map[string]any{"leg": "spaces", "error": "staging exploded"}})
+
+	store := relay.NewStore(dir)
+	now := time.Date(2026, 12, 9, 9, 0, 0, 0, time.UTC)
+	first, changed, err := store.Refresh(now)
+	if err != nil || !changed || len(first.Spaces) != 1 {
+		t.Fatalf("first Refresh: changed=%v err=%v spaces=%d", changed, err, len(first.Spaces))
+	}
+	if err := os.WriteFile(filepath.Join(dir, relay.SpacesDir, "badspace", relay.IndexFile), []byte("<!doctype html><p>UNCOMMITTED-MARKER</p>"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	second, changed, err := store.Refresh(now.Add(time.Minute))
+	if err != nil || changed || second != first {
+		t.Fatalf("unchanged manifest must return the same snapshot: changed=%v err=%v same=%v", changed, err, second == first)
+	}
+
+	// Fresh load against the corrupted bytes: the space is dropped, the
+	// committed failure line still renders, the marker never does.
+	fresh := relay.NewStore(dir)
+	snap, _, err := fresh.Refresh(now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(snap.Spaces) != 0 || len(snap.Dropped) == 0 {
+		t.Fatalf("fresh load spaces=%d dropped=%d, want the disagreeing space dropped", len(snap.Spaces), len(snap.Dropped))
+	}
+	s := NewSurfaces(110, 44, SessionFacts{}, nil)
+	s.SetRelay(&RelaySource{Dir: dir, Snapshot: snap, Now: now})
+	body := relayText(s.relayLines(surfaceByID(SurfaceSpaces)))
+	for _, want := range []string{"partial sync", "spaces: staging exploded", "disagree with the manifest"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("panel missing %q:\n%s", want, body)
+		}
+	}
+	if strings.Contains(body, "UNCOMMITTED-MARKER") {
+		t.Errorf("uncommitted bytes reached the panel:\n%s", body)
+	}
+	if strings.Contains(body, "› Badspace") {
+		t.Errorf("the dropped space rendered as a row:\n%s", body)
+	}
+}
