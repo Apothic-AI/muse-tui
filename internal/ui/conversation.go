@@ -44,10 +44,8 @@ func (m Model) nowFunc() time.Time {
 // busy reports whether something is waiting on the agent.
 func (m Model) busy() bool { return m.working || m.permission != nil }
 
-// tickCmd asks the motion engine for the next tick, and gets nothing at all
-// when nothing is waiting. It is the only scheduling call the conversation
-// makes: the engine owns the cadence, including the one-second clock this used
-// to start itself.
+// tickCmd makes the motion engine's next tick, or nothing when nothing is
+// waiting. Only armTicks calls it, so no handler schedules a tick.
 func (m Model) tickCmd() tea.Cmd { return m.motionFor().Next() }
 
 // statusText is the one-line live status, in plain words: no styling, mono

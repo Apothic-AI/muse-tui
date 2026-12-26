@@ -118,7 +118,7 @@ func (m Model) applySupervision(ev supervisor.Event) (Model, tea.Cmd) {
 		m.err = ""
 		m.motion = m.motion.With(SignalPulse, SignalClock)
 		m.render()
-		return m, tea.Batch(m.waitSupervision, m.tickCmd())
+		return m, m.waitSupervision
 
 	case supervisor.Restarting:
 		m.restart = &restart{
@@ -131,7 +131,7 @@ func (m Model) applySupervision(ev supervisor.Event) (Model, tea.Cmd) {
 			"restarting (%d/%d) - %s", ev.Attempt, ev.Max, restartDelaySentence(ev.Delay))))
 		m.motion = m.motion.With(SignalPulse, SignalClock)
 		m.render()
-		return m, tea.Batch(m.waitSupervision, m.tickCmd())
+		return m, m.waitSupervision
 
 	case supervisor.Recovered:
 		m.adopt(ev.Client)
@@ -144,7 +144,7 @@ func (m Model) applySupervision(ev supervisor.Event) (Model, tea.Cmd) {
 			m.glyphsFor().Text(GlyphVerified), ev.Attempt, ev.Max, shortID(m.sessionID), m.ell())))
 		m.render()
 		// The pumps of the dead client are finished; these read the new one.
-		return m, tea.Batch(m.waitSupervision, m.waitUpdate, m.waitRequest, m.tickCmd())
+		return m, tea.Batch(m.waitSupervision, m.waitUpdate, m.waitRequest)
 
 	case supervisor.GaveUp:
 		m.restart = nil

@@ -374,7 +374,7 @@ func TestEscOnApprovalCancelsAndStops(t *testing.T) {
 // The composer stays editable while the agent works, and what is submitted is
 // queued rather than dropped or sent as a second turn.
 func TestComposerStaysEditableWhileWorkingAndQueues(t *testing.T) {
-	m := convModel(t, true)
+	m := armed(convModel(t, true))
 	m.input.SetValue("and then run the tests")
 
 	next, cmd := m.Update(tea.KeyMsg{Type: tea.KeyEnter})

@@ -521,13 +521,13 @@ func (m *Model) handleSurfaceKey(msg tea.KeyMsg) (bool, tea.Cmd) {
 		host := m.relayHost
 		return true, tea.Batch(cmd, func() tea.Msg {
 			return relayReadyMsg{src: host.Refresh(now)}
-		}, relayTick())
+		})
 	}
 	if m.surfaces.Loading(m.surfaces.Current()) {
 		// A panel that opened a read uses the app's one motion engine: the same
 		// tick, the same clock. Nothing else may own a timer.
 		m.motion = m.motion.With(SignalPulse, SignalClock)
-		return true, tea.Batch(cmd, m.tickCmd())
+		return true, cmd
 	}
 	return true, cmd
 }

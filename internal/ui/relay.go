@@ -678,7 +678,7 @@ type relayTickMsg struct{}
 const relayTickInterval = 5 * time.Second
 
 func relayTick() tea.Cmd {
-	return tea.Tick(relayTickInterval, func(time.Time) tea.Msg { return relayTickMsg{} })
+	return tickAt(relayTickInterval, func(time.Time) tea.Msg { return relayTickMsg{} })
 }
 
 // relayWanted reports whether a relay panel is open, which is when the slow

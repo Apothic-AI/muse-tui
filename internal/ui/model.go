@@ -95,11 +95,15 @@ type Model struct {
 	input    textinput.Model
 	// motion is the app's one animation schedule. Nothing else may own a
 	// timer; components ask it for a signal and render the frame it returns.
-	motion   Motion
-	width    int
-	height   int
-	err      string
-	quitting bool
+	motion Motion
+	// motionArmed and relayArmed say a tick of that kind is already in flight.
+	// Update arms ticks (armTicks); no handler schedules one.
+	motionArmed bool
+	relayArmed  bool
+	width       int
+	height      int
+	err         string
+	quitting    bool
 
 	// The shell: the app-owned chat index, the theme it is drawn in, which rail
 	// surface is open, and the menus the chats column can show.
@@ -685,9 +689,9 @@ func (m Model) Init() tea.Cmd {
 	// how a live resume showed 2 of the core's 3 events (swarm-okq9). So the
 	// pump starts after the load has drained, or immediately when there is no
 	// load to do.
-	cmds := []tea.Cmd{m.waitRequest, m.waitSupervision}
+	cmds := []tea.Cmd{m.waitRequest, m.waitSupervision, armTicksCmd}
 	if m.resumePlan != nil {
-		cmds = append(cmds, m.resumeCmd(), m.tickCmd())
+		cmds = append(cmds, m.resumeCmd())
 	} else {
 		cmds = append(cmds, m.waitUpdate)
 		if m.piRoomsStart != nil {
@@ -699,9 +703,6 @@ func (m Model) Init() tea.Cmd {
 			cmds = append(cmds, func() tea.Msg { return piRoomsStartMsg{} })
 		}
 	}
-	if m.relayWanted() {
-		cmds = append(cmds, relayTick())
-	}
 	if m.surfaces != nil {
 		// Ask the core which of its surfaces this channel can read, so the
 		// panels state the core's answer instead of this build's memory of it.
@@ -709,13 +710,7 @@ func (m Model) Init() tea.Cmd {
 			cmds = append(cmds, capability)
 		}
 	}
-	if m.wizard != nil {
-		// The startup rule can open a step before the program runs. Every wizard
-		// wait has a clock, so the first tick has to be scheduled here or the
-		// open step never advances (swarm-c8b4).
-		m.motion = m.motion.With(SignalPulse, SignalClock)
-		cmds = append(cmds, m.tickCmd())
-	} else if !m.wizardAutoOpened && m.surfaces != nil && !m.pairingMock() {
+	if m.wizard == nil && !m.wizardAutoOpened && m.surfaces != nil && !m.pairingMock() {
 		// The startup rule decides on a link/status READ, so ask for one at
 		// launch: without this it would wait for a read only the Devices panel
 		// makes, and an unpaired machine would never be offered the wizard
@@ -753,10 +748,28 @@ func (m Model) waitRequest() tea.Msg {
 	return permissionMsg{req: req}
 }
 
-// Update handles keys, ACP updates, and command results.
+// Update delivers one message, then arms the tick chains the resulting state
+// needs. Handlers never schedule a tick themselves, so this is the only place a
+// tick is created: at most one motion tick and one relay tick are in flight.
 func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	switch msg.(type) {
+	case motionTickMsg:
+		m.motionArmed = false
+	case relayTickMsg:
+		m.relayArmed = false
+	}
+	next, cmd := m.update(msg)
+	nm, tick := next.(Model).armTicks()
+	return nm, joinCmds(cmd, tick)
+}
+
+// update handles keys, ACP updates, and command results. It returns the model
+// and the commands for the event; Update arms the ticks.
+func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	var cmds []tea.Cmd
 	switch msg := msg.(type) {
+	case tickArmMsg:
+		return m, nil
 	case relayReadyMsg:
 		if msg.src != nil {
 			// A periodic re-read must not erase the note from the last open: the
@@ -767,12 +780,6 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			m.relay = msg.src
 			m.surfaces.SetRelay(m.relay)
-		}
-		// Keep the slow tick alive only while a relay panel is open: a read of
-		// the manifest is not an animation and must not tick behind the
-		// conversation.
-		if m.relayWanted() {
-			return m, relayTick()
 		}
 		return m, nil
 	case relayOpenedMsg:
@@ -790,9 +797,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		now := m.now()
 		host := m.relayHost
-		return m, tea.Batch(func() tea.Msg {
+		return m, func() tea.Msg {
 			return relayReadyMsg{src: host.Refresh(now)}
-		}, relayTick())
+		}
 	case tea.WindowSizeMsg:
 		m.width, m.height = msg.Width, msg.Height
 		m.resize()
@@ -935,7 +942,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.stepIndex, m.stepTotal = 0, 0
 			m.input.Placeholder = workingHint
 			m.render()
-			return m, tea.Batch(m.sendPromptCmd(text), m.tickCmd())
+			return m, m.sendPromptCmd(text)
 		}
 	case updateMsg:
 		u := msg.u
@@ -983,7 +990,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, m.waitRequest
 		}
 		m.showPermission(req)
-		return m, tea.Batch(m.waitRequest, m.tickCmd())
+		return m, m.waitRequest
 	case turnTickMsg:
 		// The ticker serves the conversation and the panels: an idle conversation
 		// with a reading panel is still waiting, and must keep its clock moving.
@@ -996,14 +1003,18 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		secondsBefore := int(m.motion.Elapsed() / time.Second)
 		m.motion = m.motion.Tick(m.nowFunc())
 		if m.permission != nil && !m.nowFunc().Before(m.permission.deadline) {
-			return m, m.expirePermission()
+			// The answer's command delivers the next tick, so the chain stays armed
+			// through it and Update must not arm a second one beside it.
+			m.motionArmed = true
+			cmd := m.expirePermission()
+			return m, cmd
 		}
 		m.pairTick()
 		m.provTick()
 		registerCmd := m.registerTick()
 		m.verifyTick()
 		if registerCmd != nil {
-			return m, tea.Batch(registerCmd, m.tickCmd())
+			return m, registerCmd
 		}
 		// Repaint only when the frame or the clock second actually changed: the
 		// tick is 100 ms, but nothing visible moves more often than its cadence.
@@ -1015,10 +1026,10 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				// this is what keeps those counters moving between events
 				// (swarm-rcmc.2). The poll is silent on failure; applyVoiceResult
 				// drops state errors so a down core never spams the notice row.
-				return m, tea.Batch(m.runCallCmd([]string{"state"}), m.tickCmd())
+				return m, m.runCallCmd([]string{"state"})
 			}
 		}
-		return m, m.tickCmd()
+		return m, nil
 	case provDoneMsg:
 		m.applyProvision(msg)
 		return m, nil
@@ -1093,7 +1104,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.turnStopReason = ""
 			m.input.Placeholder = workingHint
 			m.render()
-			return m, tea.Batch(m.sendPromptCmd(next), m.tickCmd())
+			return m, m.sendPromptCmd(next)
 		} else if len(m.queued) > 0 {
 			m.setNotice(fmt.Sprintf(
 				"queued message held after stop (%d) - press enter on an empty box to send it", len(m.queued)))

@@ -155,6 +155,7 @@ func TestChatRowClickOpensThatChat(t *testing.T) {
 func TestChatClickRefusedWhileWorking(t *testing.T) {
 	m := sized(t, fixture(t, "chat-main-1", goldenEntries()), 100, 30)
 	m.working = true
+	m = armed(m)
 	m.loadSession = func(id string) ([]acp.Update, error) {
 		t.Fatalf("opened %q while a turn was running", id)
 		return nil, nil

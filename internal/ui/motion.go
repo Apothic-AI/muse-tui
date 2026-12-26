@@ -180,13 +180,17 @@ func (m Motion) Stop() Motion {
 	return m.Settled()
 }
 
+// tickAt makes one timer command. It is a variable only so a test can count the
+// tick commands a model creates under an event flood.
+var tickAt = tea.Tick
+
 // Next schedules the one tick, or nothing at all when idle. This is the only
 // place in the UI that may create a timer for animation.
 func (m Motion) Next() tea.Cmd {
 	if m.Idle() {
 		return nil
 	}
-	return tea.Tick(TickInterval, func(time.Time) tea.Msg { return motionTickMsg{} })
+	return tickAt(TickInterval, func(time.Time) tea.Msg { return motionTickMsg{} })
 }
 
 // Tick advances the engine by one tick at time at. The tick count, not the wall
@@ -331,6 +335,42 @@ func (m Model) motionFor() Motion {
 		return m.motion.Stop()
 	}
 	return m.motion.With(SignalPulse, SignalClock)
+}
+
+// tickArmMsg asks Update to arm the tick chains the model needs. Init sends it
+// because Init runs on a copy of the model, so arming there would be lost.
+type tickArmMsg struct{}
+
+// armTicksCmd is Init's kick. A wizard opened before the program runs has a clock
+// from its first frame, and the kick is what starts it (swarm-c8b4).
+func armTicksCmd() tea.Msg { return tickArmMsg{} }
+
+// armTicks starts each tick chain the model needs and does not already have in
+// flight: the motion tick while anything waits, and the relay tick while relay
+// reads are wanted. Only Update calls it, so an event flood cannot start more
+// chains than there are kinds of tick.
+func (m Model) armTicks() (Model, tea.Cmd) {
+	var cmd tea.Cmd
+	if !m.motionArmed && !m.motionFor().Idle() {
+		m.motionArmed = true
+		cmd = m.tickCmd()
+	}
+	if !m.relayArmed && m.relayWanted() {
+		m.relayArmed = true
+		cmd = joinCmds(cmd, relayTick())
+	}
+	return m, cmd
+}
+
+// joinCmds runs two commands together, dropping one that is nil.
+func joinCmds(a, b tea.Cmd) tea.Cmd {
+	switch {
+	case a == nil:
+		return b
+	case b == nil:
+		return a
+	}
+	return tea.Batch(a, b)
 }
 
 // glyphsFor is the model's glyph table, decided by the engine's tier so there is

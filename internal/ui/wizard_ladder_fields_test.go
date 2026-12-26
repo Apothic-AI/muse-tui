@@ -67,7 +67,7 @@ var ladderFields = []ladderField{
 	{"pairState", fromScreen, "enterPairing"},
 	{"paired", fromStart, "New"},
 	{"palette", fromStart, "setTheme"},
-	{"pending", fromScreen, "Update"},
+	{"pending", fromScreen, "update"},
 	{"permission", fromScreen, "showPermission"},
 	{"provEvent", fromScreen, "applyProvisionProgress"},
 	{"provFailure", fromScreen, "loadJournal"},
@@ -91,7 +91,7 @@ var ladderFields = []ladderField{
 	{"viewport", fromStart, "New"},
 	{"wizard", fromScreen, "openWizard"},
 	{"wizardDoc", fromRoot, "wizardDocument"},
-	{"working", fromScreen, "Update"},
+	{"working", fromScreen, "update"},
 }
 
 // ladderScan is what the parse found: the fields the frames read, and the functions

@@ -330,7 +330,7 @@ func TestRecoveredAdoptsTheNewClientAndKeepsTheChat(t *testing.T) {
 func TestEnterWhileTheCoreIsDownKeepsTheTextInTheBox(t *testing.T) {
 	m := convModel(t, false)
 	next, _ := m.applySupervision(stopping())
-	m = next
+	m = armed(next)
 	m.input.SetValue("are you there")
 
 	nextM, cmd := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
