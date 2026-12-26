@@ -5,7 +5,9 @@ package main
 // Shared support for the real-transport cells (swarm-wd8e).
 
 import (
+	"os"
 	"strings"
+	"testing"
 	"time"
 )
 
@@ -37,4 +39,18 @@ func settleTerminal(tm *terminal) int {
 		}
 	}
 	return -1 // still running; reported, not fatal
+}
+
+// liveTransportEnv names the one explicit opt-in for tests that drive the real
+// transport against the operator's provisioned root. Only the exact value "1" enables them.
+const liveTransportEnv = "MUSE_TUI_LIVE_TRANSPORT_TESTS"
+
+// requireLiveTransportOptIn skips the calling test unless liveTransportEnv is exactly "1".
+// Each real-transport test calls it before anything else, so an unset variable launches
+// nothing and sends no prompt.
+func requireLiveTransportOptIn(t *testing.T) {
+	t.Helper()
+	if os.Getenv(liveTransportEnv) != "1" {
+		t.Skipf("live-transport test skipped: set %s=1 to run it against the provisioned root; unset, it launches nothing and sends no prompt", liveTransportEnv)
+	}
 }

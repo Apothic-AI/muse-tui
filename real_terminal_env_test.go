@@ -38,6 +38,7 @@ func operatorEnv() []string {
 }
 
 func TestRealTransportWithTheOperatorsEnvironment(t *testing.T) {
+	requireLiveTransportOptIn(t)
 	if _, err := os.Stat(provisionedRoot); err != nil {
 		t.Skipf("no provisioned root at %s: %v", provisionedRoot, err)
 	}

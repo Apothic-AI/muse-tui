@@ -37,6 +37,7 @@ const replayLine = "reading earlier messages"
 const turnEndedLine = "last turn ended"
 
 func TestRealTransportTurnViaService(t *testing.T) {
+	requireLiveTransportOptIn(t)
 	if _, err := os.Stat(provisionedRoot); err != nil {
 		t.Skipf("no provisioned root at %s: %v", provisionedRoot, err)
 	}

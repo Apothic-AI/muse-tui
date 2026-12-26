@@ -56,6 +56,7 @@ func pollUntil(tm *terminal, want string, bound time.Duration) bool {
 }
 
 func TestRealTransportTurnUnderThePtyHarness(t *testing.T) {
+	requireLiveTransportOptIn(t)
 	if _, err := os.Stat(provisionedRoot); err != nil {
 		t.Skipf("no provisioned root at %s: %v - a real cell needs one, and the absence is named rather than skipped silently", provisionedRoot, err)
 	}

@@ -23,6 +23,7 @@ const registrationBound = 90 * time.Second
 const installPrompt = "press enter to run the install step"
 
 func TestRealTransportRegistrationAdvance(t *testing.T) {
+	requireLiveTransportOptIn(t)
 	if _, err := os.Stat(provisionedRoot); err != nil {
 		t.Skipf("no provisioned root at %s: %v", provisionedRoot, err)
 	}
