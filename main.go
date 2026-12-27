@@ -27,6 +27,7 @@ import (
 	"github.com/Apothic-AI/muse-tui/internal/coreinstall"
 	"github.com/Apothic-AI/muse-tui/internal/diagnostics"
 	"github.com/Apothic-AI/muse-tui/internal/lifecycle"
+	"github.com/Apothic-AI/muse-tui/internal/monitor"
 	"github.com/Apothic-AI/muse-tui/internal/provision"
 	"github.com/Apothic-AI/muse-tui/internal/session"
 	"github.com/Apothic-AI/muse-tui/internal/supervisor"
@@ -59,6 +60,9 @@ const (
 )
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "monitor" {
+		os.Exit(monitor.Main(os.Args[2:], os.Stdout, os.Stderr))
+	}
 	core := flag.String("core", "", "explicit muse-core to spawn (default: the app's own copy; may be a command with arguments)")
 	headless := flag.Bool("headless", false, "run one prompt and print the transcript, no TUI")
 	prompt := flag.String("prompt", "hello Muse", "prompt for --headless")

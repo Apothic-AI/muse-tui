@@ -1,5 +1,61 @@
 # Decisions
 
+## swarm-8lvao — muse monitors: local CLI watches that post into a Muse chat (2026-12-27)
+
+### Problem
+
+Ding reports and task timers ran outside Muse and told nobody when a condition
+changed. Tom asked for a local CLI that watches a command and posts the result
+into a Muse chat, for herdr and beads pings and similar checks.
+
+### Change
+
+A new package muse-tui/internal/monitor, and a `monitor` subcommand dispatched
+in main.go before flag parsing. `muse monitor add --when CMD --message TEXT`
+stores a monitor in $XDG_STATE_HOME/muse-for-linux/monitors/monitors.json
+(atomic write, flock, mode 0600). `muse monitor run` is the daemon. It takes an
+exclusive lock, so one daemon runs at a time.
+
+- One-shot (default): run CMD every --every (default 60s, minimum 5s). The first
+  exit 0 posts the message and ends the monitor.
+- --repeat: post when CMD changes from no match to a match.
+- --stream: CMD runs long-lived. Each stdout line matching --match is a
+  candidate. Lines within 200 ms form one alert. An identical line within 60 s
+  is dropped. More than 5 alerts in a minute stops the monitor, with a note to
+  tighten --match.
+- Exit: a stream that ends posts its exit code. An expired monitor posts
+  "expired after <ttl> with no match". A daemon stop during a stream posts an
+  interrupted note. Pause and rm post nothing.
+- Delivery: the musegadget service socket, one JSON request line and one reply
+  line, the same request `musegadget send-user-msg` makes. A message retries at
+  10 s, 30 s and 90 s only when it certainly did not leave the device: the
+  connection was refused or the socket is missing, or the service says "not
+  connected to the Muse". Any other failure after connect may have reached Muse,
+  so it is logged and never resent. A resend could post a second Muse turn.
+- Chat: `dedicated` (default) is a side chat whose UUID is minted on first use.
+  The chat appears in Muse when the first alert lands. `main` posts to the main
+  chat. A UUID posts to that side chat.
+- Each alert is a Muse turn and gets an answer. The text is "[name] message",
+  then the evidence (capped at 1500 characters), then "Reply in one short
+  sentence."
+- Commands run with sh -c in the directory where `add` ran. A poll run has a
+  30 s limit and a 64 KiB output cap. A stream runs in its own process group. It
+  stops with SIGTERM, then SIGKILL after 5 s.
+- Only the local CLI creates or changes monitors. Muse has no route to them.
+- `muse monitor install` prints a systemd user unit. `--yes` writes it to
+  ~/.config/systemd/user. Neither enables nor starts it.
+
+Not in v1: alerts queued in the daemon are lost if it restarts. A stream running
+when the daemon crashes is marked interrupted and is not restarted on its own.
+
+### Verification
+
+Unit tests in internal/monitor cover the gadget client against a fake socket,
+the sender's retry rules, one-shot and stream runs, batching, dedupe, the rate
+limit, exit notes, pause and removal, recovery after a crash, and the daemon
+lock. A mock-labelled run used a fake service socket, not Muse. No live alert
+has been sent. The live steps need Tom's go.
+
 ## swarm-pkutq — single left column like the app (2026-12-15)
 
 ### Problem
