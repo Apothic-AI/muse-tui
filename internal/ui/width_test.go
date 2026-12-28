@@ -253,3 +253,77 @@ func itoa(n int) string {
 	}
 	return string(b[i:])
 }
+
+// TestWrapBodyHyphenAtBoundaryNeverOverflows is the wrap-level regression for
+// swarm-2yq99: ansi.Wrap overflowed a line when an ASCII hyphen landed on the
+// width boundary, and the frame clipped the dash off the row.
+func TestWrapBodyHyphenAtBoundaryNeverOverflows(t *testing.T) {
+	const body = "queued (1): Steering: if you replace the pad, make it gritty - a gritty pad is fine, clean pad is not. — sent when this turn ends"
+	cases := []struct {
+		in   string
+		minW int
+	}{
+		{body, 24},
+		{"\x1b[38;5;240m" + body + "\x1b[0m", 24},
+		{"aaaa bbbb cccc - dddd", 8},
+		{"aaaa bbbb cccc- dddd", 8},
+		{"aaaa bbbb cccc -- dddd", 8},
+	}
+	for _, c := range cases {
+		for w := c.minW; w <= 90; w++ {
+			got := WrapBody(c.in, w)
+			for i, ln := range strings.Split(got, "\n") {
+				if lw := ansi.StringWidth(ln); lw > w {
+					t.Fatalf("width %d: line %d is %d cells wide: %q", w, i, lw, ln)
+				}
+			}
+			// A hyphen is a legal break, so a run like "--" may split across
+			// lines; compare the non-space content to prove nothing was lost.
+			gotNoSpace := strings.Join(strings.Fields(ansi.Strip(got)), "")
+			wantNoSpace := strings.Join(strings.Fields(ansi.Strip(c.in)), "")
+			if gotNoSpace != wantNoSpace {
+				t.Fatalf("width %d: wrapping changed the text:\n got %q\nwant %q", w, gotNoSpace, wantNoSpace)
+			}
+			if c.in == body {
+				// The queued notice has only space-separated words, so its word
+				// sequence must survive intact as well.
+				want := strings.Join(strings.Fields(body), " ")
+				if gotWords := strings.Join(strings.Fields(ansi.Strip(got)), " "); gotWords != want {
+					t.Fatalf("width %d: wrapping changed the words:\n got %q\nwant %q", w, gotWords, want)
+				}
+			}
+		}
+	}
+}
+
+// TestQueuedNoticeKeepsItsDashOnScreen is the frame-level regression for
+// swarm-2yq99: at a 92-column terminal the conversation pane is 61 columns and
+// the queued steering notice's dash sat on the boundary. The pane clipped it,
+// so the sentence ran into the notice tail without its dash. The rendered
+// frame must hold the whole sentence and stay inside the terminal.
+func TestQueuedNoticeKeepsItsDashOnScreen(t *testing.T) {
+	const msg = "Steering: if you replace the pad, make it gritty - a gritty pad is fine, clean pad is not."
+	const notice = "queued (1): " + msg + " — sent when this turn ends"
+	for _, tw := range []int{91, 92, 93, 100} {
+		m := fixtureTier(t, Tier256, "chat-1", []chats.Entry{
+			{ID: "chat-1", Title: "Fix the build", Created: at(1), Updated: at(2), Main: true},
+		})
+		m = sized(t, m, tw, 30)
+		m.working = true
+		m.queueMessage(msg)
+		rows := strings.Split(plain(m.View()), "\n")
+		var conv []string
+		for i, row := range rows {
+			if got := ansi.StringWidth(row); got > tw {
+				t.Fatalf("%d columns: row %d is %d cells wide: %q", tw, i, got, row)
+			}
+			part := ansi.TruncateLeft(row, m.layout.Column+1, "")
+			conv = append(conv, strings.Fields(part)...)
+		}
+		got := strings.Join(conv, " ")
+		if !strings.Contains(got, notice) {
+			t.Errorf("%d columns (conversation %d): the queued notice was clipped or lost its dash:\n%s",
+				tw, m.layout.Conversation, got)
+		}
+	}
+}

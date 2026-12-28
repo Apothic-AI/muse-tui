@@ -1,5 +1,38 @@
 # Decisions
 
+## swarm-2yq99 — queued steering notice wrapped past the pane (2026-12-28)
+
+### Problem
+
+A queued steering message rendered with its dash swallowed and its text running
+into the queued notice tail; the sent text itself was clean. The wrapping was
+overflowing: `x/ansi`'s `Wrap` sees an ASCII hyphen at a full line, commits the
+pending space, then appends the hyphen to the pending word without wrapping it,
+so the row grew past the width by the space plus the hyphen run. On a
+60-column conversation pane the frame clipped the overflow and ate the dash.
+
+### Change
+
+`WrapBody` now calls a local `wrapANSI` (internal/ui/wrap.go): a copy of
+`x/ansi`'s `Wrap` with the breakpoint rule fixed. A hyphen is tested before the
+pending space is committed, and when it cannot fit it moves to the next line
+with its word. Hyphen breakpoints are kept, so ordinary wrapping is unchanged.
+
+### Verification
+
+New tests in internal/ui/width_test.go:
+`TestWrapBodyHyphenAtBoundaryNeverOverflows` (ANSI-styled text, standalone,
+double and attached hyphens) and `TestQueuedNoticeKeepsItsDashOnScreen` (the
+rendered queued notice at 91/92/93/100 columns). `go test ./internal/ui` passes,
+including the long-reply and long-token goldens. `go test ./...` in muse-tui has
+only the pre-existing `TestTheTUIReadsNoMuseVariable` failure in
+internal/lifecycle.
+
+### Revert cost
+
+One commit in the muse-tui subrepo; delete internal/ui/wrap.go and restore the
+`ansi.Wrap` call in `WrapBody`. No state or schema changes.
+
 ## swarm-8lvao — muse monitors: local CLI watches that post into a Muse chat (2026-12-27)
 
 ### Problem

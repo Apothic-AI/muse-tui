@@ -47,7 +47,7 @@ func WrapBody(s string, width int) string {
 	if width <= 0 || s == "" {
 		return s
 	}
-	return ansi.Wrap(s, width, "")
+	return wrapANSI(s, width)
 }
 
 // WrapLines wraps each line of an already-rendered block, keeping the block's own
