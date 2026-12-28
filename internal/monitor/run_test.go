@@ -201,7 +201,7 @@ func TestDaemonPollDeliversOnceAndFinishes(t *testing.T) {
 	if len(calls) != 1 {
 		t.Fatalf("%d sends, want 1", len(calls))
 	}
-	if !strings.HasPrefix(calls[0].text, "[ready] build is ready") || !strings.HasSuffix(calls[0].text, footer) {
+	if calls[0].text != "[ready] build is ready" {
 		t.Fatalf("alert text %q", calls[0].text)
 	}
 	if calls[0].session == "" {

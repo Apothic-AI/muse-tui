@@ -94,9 +94,9 @@ func TestNewSpecAcceptsChats(t *testing.T) {
 	}
 }
 
-func TestComposeLeadsWithNameAndEndsWithFooter(t *testing.T) {
+func TestComposeLeadsWithNameAndEndsWithEvidence(t *testing.T) {
 	got := Compose("build", "tests passed", "ok 42")
-	want := "[build] tests passed\n\nok 42\n\nReply in one short sentence."
+	want := "[build] tests passed\n\nok 42"
 	if got != want {
 		t.Fatalf("got %q", got)
 	}

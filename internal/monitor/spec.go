@@ -38,7 +38,6 @@ const (
 	MinEvery     = 5 * time.Second
 	DefaultTTL   = 7 * 24 * time.Hour
 
-	footer      = "Reply in one short sentence."
 	maxEvidence = 1500
 	maxName     = 64
 )
@@ -188,14 +187,13 @@ func SessionID(chat, dedicated string) string {
 }
 
 // Compose builds the text posted to the chat. The name leads so the reader can
-// tell which monitor spoke, and the footer asks Muse for a short answer.
+// tell which monitor spoke.
 func Compose(name, message, evidence string) string {
 	var b strings.Builder
 	b.WriteString("[" + name + "] " + strings.TrimSpace(message))
 	if ev := strings.TrimSpace(evidence); ev != "" {
 		b.WriteString("\n\n" + truncate(ev, maxEvidence))
 	}
-	b.WriteString("\n\n" + footer)
 	return b.String()
 }
 

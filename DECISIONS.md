@@ -69,8 +69,8 @@ exclusive lock, so one daemon runs at a time.
   The chat appears in Muse when the first alert lands. `main` posts to the main
   chat. A UUID posts to that side chat.
 - Each alert is a Muse turn and gets an answer. The text is "[name] message",
-  then the evidence (capped at 1500 characters), then "Reply in one short
-  sentence."
+  then the evidence (capped at 1500 characters). No reply-length instruction is
+  appended.
 - Commands run with sh -c in the directory where `add` ran. A poll run has a
   30 s limit and a 64 KiB output cap. A stream runs in its own process group. It
   stops with SIGTERM, then SIGKILL after 5 s.
