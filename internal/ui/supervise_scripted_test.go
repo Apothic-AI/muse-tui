@@ -33,6 +33,7 @@ import (
 
 	"github.com/Apothic-AI/muse-tui/internal/acp"
 	"github.com/Apothic-AI/muse-tui/internal/supervisor"
+	"github.com/Apothic-AI/muse-tui/internal/testscratch"
 )
 
 // crashCore is the one scripted core these clauses need: it answers the
@@ -56,7 +57,7 @@ func scriptedCores(t *testing.T) string {
 			return
 		}
 		root := filepath.Clean(filepath.Join(wd, "..", ".."))
-		dir, err := os.MkdirTemp("", "muse-scripted-")
+		dir, err := testscratch.Dir("muse-scripted-")
 		if err != nil {
 			coresErr = err
 			return

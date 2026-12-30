@@ -42,6 +42,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/Apothic-AI/muse-tui/internal/testscratch"
 )
 
 // wallClock bounds every run: a clause that hangs is a red, not a wait.
@@ -57,6 +59,22 @@ var (
 	appPath   string
 	corePath  string
 )
+
+// TestMain removes the scratch tree the wall's binaries were built into.
+//
+// The build happens ONCE per test process (readyOnce) and the binaries are shared by
+// every clause, so the tree cannot be a t.TempDir(): that is removed when the test
+// that created it ends, and the next clause would find the binaries gone. The tree
+// has to live as long as the PROCESS, and the process is what TestMain owns.
+//
+// Before this, the tree was os.MkdirTemp("", "muse-provision-") and nothing removed
+// it: measured 2026-12-30 on vici, 777 such directories held 12,344,422,400 B
+// (11.50 GiB) under the harness TMPDIR, the oldest from 2026-12-02.
+func TestMain(m *testing.M) {
+	code := m.Run()
+	testscratch.Cleanup()
+	os.Exit(code)
+}
 
 func moduleRoot(t *testing.T) string {
 	t.Helper()
@@ -96,7 +114,7 @@ func binaries(t *testing.T) (string, string) {
 			readyErr = err
 			return
 		}
-		dir, err := os.MkdirTemp("", "muse-provision-")
+		dir, err := testscratch.Dir("muse-provision-")
 		if err != nil {
 			readyErr = err
 			return

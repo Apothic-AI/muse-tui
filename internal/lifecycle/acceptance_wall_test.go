@@ -37,6 +37,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/Apothic-AI/muse-tui/internal/testscratch"
 )
 
 const (
@@ -60,6 +62,22 @@ var (
 	wallApp   string
 	wallCores map[string]string
 )
+
+// TestMain removes the scratch tree the wall's binaries were built into.
+//
+// The build happens ONCE per test process (wallOnce) and the binaries are shared by
+// every clause, so the tree cannot be a t.TempDir(): that is removed when the test
+// that created it ends, and the next clause would find the binaries gone. The tree
+// has to live as long as the PROCESS, and the process is what TestMain owns.
+//
+// Before this, the tree was os.MkdirTemp("", "muse-wall-") and nothing removed it:
+// measured 2026-12-30 on vici, 2,458 such directories held 50,178,543,616 B
+// (46.73 GiB) under the harness TMPDIR, the oldest from 2026-12-01.
+func TestMain(m *testing.M) {
+	code := m.Run()
+	testscratch.Cleanup()
+	os.Exit(code)
+}
 
 // uuidLine is a session id minted by a real core, not the double's fixed one.
 var uuidLine = regexp.MustCompile("session: [0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
@@ -110,7 +128,7 @@ func wallBinaries(t *testing.T) (string, map[string]string) {
 			wallErr = err
 			return
 		}
-		dir, err := os.MkdirTemp("", "muse-wall-")
+		dir, err := testscratch.Dir("muse-wall-")
 		if err != nil {
 			wallErr = err
 			return

@@ -36,6 +36,7 @@ import (
 	"github.com/muesli/termenv"
 
 	"github.com/Apothic-AI/muse-tui/internal/provision"
+	"github.com/Apothic-AI/muse-tui/internal/testscratch"
 )
 
 // goldenMode is what a run was asked to do with the recordings.
@@ -382,5 +383,12 @@ func TestMain(m *testing.M) {
 			code = 1
 		}
 	}
+	// The scratch tree the scripted cores were built into is removed here, not
+	// earlier: the cores are built ONCE per test process and shared by every clause,
+	// so the tree has to live as long as the process. Before this it was
+	// os.MkdirTemp("", "muse-scripted-") and nothing removed it - measured 2026-12-30
+	// on vici, 878 such directories held 3,494,535,168 B (3.25 GiB) under the harness
+	// TMPDIR, the oldest from 2026-12-01.
+	testscratch.Cleanup()
 	os.Exit(code)
 }

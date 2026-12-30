@@ -1,5 +1,62 @@
 # Decisions
 
+## swarm-zbpcs — the acceptance, provisioning and scripted tests leave their temp trees behind (2026-12-30)
+
+### Problem
+
+Three suites build their binaries ONCE per test process and share them across many
+tests, so the tree that holds them cannot be a `t.TempDir()`: that is removed when the
+test that created it ends, and the next test would find the binaries gone. The tree has
+to live as long as the PROCESS.
+
+The shape that gave it that lifetime was `os.MkdirTemp("", "muse-wall-")` inside the
+builder, and NOTHING removed it. Measured 2026-12-30 on vici, with TMPDIR pointed at an
+empty directory and the leftovers counted after the run: `internal/lifecycle` left one
+`muse-wall-*` tree, `internal/provision` left one `muse-provision-*`, `internal/ui` left
+one `muse-scripted-*`, and the three together held 74 MB. On disk under the harness
+TMPDIR the family had become 2,458 directories holding 50,178,543,616 B (46.73 GiB), the
+oldest from 2026-12-01: `muse-wall-` 771 directories (31.98 GiB), `muse-provision-` 777
+(11.50 GiB), `muse-scripted-` 878 (3.25 GiB). The filesystem said nothing about it,
+because a directory nobody names is a directory nobody can reclaim.
+
+### Change
+
+A new `internal/testscratch` package owns the lifetime. `Dir(prefix)` creates the tree
+and remembers it; `Cleanup()` removes every tree it created. Each package's `TestMain`
+calls `Cleanup` after `m.Run()`, so the tree lives exactly as long as the test binary
+that needs it, and not a moment longer. `internal/ui` already had a `TestMain` (the
+golden orphan guard), so the call goes there.
+
+The three builders now call `testscratch.Dir(...)` instead of `os.MkdirTemp("", ...)`.
+Nothing else in the module creates a temp directory: every other site is a
+`t.TempDir()`, which removes itself.
+
+### Verification
+
+`scripts/verify-temp-cleanup.sh` is the control, and it pins both directions. It runs
+each of the three suites with TMPDIR pointed at a directory it owns and counts what
+survives. It watches for the tree DURING the run, because a suite that never created one
+would look identical to a suite that cleaned up. And it carries the pre-fix shape - a
+bare `os.MkdirTemp` with nothing removing it - as its own control, so a passing count
+means something. 9 checks, about 45 s, temp dirs only.
+
+Measured: before, the three suites left 3 scratch trees and 74 MB in the controlled
+TMPDIR; after, they leave 0. `go test -count=1 ./...` over the whole module leaves 0
+`muse-*` directories, in 97 s.
+
+Two failures in the full suite are pre-existing and unrelated to this change:
+`TestTheTUIReadsNoMuseVariable` in `internal/lifecycle` (the spawn path reads
+MUSEGADGET_SOCKET - the failure this repository's own decisions log already records as
+pre-existing) and `TestTerminalMouseRailClickOpensAndClosesAPanel` in the root package,
+whose files this change does not touch.
+
+### Revert cost
+
+One commit on the muse-tui subrepo. Revert restores `os.MkdirTemp` in the three builders
+and the leak returns: one directory per suite per run, and 46.73 GiB in 28 days is what
+2,458 directories cost this machine. `internal/testscratch` and
+`scripts/verify-temp-cleanup.sh` go with it. No state or schema changes exist to undo.
+
 ## swarm-2yq99 — queued steering notice wrapped past the pane (2026-12-28)
 
 ### Problem
